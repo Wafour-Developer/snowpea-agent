@@ -47,6 +47,7 @@ export type ErrorCode =
   | "mcp_unsafe"
   | "method_not_found"
   | "mode_denied"
+  | "model_server_unavailable"
   | "not_found"
   | "not_implemented"
   | "outside_root"
@@ -97,6 +98,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "mcp_unsafe",
   "method_not_found",
   "mode_denied",
+  "model_server_unavailable",
   "not_found",
   "not_implemented",
   "outside_root",

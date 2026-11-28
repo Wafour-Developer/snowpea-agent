@@ -101,6 +101,10 @@ SECURITY_BLOCKED = "security_blocked"
 #: neededTokens}``).
 HOOK_FAILED = "hook_failed"
 CONTEXT_WINDOW_TOO_SMALL = "context_window_too_small"
+#: The model server returned a context-overflow refusal naming a window that
+#: cannot be real (0, tiny, or below a prompt already accepted this session):
+#: the turn ends with history intact so the person can retry later.
+MODEL_SERVER_UNAVAILABLE = "model_server_unavailable"
 #: 1.55.0 (security review 6, M-5): ``project.trust.set`` was given digests that
 #: are not what is on disk now — a file changed, appeared or went away between
 #: the status the person looked at and the click.  Nothing was trusted;
@@ -272,6 +276,7 @@ ERROR_CODES: tuple[str, ...] = (
     SECURITY_BLOCKED,
     HOOK_FAILED,
     CONTEXT_WINDOW_TOO_SMALL,
+    MODEL_SERVER_UNAVAILABLE,
     TRUST_CHANGED,
     FEEDBACK_REJECTED,
     FEEDBACK_BUSY,

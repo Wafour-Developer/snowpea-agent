@@ -785,6 +785,12 @@ def render_md(schema: dict[str, Any]) -> str:
             "window cannot hold the system prompt and tool definitions. details "
             "{windowTokens, neededTokens}."
         ),
+        "model_server_unavailable": (
+            "`error` event: the model server refused a request for length but named a "
+            "context window that cannot be real (0, tiny, or below a prompt already "
+            "accepted in this session), e.g. while the server is reloading. The history "
+            "is left intact; details {reportedWindow}."
+        ),
         "security_blocked": (
             "The security lists refused the call: a blocked command or a protected path "
             "(1.54.0)."

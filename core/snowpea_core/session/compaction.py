@@ -735,9 +735,15 @@ async def compact_session(
     try:
         text = await summarise(core, session, head, instructions)
     except ProviderError as exc:
+        if auto:
+            log.warning("auto compaction summary failed (%s); leaving history intact", exc)
+            return CompactionResult(before=before, after=before, kept=len(tail))
         log.warning("compaction summary failed (%s); using the mechanical fallback", exc)
         text = ""
     except Exception:  # noqa: BLE001 - a broken provider must not lose history
+        if auto:
+            log.exception("auto compaction summary raised; leaving history intact")
+            return CompactionResult(before=before, after=before, kept=len(tail))
         log.exception("compaction summary raised; using the mechanical fallback")
         text = ""
     if not text:

@@ -7361,6 +7361,7 @@ The numeric `error.code`: `-32601` means only that the **method** does not exist
 | `mcp_unsafe` |  |
 | `method_not_found` | No such method (`-32601`). |
 | `mode_denied` | The session mode forbids this tool or action. |
+| `model_server_unavailable` | `error` event: the model server refused a request for length but named a context window that cannot be real (0, tiny, or below a prompt already accepted in this session), e.g. while the server is reloading. The history is left intact; details {reportedWindow}. |
 | `not_found` | No such session, request, job, agent or content (`-32004`). |
 | `not_implemented` | Defined in the schema but not implemented in this milestone. |
 | `outside_root` |  |

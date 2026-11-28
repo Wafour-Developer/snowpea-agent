@@ -769,10 +769,16 @@ _CONTEXT_OVERFLOW = re.compile(
 #: ``details = {"windowTokens": …, "neededTokens": …}``, which the ``error``
 #: event carries as its ``details`` (1.55.0).
 CONTEXT_WINDOW_TOO_SMALL = errors.CONTEXT_WINDOW_TOO_SMALL
+MODEL_SERVER_UNAVAILABLE = errors.MODEL_SERVER_UNAVAILABLE
 OVERFLOW_NOTE = (
     "The conversation outgrew the model's context window; summarising earlier turns and "
     "trying again."
 )
+
+#: Backoff between retries when a server names an implausible context window
+#: (reloading or misreporting); total is capped near 40 s.
+BOGUS_OVERFLOW_BACKOFF_SEC: tuple[float, ...] = (2.0, 5.0, 10.0, 20.0)
+MIN_PLAUSIBLE_OVERFLOW_WINDOW = 1024
 
 
 def context_overflow(exc: BaseException) -> bool:
@@ -814,6 +820,38 @@ def overflow_numbers(text: str) -> tuple[int, int]:
 def fixed_tokens(messages: list[ChatMessage]) -> int:
     """Estimated tokens of the system messages in ``messages`` (the fixed prompt)."""
     return estimate_messages([m for m in messages if m.role == "system"])
+
+
+def implausible_overflow_window(session: Session, exc: BaseException) -> bool:
+    """True when an overflow error names a window the server could not really mean."""
+    if not context_overflow(exc):
+        return False
+    _prompt, window = overflow_numbers(str(exc))
+    if window <= 0 or window < MIN_PLAUSIBLE_OVERFLOW_WINDOW:
+        return True
+    if not getattr(session, "context_estimated", True):
+        accepted = int(getattr(session, "context_used", 0) or 0)
+        if accepted > 0 and window < accepted:
+            return True
+    return False
+
+
+def bogus_overflow_error(exc: BaseException) -> ProviderError:
+    """Plain error when bogus overflow retries are exhausted; history stays intact."""
+    _prompt, window = overflow_numbers(str(exc))
+    if window == 0:
+        message = (
+            "모델 서버가 컨텍스트 크기를 0으로 보고했습니다 — "
+            "서버가 재시작 중일 수 있습니다. 잠시 후 다시 시도하세요."
+        )
+    else:
+        message = (
+            f"모델 서버가 비정상적인 컨텍스트 크기({window})를 보고했습니다 — "
+            "서버가 재시작 중일 수 있습니다. 잠시 후 다시 시도하세요."
+        )
+    error = ProviderError(MODEL_SERVER_UNAVAILABLE, message)
+    error.details = {"reportedWindow": window}  # type: ignore[attr-defined]
+    return error
 
 
 def window_too_small(window: int, needed: int) -> ProviderError | None:
@@ -885,6 +923,48 @@ def _note_prompt_refused(core: Core, session: Session, tokens: int) -> None:
         core.providers.note_prompt_refused(vendor, session.model, tokens)
     except Exception:  # noqa: BLE001 - learning is a bonus
         log.debug("could not keep a refused prompt size", exc_info=True)
+
+
+async def _retry_bogus_overflow(
+    core: Core,
+    session: Session,
+    provider: Any,
+    messages: list[ChatMessage],
+    specs: list[Any],
+    config: AgentConfig,
+    exc: ProviderError,
+) -> _Attempt:
+    """Wait and retry when the server named an implausible window; never compacts."""
+    last = exc
+    delays = BOGUS_OVERFLOW_BACKOFF_SEC
+    total = len(delays)
+    for attempt_no, delay in enumerate(delays, start=1):
+        notice = (
+            "The model server reported an implausible context size; waiting "
+            f"before retry {attempt_no}/{total} in {delay:.0f}s."
+        )
+        await core.hub.emit_event(
+            session.id,
+            events.provider_retry(
+                attempt_no, total, delay, _error_class(exc), "transient", None
+            ),
+        )
+        await core.hub.emit_event(
+            session.id, events.hook_continue(notice, attempt_no, "provider_retry", total)
+        )
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(session.interrupt.wait(), timeout=delay)
+        if session.interrupt.is_set():
+            raise last
+        try:
+            return await _model_turn(core, session, provider, messages, specs, config)
+        except ProviderError as retry_exc:
+            if context_overflow(retry_exc) and implausible_overflow_window(session, retry_exc):
+                last = retry_exc
+                exc = retry_exc
+                continue
+            raise
+    raise bogus_overflow_error(last) from last
 
 
 #: A request this big (tokens) is worth testing for length after a bare 400.
@@ -3017,23 +3097,28 @@ async def _drive(
             elif not context_overflow(exc) or overflow_retried:
                 raise
             else:
-                overflow_retried = True
-                too_small = _learn_overflow(core, session, exc, messages, specs)
-                if too_small is not None:
-                    raise too_small from exc
-                await hub.emit_event(
-                    session.id, events.hook_continue(OVERFLOW_NOTE, 1, "overflow", 1)
-                )
-                compacted = await compaction.compact_session(
-                    core, session, auto=True, reason="overflow"
-                )
-                if not compacted.compacted:
-                    raise
-                specs = core.tools.specs(session)
-                messages = _round_messages(
-                    build_messages(session, specs, memory_block, core=core), current
-                )
-                attempt = await _model_turn(core, session, provider, messages, specs, config)
+                if implausible_overflow_window(session, exc):
+                    attempt = await _retry_bogus_overflow(
+                        core, session, provider, messages, specs, config, exc
+                    )
+                else:
+                    overflow_retried = True
+                    too_small = _learn_overflow(core, session, exc, messages, specs)
+                    if too_small is not None:
+                        raise too_small from exc
+                    await hub.emit_event(
+                        session.id, events.hook_continue(OVERFLOW_NOTE, 1, "overflow", 1)
+                    )
+                    compacted = await compaction.compact_session(
+                        core, session, auto=True, reason="overflow"
+                    )
+                    if not compacted.compacted:
+                        raise
+                    specs = core.tools.specs(session)
+                    messages = _round_messages(
+                        build_messages(session, specs, memory_block, core=core), current
+                    )
+                    attempt = await _model_turn(core, session, provider, messages, specs, config)
         overflow_retried = False
         opaque_retried = False
         progress.add_usage(attempt)
