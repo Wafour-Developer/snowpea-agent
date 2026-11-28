@@ -218,3 +218,80 @@ def test_context_window_methods_are_local_person_only() -> None:
     )()
     with pytest.raises(RpcError):
         method_refusal("provider.resetContextWindow", remote)
+
+
+def _browser_conn(*, version: str = "0.3.0", actor: str | None = None) -> Any:
+    return type(
+        "C",
+        (),
+        {
+            "client_kind": "browser",
+            "remote_login": False,
+            "authenticated": True,
+            "closed": False,
+            "client_version": version,
+            "client_id": "browser-1",
+        },
+    )()
+
+
+def _gates_pass(method: str, conn: Any, params: dict[str, Any] | None = None) -> None:
+    from snowpea_core.server import settings_gate
+
+    params = params or {}
+    method_refusal(method, conn)
+    settings_gate.browser_method_refusal(method, params, conn, None)
+    settings_gate.kind_method_refusal(method, params, conn, None)
+
+
+def test_browser_may_read_provider_context_window() -> None:
+    from snowpea_core.server.person_gate import BROWSER_READABLE
+
+    assert "provider.contextWindow" in BROWSER_READABLE
+    for conn in (_browser_conn(), _browser_conn(version="0.2.0")):
+        _gates_pass("provider.contextWindow", conn)
+
+
+def test_browser_reset_context_window_needs_actor_person() -> None:
+    from snowpea_core.server import settings_gate
+    from snowpea_core.server.person_gate import BROWSER_JUDGED
+
+    assert "provider.resetContextWindow" in BROWSER_JUDGED
+    assert "provider.resetContextWindow" in settings_gate.BROWSER_PERSON_METHODS
+    _gates_pass("provider.resetContextWindow", _browser_conn(version="0.2.0"))
+    _gates_pass(
+        "provider.resetContextWindow",
+        _browser_conn(),
+        {"actor": "person", "vendor": "local", "model": "m"},
+    )
+    with pytest.raises(RpcError):
+        _gates_pass("provider.resetContextWindow", _browser_conn())
+
+
+@pytest.mark.parametrize(
+    ("kind", "remote"),
+    [
+        ("web", True),
+        ("connector", False),
+    ],
+    ids=["remote_login", "connector"],
+)
+def test_context_window_control_stays_off_remote_and_connector(kind: str, remote: bool) -> None:
+    from snowpea_core.server import settings_gate
+
+    conn = type(
+        "C",
+        (),
+        {
+            "client_kind": kind,
+            "remote_login": remote,
+            "authenticated": True,
+            "closed": False,
+            "client_version": "0.3.0",
+        },
+    )()
+    for method in ("provider.contextWindow", "provider.resetContextWindow"):
+        with pytest.raises(RpcError):
+            method_refusal(method, conn)
+        with pytest.raises(RpcError):
+            settings_gate.kind_method_refusal(method, {}, conn, None)

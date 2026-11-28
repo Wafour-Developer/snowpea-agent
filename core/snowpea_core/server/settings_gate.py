@@ -688,6 +688,7 @@ BROWSER_NEVER_EXEMPT: frozenset[str] = frozenset(
 BROWSER_PERSON_METHODS: frozenset[str] = frozenset({
     "settings.set", "setup.applyDefaults",
     "provider.configure", "provider.loginWeb", "provider.remove", "provider.visionReset",
+    "provider.resetContextWindow",
     "mcp.add", "mcp.update", "mcp.remove", "mcp.reload", "mcp.authorize", "mcp.deauthorize",
     "mcp.test",  # runs a draft server's command
     "skill.create", "skill.learn", "skill.reload", "skill.remove", "skill.write",
@@ -998,7 +999,8 @@ BROWSER_OPEN_METHODS: frozenset[str] = frozenset({
     "job.list", "job.preview", "job.runs", "job.nextRunForClient",
     "settings.get", "setup.catalog", "setup.status", "provider.list", "provider.models",
     "provider.verify",
-    "provider.test", "mcp.list", "mcp.catalog", "skill.list", "skill.read", "skill.search",
+    "provider.test", "provider.contextWindow", "mcp.list", "mcp.catalog", "skill.list",
+    "skill.read", "skill.search",
     "memory.list", "memory.search", "memory.write", "memory.confirm", "memory.ingest",
     "lsp.status", "lsp.catalog", "lsp.restart", "audio.capabilities", "audio.voices",
     "audio.speak", "audio.transcribe", "audio.record.start", "audio.record.stop",

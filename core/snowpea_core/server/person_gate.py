@@ -303,12 +303,13 @@ PERSON_METHODS: dict[str, bool] = {
 #: (1.58.0): its Settings page shows the security master switch and the lists
 #: it may change (``settings_gate.BROWSER_PERSON_SECURITY_KEYS``).
 BROWSER_READABLE: frozenset[str] = frozenset(
-    {"security.presets.list", "security.get", "security.check"}
+    {"security.presets.list", "security.get", "security.check", "provider.contextWindow"}
 )
 #: Of :data:`PERSON_METHODS`, what a browser connection may call and its handler
 #: judges (1.62.0, ``browserProjectTrust``: ``settings_gate.browser_trust_refusal``).
 BROWSER_JUDGED: frozenset[str] = frozenset(
-    {"project.trust.status", "project.trust.set", "project.trust.revoke"}
+    {"project.trust.status", "project.trust.set", "project.trust.revoke",
+     "provider.resetContextWindow"}
 )
 
 

@@ -88,6 +88,8 @@ TABLE: dict[str, tuple[str, ...]] = {
         # Security review 8, M-1 (was yynyyy): the code of an MCP sign-in stores
         # the account an owner's server uses — not a remote login's.
         "mcp.authorize.complete",
+        # 1.83.0 (browser context window): Settings reads learned bounds (no marker).
+        "provider.contextWindow",
     ),
     # Config a remote login may change; a browser only with the marker.
     "yynyny": (
@@ -106,6 +108,9 @@ TABLE: dict[str, tuple[str, ...]] = {
                # Security review 8, M-1 (was yynyny): a provider sign-in is the
                # account the owner's traffic and billing go to.
                "provider.loginWeb",
+               # 1.83.0 (browser context window): learned bounds reset — local person
+               # or browser Settings with the marker, never a remote login.
+               "provider.resetContextWindow",
                # 1.68.0 (lspToolchainInstall): the handler also refuses a legacy
                # browser and wants personConfirm 'window' for a removal.
                "lsp.toolchain.remove", "lsp.toolchain.cancel"),
@@ -171,8 +176,6 @@ TABLE: dict[str, tuple[str, ...]] = {
         "machine.list", "machine.add", "machine.update", "machine.remove",
         "machine.connect", "machine.disconnect", "machine.answer",
         "machine.sshKeys", "machine.sshHosts",
-        # 1.83.0 (contextWindowControl): learned bounds are person-local only.
-        "provider.contextWindow", "provider.resetContextWindow",
         "extension.enable", "extension.disable", "extension.configure", "extension.reload",
         "extension.list", "system.update", "system.restart",
         # Security review 7, P2: security settings edited on disk wait for a local person.
