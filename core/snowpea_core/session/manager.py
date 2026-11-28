@@ -400,6 +400,8 @@ class SessionManager:
         # Shown, not armed: a resumed goal waits for a person (M16 P1.6).
         session.goal = Goal.from_json(row.get("goal"))
         session.goal_armed = False
+        held = row.get("todos_held_since")
+        session.todos_held_since = str(held) if held else None
         for attr in ("memory_override", "site_memory_override"):
             value = row.get(attr)
             setattr(session, attr, None if value is None else bool(value))

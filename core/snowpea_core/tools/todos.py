@@ -92,8 +92,11 @@ async def write_todos(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     if sum(1 for t in todos if t["status"] == "in_progress") > 1:
         return ToolResult(ok=False, error="only one item may be in_progress at a time")
     session.todos = todos
+    from snowpea_core.agent import todo_hold
     from snowpea_core.session import events
 
+    if todo_hold.held(session):
+        await todo_hold.release_hold(ctx.core, session)
     hub = getattr(ctx.core, "hub", None)
     if hub is not None:
         await hub.emit_event(session.id, events.todos_updated(todos))

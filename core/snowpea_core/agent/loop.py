@@ -466,6 +466,10 @@ async def finish_turn(core: Core, session: Session, turn_id: str, reason: str) -
             ),
         )
         session.interrupt_user_requested = False
+    if reason == "interrupted":
+        from snowpea_core.agent import todo_hold
+
+        await todo_hold.mark_held(core, session, turn_id)
     return reason
 
 
@@ -2838,6 +2842,14 @@ async def _drive(
     image_retried = False
     session.lead_direct_calls = 0
     verify_gate.begin_turn(session, text)
+    if not system and not session.is_subagent and text.strip():
+        from snowpea_core.agent import todo_hold
+
+        if todo_hold.resume_requested(text):
+            await todo_hold.release_hold(core, session)
+            session.todos_resume_granted = True
+        else:
+            session.todos_resume_granted = False
     answer_nudge.begin_turn(core, session, turn_id, unattended=unattended, system=system)
     # One acknowledgement per turn, not per tool round.
     session.ack_spoken = False

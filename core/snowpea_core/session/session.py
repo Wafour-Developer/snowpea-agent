@@ -291,6 +291,10 @@ class Session:
     last_system_start: float = 0.0
     #: ``write_todos`` list: ``[{id, content, status}]`` (1.7.0).
     todos: list[dict[str, str]] = field(default_factory=list)
+    #: Turn id when the person stopped with open items; persisted on the session row.
+    todos_held_since: str | None = None
+    #: This turn may continue the held list after an explicit resume (runtime only).
+    todos_resume_granted: bool = False
     #: Plan documents written while in PLAN mode this session, newest last, and
     #: whether ``plan_save`` ran: leaving plan mode registers the newest file as
     #: the current plan only when nothing was saved (CORE-plan-continuity).

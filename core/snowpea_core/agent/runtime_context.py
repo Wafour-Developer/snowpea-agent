@@ -38,6 +38,7 @@ CONTEXT_ORDERS: dict[str, int] = {
     "goal": 50,
     "plan": 100,
     "plan-auto": 110,
+    "todos-held": 120,
     "context-pressure": 900,
 }
 
@@ -144,6 +145,12 @@ def _plan_auto(core: Any, session: Any) -> str:
     return PLAN_AUTO_NOTE
 
 
+def _todos_held(_core: Any, session: Any) -> str:
+    from snowpea_core.agent import todo_hold
+
+    return todo_hold.HELD_RUNTIME_LINE if todo_hold.held(session) else ""
+
+
 def _context_pressure(core: Any, session: Any) -> str:
     from snowpea_core.agent.agent import context_fill
     from snowpea_core.prompts import compose
@@ -158,6 +165,7 @@ BUILTIN_PROVIDERS: tuple[ContextProvider, ...] = (
     ContextProvider("goal", CONTEXT_ORDERS["goal"], _goal),
     ContextProvider("plan", CONTEXT_ORDERS["plan"], _plan),
     ContextProvider("plan-auto", CONTEXT_ORDERS["plan-auto"], _plan_auto),
+    ContextProvider("todos-held", CONTEXT_ORDERS["todos-held"], _todos_held),
     ContextProvider("context-pressure", CONTEXT_ORDERS["context-pressure"], _context_pressure),
 )
 

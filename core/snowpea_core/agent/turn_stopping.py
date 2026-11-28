@@ -185,8 +185,13 @@ def _todos_all_wait(session: Any) -> bool:
 
 
 def _unfinished_work(core: Any, session: Any, ctx: StopContext) -> StopDecision | None:
-    from snowpea_core.agent import unfinished_work
+    from snowpea_core.agent import todo_hold, unfinished_work
 
+    turn = getattr(session, "verify_turn", None)
+    if todo_hold.block_stop_continuations(
+        session, step=0 if turn is None else turn.step
+    ):
+        return None
     agent = getattr(getattr(core, "settings", None), "agent", None)
     limit = int(getattr(agent, "unfinished_continue", 2) or 0)
     if limit > 0:
@@ -195,7 +200,6 @@ def _unfinished_work(core: Any, session: Any, ctx: StopContext) -> StopDecision 
         # The person asked to finish ("끝까지 진행해줘"): the cap is generous.
         if person_intent.finish_requested(session):
             limit = max(limit, int(getattr(agent, "finish_request_continuations", 0) or 0))
-    turn = getattr(session, "verify_turn", None)
     if (
         limit <= 0
         or turn is None
