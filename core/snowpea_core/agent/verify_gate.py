@@ -360,6 +360,11 @@ def nudge(core: Core, session: Session, final_text: str = "") -> str | None:
     ``tmp/`` (R5, 1.37.0) or in the computer's ``~/Downloads`` (1.71.0) is
     sent back once to put the deliverable in the session's results folder.
     """
+    from snowpea_core.agent import todo_hold
+
+    turn: TurnEvidence | None = getattr(session, "verify_turn", None)
+    if todo_hold.block_stop_continuations(session, step=0 if turn is None else turn.step):
+        return None
     unverified = _nudge_unverified(core, session, final_text)
     if unverified is not None:
         return unverified
@@ -464,6 +469,10 @@ def _open_todos(session: Session, turn: TurnEvidence, final_text: str = "") -> s
     An item marked blocked or waiting on the person is done for this turn; so
     is the whole list when the turn handed a tab to the person
     (``requestHuman``) and its answer ends waiting on them."""
+    from snowpea_core.agent import todo_hold
+
+    if todo_hold.block_stop_continuations(session, step=turn.step):
+        return None
     if turn.todo_nudged or turn.question_unanswered:
         return None
     if turn.handed_to_person and final_text:

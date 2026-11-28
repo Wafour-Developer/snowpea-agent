@@ -120,6 +120,8 @@ SESSION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("no_project", "INTEGER"),
     # Queued session.notice lines waiting for the next model call (0.2.106).
     ("pending_notices_json", "TEXT"),
+    # Open to-dos held after Stop until the person or write_todos resumes.
+    ("todos_held_since", "TEXT"),
 )
 
 #: Columns added to ``events`` after 1.43 (M17 2a).
@@ -479,6 +481,14 @@ class Store:
         """Persist the session's goal (M16 P1.6); ``None`` clears it."""
         await asyncio.to_thread(
             self._execute, "UPDATE sessions SET goal = ? WHERE id = ?", (goal_json, session_id)
+        )
+
+    async def update_todos_held(self, session_id: str, turn_id: str | None) -> None:
+        """Persist hold state after Stop; ``None`` clears it."""
+        await asyncio.to_thread(
+            self._execute,
+            "UPDATE sessions SET todos_held_since = ? WHERE id = ?",
+            (turn_id, session_id),
         )
 
     async def close_session(self, session_id: str, closed_at: str) -> None:
