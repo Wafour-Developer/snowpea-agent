@@ -166,9 +166,12 @@ import { screenTranscriptLines, type TurnNote } from "./layout/screen-transcript
 import {
   HEADER_ROWS,
   approvalPromptRows,
+  attachmentChipRows,
   bottomRows as reserveBottomRows,
   clampScroll,
   computeLayout,
+  shellListRows,
+  statusBlockRows,
   halfPageStep,
   pageStep,
   scrollIndicator,
@@ -240,7 +243,7 @@ import { QueuedPrompts } from "./components/QueuedPrompts.js";
 import { AgentTranscript } from "./components/AgentTranscript.js";
 import { SectionRule } from "./components/SectionRule.js";
 import { LaunchBanner } from "./components/LaunchBanner.js";
-import { ShellList } from "./components/ShellList.js";
+import { runningCalls, ShellList } from "./components/ShellList.js";
 import { ToolSummary } from "./components/ToolSummary.js";
 import { WorkingIndicator } from "./components/WorkingIndicator.js";
 import { Logo, logoRows } from "./components/Logo.js";
@@ -771,6 +774,8 @@ export function App({
    * leaves scrolling to the terminal.
    */
   const [scrollOffset, setScrollOffset] = useState(0);
+  /** Full-screen: stay pinned to the newest line while the reader has not scrolled up. */
+  const followBottomRef = useRef(true);
   const modeToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** Dropped queue entries, counted so one notice covers the whole flush. */
   const droppedRef = useRef(0);
@@ -1868,13 +1873,13 @@ export function App({
     headerRows: (showLogo ? logoRows(terminal.rows) : 0) + HEADER_ROWS,
     // The HUD's rows, the context warning when there is one, the summary line,
     // every row of the agent panel and its key/mouse hint.
-    statusRows:
-      hudRows.length +
-      (contextWarning(state.context) ? 1 : 0) +
-      1 +
-      agentRows.length +
-      2 +
+    statusRows: statusBlockRows({
+      hudRowCount: hudRows.length,
+      agentRowCount: agentRows.length,
       hintRows,
+      contextWarningVisible: contextWarning(state.context) !== null,
+      shellListRows: shellListRows(shellsOpen, runningCalls(state.toolCalls).length),
+    }),
     bottomRows: reserveBottomRows({
       inputRows: draftRows,
       paletteCommands: draft.startsWith("/") ? completions.length : 0,
@@ -1891,12 +1896,18 @@ export function App({
       delegationVisible: delegation !== null,
       queuedRows: Math.min(waitingPrompts(state).length, 4),
       noticeVisible: Boolean(modeToast && modeToast.length > TOAST_INLINE_MAX),
+      attachmentRows: attachmentChipRows(attachments.length),
+      skillChipVisible: skillChip !== null,
+      skillHintVisible: skillHint,
       extraRows:
         jarvisPanelLines.length +
         overlayRows +
         (openRefusal ? 2 : 0) +
         (state.pendingQuestion && screenQuestionLabel ? 1 : 0) +
-        (proposalRequest ? delegationConfirmRows(proposalRequest) - approvalPromptRows(Object.keys(state.pendingApproval?.args ?? {}).length) : 0),
+        (proposalRequest
+          ? delegationConfirmRows(proposalRequest) -
+            approvalPromptRows(Object.keys(state.pendingApproval?.args ?? {}).length)
+          : 0),
     }),
   });
   // How tall the open agent's window may be. Inline, the live region sits under
@@ -2088,9 +2099,28 @@ export function App({
     setScrollOffset((offset) => clampScroll(offset, lines.length, layout.transcriptRows));
   }, [layout.transcriptRows, lines.length]);
 
+  useEffect(() => {
+    followBottomRef.current = scrollOffset === 0;
+  }, [scrollOffset]);
+
+  // A turn finishing grows the transcript and shrinks the chrome (the working
+  // line). Someone who was already following the stream should see that tail.
+  const turnActiveRef2 = useRef(state.turnActive);
+  useEffect(() => {
+    const wasActive = turnActiveRef2.current;
+    turnActiveRef2.current = state.turnActive;
+    if (!fullscreen || state.turnActive || wasActive === false) return;
+    if (followBottomRef.current) setScrollOffset(0);
+  }, [fullscreen, state.turnActive, lines.length, layout.transcriptRows]);
+
   const scrollBy = useCallback(
     (delta: number) =>
-      setScrollOffset((offset) => clampScroll(offset + delta, lines.length, layout.transcriptRows)),
+      setScrollOffset((offset) => {
+        const next = clampScroll(offset + delta, lines.length, layout.transcriptRows);
+        if (next === 0) followBottomRef.current = true;
+        else if (delta !== 0) followBottomRef.current = false;
+        return next;
+      }),
     [lines.length, layout.transcriptRows],
   );
 
@@ -3300,7 +3330,18 @@ export function App({
     // Scrolling the transcript is ours only in full-screen mode; inline, the
     // terminal's own scrollback already holds the history.
     if (fullscreen) {
+      if (input === "\u001b[H" || input === "\u001b[1~" || input === "\u001b[7~") {
+        followBottomRef.current = false;
+        setScrollOffset(clampScroll(Number.POSITIVE_INFINITY, lines.length, layout.transcriptRows));
+        return;
+      }
+      if (input === "\u001b[F" || input === "\u001b[4~" || input === "\u001b[8~") {
+        followBottomRef.current = true;
+        setScrollOffset(0);
+        return;
+      }
       if (key.pageUp) {
+        followBottomRef.current = false;
         scrollBy(pageStep(layout.transcriptRows));
         return;
       }

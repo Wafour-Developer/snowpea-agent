@@ -157,6 +157,52 @@ export function approvalQueueRows(requestCount: number, focused = false): number
   return 2 + 1 + requestCount + (focused ? 3 : 1);
 }
 
+/** Each `SectionRule` divider is one terminal row (`components/SectionRule.tsx`). */
+export const SECTION_RULE_ROWS = 1;
+
+/**
+ * Rows the footer status block draws below the input, in paint order.
+ *
+ * Must stay aligned with `statusNode` in `app.tsx`: summary, optional shell list,
+ * rule, HUD, optional context warning, rule, agent rows, hint.
+ */
+export function statusBlockRows({
+  hudRowCount,
+  agentRowCount,
+  hintRows,
+  contextWarningVisible,
+  shellListRows = 0,
+}: {
+  hudRowCount: number;
+  agentRowCount: number;
+  hintRows: number;
+  contextWarningVisible: boolean;
+  /** Rows `ShellList` adds when the footer drill-down is open. */
+  shellListRows?: number;
+}): number {
+  return (
+    1 +
+    Math.max(0, shellListRows) +
+    SECTION_RULE_ROWS +
+    hudRowCount +
+    (contextWarningVisible ? 1 : 0) +
+    SECTION_RULE_ROWS +
+    agentRowCount +
+    hintRows
+  );
+}
+
+/** Rows `ShellList` occupies when open; at least one for the empty state. */
+export function shellListRows(open: boolean, runningToolCount: number): number {
+  if (!open) return 0;
+  return Math.max(1, runningToolCount);
+}
+
+/** Attachment chips above the input; they share one wrapped row in practice. */
+export function attachmentChipRows(attachmentCount: number): number {
+  return attachmentCount > 0 ? 1 : 0;
+}
+
 /**
  * Rows the bottom block needs, so `computeLayout` can hand the rest to the
  * transcript. Deliberately generous: over-reserving leaves a blank row, while
@@ -174,6 +220,9 @@ export function bottomRows({
   noticeVisible = false,
   queuedRows = 0,
   delegationVisible = false,
+  attachmentRows = 0,
+  skillChipVisible = false,
+  skillHintVisible = false,
   extraRows = 0,
 }: {
   /** Visual rows the draft currently occupies. */
@@ -194,6 +243,12 @@ export function bottomRows({
   queuedRows?: number;
   /** The `$agent` chip above the input. */
   delegationVisible?: boolean;
+  /** `AttachmentChips` above the input. */
+  attachmentRows?: number;
+  /** `[run /skill]` chip while a skill name is being completed. */
+  skillChipVisible?: boolean;
+  /** First-run `/skill` hint row above the input. */
+  skillHintVisible?: boolean;
   /** Rows of a panel or picker drawn with the input: the Jarvis panel, an external picker, … */
   extraRows?: number;
 } = {}): number {
@@ -213,6 +268,9 @@ export function bottomRows({
     (noticeVisible ? 1 : 0) +
     Math.max(0, queuedRows) +
     (delegationVisible ? 1 : 0) +
+    Math.max(0, attachmentRows) +
+    (skillChipVisible ? 1 : 0) +
+    (skillHintVisible ? 1 : 0) +
     Math.max(0, extraRows)
   );
 }

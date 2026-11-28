@@ -24,6 +24,9 @@ import {
   bottomRows,
   clampScroll,
   computeLayout,
+  SECTION_RULE_ROWS,
+  shellListRows,
+  statusBlockRows,
   halfPageStep,
   pageStep,
   paletteRows,
@@ -122,6 +125,31 @@ describe("computeLayout", () => {
   });
 });
 
+describe("statusBlockRows", () => {
+  it("counts summary, both section rules, HUD, agents, and hint", () => {
+    expect(
+      statusBlockRows({
+        hudRowCount: 2,
+        agentRowCount: 1,
+        hintRows: 1,
+        contextWarningVisible: false,
+      }),
+    ).toBe(1 + SECTION_RULE_ROWS + 2 + SECTION_RULE_ROWS + 1 + 1);
+  });
+
+  it("adds a row for the context warning and for an open shell list", () => {
+    expect(
+      statusBlockRows({
+        hudRowCount: 1,
+        agentRowCount: 0,
+        hintRows: 1,
+        contextWarningVisible: true,
+        shellListRows: shellListRows(true, 3),
+      }),
+    ).toBe(1 + 3 + SECTION_RULE_ROWS + 1 + 1 + SECTION_RULE_ROWS + 0 + 1);
+  });
+});
+
 describe("bottomRows", () => {
   it("reserves a single row for a bare chat line", () => {
     expect(bottomRows()).toBe(1);
@@ -143,6 +171,10 @@ describe("bottomRows", () => {
   it("reserves a row for the working indicator while a turn runs", () => {
     expect(bottomRows({ workingVisible: true })).toBe(2);
     expect(bottomRows({})).toBe(1);
+  });
+
+  it("counts attachment chips and skill chrome above the input", () => {
+    expect(bottomRows({ attachmentRows: 1, skillChipVisible: true, skillHintVisible: true })).toBe(4);
   });
 
   it("counts the unattended backlog and the error row", () => {
