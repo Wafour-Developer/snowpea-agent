@@ -171,6 +171,8 @@ TABLE: dict[str, tuple[str, ...]] = {
         "machine.list", "machine.add", "machine.update", "machine.remove",
         "machine.connect", "machine.disconnect", "machine.answer",
         "machine.sshKeys", "machine.sshHosts",
+        # 1.83.0 (contextWindowControl): learned bounds are person-local only.
+        "provider.contextWindow", "provider.resetContextWindow",
         "extension.enable", "extension.disable", "extension.configure", "extension.reload",
         "extension.list", "system.update", "system.restart",
         # Security review 7, P2: security settings edited on disk wait for a local person.

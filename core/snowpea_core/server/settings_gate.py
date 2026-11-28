@@ -839,6 +839,7 @@ REMOTE_LOGIN_METHODS: frozenset[str] = frozenset({
     # the account the owner's traffic and billing go to); provider.configure
     # with a credential is refused by its handler.
     "provider.configure", "provider.remove", "provider.visionReset",
+    "provider.contextWindow", "provider.resetContextWindow",
     # 1.60.0: hiding a model is provider.remove's class (a person's pickers).
     "provider.model.remove", "provider.model.unhide",
     "mcp.add", "mcp.update", "mcp.remove", "mcp.reload", "mcp.authorize", "mcp.deauthorize",
@@ -957,7 +958,11 @@ REMOTE_LOGIN_ALLOWED: frozenset[str] = REMOTE_LOGIN_METHODS | frozenset({
 #: server uses (M-1); ``jarvis.delegation.set`` creates or widens a grant that
 #: persists (H8-2) — revoking, taking over and handing back stay open.
 REMOTE_LOGIN_LOCAL_ONLY: frozenset[str] = frozenset({
-    "provider.loginWeb", "mcp.authorize.complete", "jarvis.delegation.set",
+    "provider.loginWeb",
+    "provider.contextWindow",
+    "provider.resetContextWindow",
+    "mcp.authorize.complete",
+    "jarvis.delegation.set",
 })
 #: 1.56.0: ``jarvis.delegation.set`` is let through to its handler for a remote
 #: web login while a local person has ``jarvis.delegation.remoteGrant`` on (the

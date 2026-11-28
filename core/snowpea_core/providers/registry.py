@@ -690,6 +690,18 @@ class ProviderRegistry:
         context_windows.bind_store(self.paths.home if self.paths is not None else None)
         context_windows.note_refused(vendor, base, resolved, int(tokens))
 
+    async def reset_context_window(
+        self, vendor: str, model: str | None = None
+    ) -> tuple[WindowInfo, bool]:
+        """Clear learned data for ``vendor``/``model`` and probe a local server again."""
+        resolved = self.model_for(vendor, model)
+        base = (self.base_url_for(vendor) or "").rstrip("/")
+        context_windows.bind_store(self.paths.home if self.paths is not None else None)
+        cleared = context_windows.clear_learned(vendor, base, resolved)
+        if self.is_local_style(vendor):
+            await self.resolve_context_window(vendor, model, refresh=True)
+        return self.window_info(vendor, model), cleared
+
     def _table_window(self, vendor: str, model: str) -> int | None:
         """The window no server was asked for: the table and the catalog.
 

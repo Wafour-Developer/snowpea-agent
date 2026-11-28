@@ -1035,7 +1035,9 @@ async def test_a_browser_reply_wider_than_once_needs_a_click() -> None:
 #: Every method on which the browser sends the marker.
 MARKER_METHODS = [
     "settings.set", "setup.applyDefaults", "provider.configure", "provider.loginWeb",
-    "provider.remove", "provider.visionReset", "mcp.add", "mcp.update", "mcp.remove",
+    "provider.remove", "provider.visionReset",
+    "provider.contextWindow", "provider.resetContextWindow",
+    "mcp.add", "mcp.update", "mcp.remove",
     "mcp.reload", "mcp.authorize", "mcp.deauthorize", "skill.create", "skill.install",
     "skill.learn", "skill.reload", "skill.remove", "skill.write", "memory.update",
     "permission.allowlist.remove", "permission.allowlist.add", "team.guide.set",

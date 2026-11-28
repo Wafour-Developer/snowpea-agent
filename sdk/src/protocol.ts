@@ -2,7 +2,7 @@
 // Produced by scripts/gen_protocol.py from core/snowpea_core/server/protocol.py.
 // Re-run `uv run python scripts/gen_protocol.py` after changing the protocol.
 
-export const PROTOCOL_VERSION = "1.82.0";
+export const PROTOCOL_VERSION = "1.83.0";
 export const WS_PATH = "/ws";
 export const HTTP_ENDPOINTS = {
   health: "/health",
@@ -5680,6 +5680,37 @@ export interface ProviderConfigureResult {
   } | null;
 }
 
+/** `provider.contextWindow` params. Report a model's context window, its source and learned bounds (1.83.0, capability contextWindowControl). A local person only. */
+export interface ProviderContextWindowParams {
+  /** Browser marker (security review 3): see ActorParams. */
+  actor?: "person" | null;
+  /** Model id; null: the vendor's current model. */
+  model?: string | null;
+  /** Vendor to read; defaults to the configured one. */
+  vendor?: string | null;
+}
+
+/** `provider.contextWindow` result. */
+export interface ProviderContextWindowResult {
+  /** Window in tokens; never unknown. */
+  contextWindow: number;
+  /** Learned bounds; absent until a request taught us any. */
+  contextWindowBounds?: {
+    /** Largest prompt, in tokens, that went through. */
+    lower?: number | null;
+    /** Smallest prompt, in tokens, refused for its length. */
+    upper?: number | null;
+  } | null;
+  /** Which setting won when the source is 'settings': 'model' is providers.<v>.context_windows[<model>], 'vendor' is providers.<v>.context_window. */
+  contextWindowScope?: "model" | "vendor" | null;
+  /** Where contextWindow came from. */
+  contextWindowSource: "settings" | "server" | "error" | "catalog" | "learned" | "assumed";
+  /** Exact model id the window belongs to. */
+  model: string;
+  /** Vendor the window belongs to. */
+  vendor: string;
+}
+
 /** `provider.list` params. List chat providers and whether they are configured. */
 export type ProviderListParams = Record<string, unknown>;
 
@@ -5856,6 +5887,39 @@ export interface ProviderRemoveParams {
 export interface ProviderRemoveResult {
   /** True when the call succeeded. */
   ok?: boolean;
+}
+
+/** `provider.resetContextWindow` params. Clear learned bounds, an error window and the server cache for a model, then probe a local server again when possible (1.83.0, capability contextWindowControl). A local person only. */
+export interface ProviderResetContextWindowParams {
+  /** Browser marker (security review 3): see ActorParams. */
+  actor?: "person" | null;
+  /** Model id; null: the vendor's current model. */
+  model?: string | null;
+  /** Vendor to read; defaults to the configured one. */
+  vendor?: string | null;
+}
+
+/** `provider.resetContextWindow` result. */
+export interface ProviderResetContextWindowResult {
+  /** True when learned bounds, an error window or a server cache entry was removed. */
+  cleared: boolean;
+  /** Window in tokens; never unknown. */
+  contextWindow: number;
+  /** Learned bounds; absent until a request taught us any. */
+  contextWindowBounds?: {
+    /** Largest prompt, in tokens, that went through. */
+    lower?: number | null;
+    /** Smallest prompt, in tokens, refused for its length. */
+    upper?: number | null;
+  } | null;
+  /** Which setting won when the source is 'settings': 'model' is providers.<v>.context_windows[<model>], 'vendor' is providers.<v>.context_window. */
+  contextWindowScope?: "model" | "vendor" | null;
+  /** Where contextWindow came from. */
+  contextWindowSource: "settings" | "server" | "error" | "catalog" | "learned" | "assumed";
+  /** Exact model id the window belongs to. */
+  model: string;
+  /** Vendor the window belongs to. */
+  vendor: string;
 }
 
 /** `provider.test` params. Send one short completion to check a provider and model. */
@@ -13384,12 +13448,14 @@ export interface MethodMap {
   "project.trust.set": { params: ProjectTrustSetParams; result: ProjectTrustSetResult };
   "project.trust.status": { params: ProjectTrustStatusParams; result: ProjectTrustStatusResult };
   "provider.configure": { params: ProviderConfigureParams; result: ProviderConfigureResult };
+  "provider.contextWindow": { params: ProviderContextWindowParams; result: ProviderContextWindowResult };
   "provider.list": { params: ProviderListParams; result: ProviderListResult };
   "provider.loginWeb": { params: ProviderLoginWebParams; result: ProviderLoginWebResult };
   "provider.model.remove": { params: ProviderModelRemoveParams; result: ProviderModelRemoveResult };
   "provider.model.unhide": { params: ProviderModelUnhideParams; result: ProviderModelUnhideResult };
   "provider.models": { params: ProviderModelsParams; result: ProviderModelsResult };
   "provider.remove": { params: ProviderRemoveParams; result: ProviderRemoveResult };
+  "provider.resetContextWindow": { params: ProviderResetContextWindowParams; result: ProviderResetContextWindowResult };
   "provider.test": { params: ProviderTestParams; result: ProviderTestResult };
   "provider.verify": { params: ProviderVerifyParams; result: ProviderVerifyResult };
   "provider.visionReset": { params: ProviderVisionResetParams; result: ProviderVisionResetResult };
@@ -13654,12 +13720,14 @@ export type ClientMethod =
   | "project.trust.set"
   | "project.trust.status"
   | "provider.configure"
+  | "provider.contextWindow"
   | "provider.list"
   | "provider.loginWeb"
   | "provider.model.remove"
   | "provider.model.unhide"
   | "provider.models"
   | "provider.remove"
+  | "provider.resetContextWindow"
   | "provider.test"
   | "provider.verify"
   | "provider.visionReset"

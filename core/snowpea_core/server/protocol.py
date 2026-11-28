@@ -3702,6 +3702,41 @@ class ProviderVisionResetResult(Payload):
     ))
 
 
+class ProviderContextWindowParams(Payload):
+    actor: Literal["person"] | None = Field(
+        default=None, description="Browser marker (security review 3): see ActorParams."
+    )
+    vendor: str | None = Field(
+        default=None, description="Vendor to read; defaults to the configured one."
+    )
+    model: str | None = Field(
+        default=None, description="Model id; null: the vendor's current model."
+    )
+
+
+class ProviderContextWindowResult(Payload):
+    vendor: str = Field(description="Vendor the window belongs to.")
+    model: str = Field(description="Exact model id the window belongs to.")
+    contextWindow: int = Field(description="Window in tokens; never unknown.")
+    contextWindowSource: WindowSource = Field(description="Where contextWindow came from.")
+    contextWindowBounds: WindowBounds | None = Field(
+        default=None, description="Learned bounds; absent until a request taught us any."
+    )
+    contextWindowScope: Literal["model", "vendor"] | None = Field(
+        default=None,
+        description=(
+            "Which setting won when the source is 'settings': 'model' is "
+            "providers.<v>.context_windows[<model>], 'vendor' is providers.<v>.context_window."
+        ),
+    )
+
+
+class ProviderResetContextWindowResult(ProviderContextWindowResult):
+    cleared: bool = Field(
+        description="True when learned bounds, an error window or a server cache entry was removed."
+    )
+
+
 class ProviderModelsResult(Payload):
     vendor: str = Field(description="Vendor the listing came from.")
     models: list[str] = Field(
@@ -12787,6 +12822,21 @@ METHODS: dict[str, RpcMethod] = {
             "providers.<v>.vision wins as before.",
         ),
         _m(
+            "provider.contextWindow",
+            ProviderContextWindowParams,
+            ProviderContextWindowResult,
+            "Report a model's context window, its source and learned bounds (1.83.0, capability "
+            "contextWindowControl). A local person only.",
+        ),
+        _m(
+            "provider.resetContextWindow",
+            ProviderContextWindowParams,
+            ProviderResetContextWindowResult,
+            "Clear learned bounds, an error window and the server cache for a model, then probe "
+            "a local server again when possible (1.83.0, capability contextWindowControl). A "
+            "local person only.",
+        ),
+        _m(
             "provider.models",
             ProviderModelsParams,
             ProviderModelsResult,
@@ -14135,6 +14185,7 @@ CAPABILITIES: list[str] = [
     "approvalEvaluate",
     "visionNotice",
     "contextWindowSource",
+    "contextWindowControl",
     "goals",
     "steps",
     "trajectory",
@@ -14375,6 +14426,8 @@ IMPLEMENTED_METHODS: frozenset[str] = frozenset(
         "provider.list",
         "provider.models",
         "provider.visionReset",
+        "provider.contextWindow",
+        "provider.resetContextWindow",
         "session.trajectory",
         "session.fork",
         "session.lineage",

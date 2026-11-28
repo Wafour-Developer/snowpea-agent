@@ -233,6 +233,9 @@ PERSON_METHODS: dict[str, bool] = {
     "mcp.preset.check": False,
     # A CLI path override runs that executable.
     "external.clis.confirmPath": True,
+    # Context-window control (1.83.0): reads learned bounds and can clear them.
+    "provider.contextWindow": True,
+    "provider.resetContextWindow": True,
     # The person's own terminal screen (1.56.0): people only.
     "external.terminalSnapshot": False,
     # Security lists (1.54.0): people read and try them (a remote web login

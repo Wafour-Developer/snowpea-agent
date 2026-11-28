@@ -2,7 +2,7 @@
 
 # Snowpea protocol
 
-- **Protocol version:** `1.82.0` (semver)
+- **Protocol version:** `1.83.0` (semver)
 - **Source of truth:** `core/snowpea_core/server/protocol.py`
 - **Generator:** `uv run python scripts/gen_protocol.py`
 - **Bindings:** `sdk/src/protocol.ts` (generated alongside this file — never hand-edit)
@@ -32,7 +32,7 @@ Immediately after connecting, the client calls `system.hello` with the daemon to
   "params": {
     "token": "<contents of $SNOWPEA_HOME/token>",
     "clientVersion": "0.1.0",
-    "protocolVersion": "1.82.0"
+    "protocolVersion": "1.83.0"
   }
 }
 ```
@@ -54,6 +54,7 @@ Server capabilities advertised in the `system.hello` result:
 - `commands`
 - `commandsBesideTurn`
 - `compactionReason`
+- `contextWindowControl`
 - `contextWindowSource`
 - `ephemeralImages`
 - `exactApprovedEdits`
@@ -306,12 +307,14 @@ Server capabilities advertised in the `system.hello` result:
 | [`project.trust.set`](#projecttrustset) | client → server | Project trust (1.55.0): trust the project for scopes, pinning every control file as it is now. A local person only. |
 | [`project.trust.status`](#projecttruststatus) | client → server | Project trust (1.55.0): what the project's own files would make snowpea do (hooks, MCP servers, commands with allowed-tools, agents with a permission, prompt overrides, widening settings, defaultMode auto), which are active, and what changed since it was trusted. People (a remote login too). |
 | [`provider.configure`](#providerconfigure) | client → server | Store settings and credentials for a provider. From a remote web login (1.55.0) no base_url and no credential (api_key, token, an OAuth record; clearing one stays open): jarvis_person_only, details {reason: local_only, what: 'base_url'\|'credential'}. 1.75.0 (providerKeyVerify): a new API key, token or base URL is checked with the vendor first (about 8 s at most); a key the vendor refuses is not stored unless force is true: invalid_params, details {reason: invalid_key, vendor, verify}. This applies to every client, older ones included. The result carries verify. |
+| [`provider.contextWindow`](#providercontextwindow) | client → server | Report a model's context window, its source and learned bounds (1.83.0, capability contextWindowControl). A local person only. |
 | [`provider.list`](#providerlist) | client → server | List chat providers and whether they are configured. |
 | [`provider.loginWeb`](#providerloginweb) | client → server | Start a browser-based login flow for a provider. Not from a remote web login (1.55.0): jarvis_person_only, details.reason local_only. |
 | [`provider.model.remove`](#providermodelremove) | client → server | 1.60.0 (capability hiddenModels): take a model off a vendor's pickers. A hand-added id (providers.<vendor>.models or .oauth_models) is taken off that list ('unlisted'); any other id is added to providers.<vendor>.hiddenModels ('hidden'). Written through settings.set's path (settings.changed fires); nothing that uses the model is rewritten. A local person, a remote web login, or a browser 0.3.0+ with actor 'person'; never a connector, a legacy or unmarked browser, Jarvis or an in-process caller (jarvis_person_only). |
 | [`provider.model.unhide`](#providermodelunhide) | client → server | 1.60.0 (capability hiddenModels): take a model off providers.<vendor>.hiddenModels (ok when it was not hidden). Same callers as provider.model.remove. |
 | [`provider.models`](#providermodels) | client → server | Ask a vendor's endpoint which models it serves. |
 | [`provider.remove`](#providerremove) | client → server | Forget a configured provider, typically a named local server. |
+| [`provider.resetContextWindow`](#providerresetcontextwindow) | client → server | Clear learned bounds, an error window and the server cache for a model, then probe a local server again when possible (1.83.0, capability contextWindowControl). A local person only. |
 | [`provider.test`](#providertest) | client → server | Send one short completion to check a provider and model. |
 | [`provider.verify`](#providerverify) | client → server | Check the stored key with the vendor again now (1.75.0, capability providerKeyVerify); provider.verified is sent as well. |
 | [`provider.visionReset`](#providervisionreset) | client → server | Forget the learned vision answer for a model so the next picture is tried again (1.41.0, capability 'visionNotice'). A configured providers.<v>.vision wins as before. |
@@ -3468,6 +3471,31 @@ Store settings and credentials for a provider. From a remote web login (1.55.0) 
 | `ok` | `boolean` | no | True when the call succeeded. |
 | `verify` | `{ checkedAt?: string \| null; message?: string; reason?: string \| null; state: "ok" \| "invalid" \| "unreachable" \| "unchecked"; } \| null` | no | 1.75.0 (capability providerKeyVerify): what the vendor said about the key just stored. Present when the call set an API key, a token or a base URL of a vendor that authenticates with a key; 'unreachable' never blocks the save, 'invalid' is only stored with force. |
 
+### `provider.contextWindow`
+
+*Direction:* client → server
+
+Report a model's context window, its source and learned bounds (1.83.0, capability contextWindowControl). A local person only.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `actor` | `"person" \| null` | no | Browser marker (security review 3): see ActorParams. |
+| `model` | `string \| null` | no | Model id; null: the vendor's current model. |
+| `vendor` | `string \| null` | no | Vendor to read; defaults to the configured one. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `contextWindow` | `number` | yes | Window in tokens; never unknown. |
+| `contextWindowBounds` | `{ lower?: number \| null; upper?: number \| null; } \| null` | no | Learned bounds; absent until a request taught us any. |
+| `contextWindowScope` | `"model" \| "vendor" \| null` | no | Which setting won when the source is 'settings': 'model' is providers.<v>.context_windows[<model>], 'vendor' is providers.<v>.context_window. |
+| `contextWindowSource` | `"settings" \| "server" \| "error" \| "catalog" \| "learned" \| "assumed"` | yes | Where contextWindow came from. |
+| `model` | `string` | yes | Exact model id the window belongs to. |
+| `vendor` | `string` | yes | Vendor the window belongs to. |
+
 ### `provider.list`
 
 *Direction:* client → server
@@ -3596,6 +3624,32 @@ Forget a configured provider, typically a named local server.
 | field | type | required | description |
 |---|---|---|---|
 | `ok` | `boolean` | no | True when the call succeeded. |
+
+### `provider.resetContextWindow`
+
+*Direction:* client → server
+
+Clear learned bounds, an error window and the server cache for a model, then probe a local server again when possible (1.83.0, capability contextWindowControl). A local person only.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `actor` | `"person" \| null` | no | Browser marker (security review 3): see ActorParams. |
+| `model` | `string \| null` | no | Model id; null: the vendor's current model. |
+| `vendor` | `string \| null` | no | Vendor to read; defaults to the configured one. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `cleared` | `boolean` | yes | True when learned bounds, an error window or a server cache entry was removed. |
+| `contextWindow` | `number` | yes | Window in tokens; never unknown. |
+| `contextWindowBounds` | `{ lower?: number \| null; upper?: number \| null; } \| null` | no | Learned bounds; absent until a request taught us any. |
+| `contextWindowScope` | `"model" \| "vendor" \| null` | no | Which setting won when the source is 'settings': 'model' is providers.<v>.context_windows[<model>], 'vendor' is providers.<v>.context_window. |
+| `contextWindowSource` | `"settings" \| "server" \| "error" \| "catalog" \| "learned" \| "assumed"` | yes | Where contextWindow came from. |
+| `model` | `string` | yes | Exact model id the window belongs to. |
+| `vendor` | `string` | yes | Vendor the window belongs to. |
 
 ### `provider.test`
 

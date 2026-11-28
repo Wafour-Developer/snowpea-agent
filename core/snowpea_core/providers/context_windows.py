@@ -237,6 +237,7 @@ def bind_store(home: Path | str | None) -> None:
         document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return
+    repaired = False
     for raw, row in (document.get("models") or {}).items():
         try:
             key = tuple(json.loads(raw))
@@ -244,12 +245,23 @@ def bind_store(home: Path | str | None) -> None:
             continue
         if len(key) != 3 or not isinstance(row, dict):
             continue
+        row, dropped = _repair_loaded_row(key, row, path.parent.parent)
+        if dropped:
+            repaired = True
+            for note in dropped:
+                log.info(
+                    "dropped implausible learned context bound for %s: %s",
+                    json.dumps(list(key)),
+                    note,
+                )
         error = _as_window(row.get("error"))
         if error is not None:
             _ERROR_WINDOWS.setdefault(key, error)  # type: ignore[arg-type]
         lower, upper = _as_window(row.get("lower")), _as_window(row.get("upper"))
         if lower is not None or upper is not None:
             _BOUNDS.setdefault(key, [lower, upper])  # type: ignore[arg-type]
+    if repaired:
+        _save_store()
 
 
 def _save_store() -> None:
@@ -314,6 +326,24 @@ def note_refused(vendor: str, base_url: str, model: str, tokens: int) -> None:
     if row[1] is None or tokens < row[1]:
         row[1] = tokens
         _save_store()
+
+
+def clear_learned(vendor: str, base_url: str, model: str) -> bool:
+    """Forget bounds, error windows and discovery cache for one model."""
+    key = (vendor, base_url, model)
+    had = (
+        key in _ERROR_WINDOWS
+        or key in _BOUNDS
+        or key in _CACHE
+        or key in _LAST_KNOWN
+    )
+    _ERROR_WINDOWS.pop(key, None)
+    _BOUNDS.pop(key, None)
+    _CACHE.pop(key, None)
+    _LAST_KNOWN.pop(key, None)
+    if had:
+        _save_store()
+    return had
 
 
 def apply_bounds(window: int, lower: int | None, upper: int | None) -> tuple[int, bool]:
@@ -407,6 +437,54 @@ def _as_window(value: Any) -> int | None:
             return None
         return number if number > 0 else None
     return None
+
+
+#: An ``upper`` bound from a bogus refusal must be below this to be dropped when
+#: the model's table/catalog names at least :data:`_REPAIR_REFERENCE_MIN`.
+_REPAIR_UPPER_FLOOR = 8192
+_REPAIR_REFERENCE_MIN = 32 * 1024
+_REPAIR_ERROR_MIN = 1024
+
+
+def _reference_window(vendor: str, model: str, home: Path | None) -> int | None:
+    """Static table and catalog entry used when validating learned bounds."""
+    table = static_window(model)
+    if home is None:
+        return table
+    listed = catalog_window(vendor, model, home)
+    if table is None:
+        return listed
+    if listed is None:
+        return table
+    return min(table, listed)
+
+
+def _repair_loaded_row(
+    key: tuple[Any, ...],
+    row: dict[str, Any],
+    home: Path,
+) -> tuple[dict[str, Any], list[str]]:
+    """Drop error windows and upper bounds that bogus refusals left on disk."""
+    vendor = str(key[0])
+    model = str(key[2])
+    notes: list[str] = []
+    out = dict(row)
+    error = _as_window(out.get("error"))
+    if error is not None and error < _REPAIR_ERROR_MIN:
+        out["error"] = None
+        notes.append(f"error {error}")
+    lower = _as_window(out.get("lower"))
+    upper = _as_window(out.get("upper"))
+    if upper is not None:
+        drop = lower is not None and upper < lower
+        if not drop and upper < _REPAIR_UPPER_FLOOR:
+            reference = _reference_window(vendor, model, home)
+            if reference is not None and reference >= _REPAIR_REFERENCE_MIN:
+                drop = True
+        if drop:
+            out["upper"] = None
+            notes.append(f"upper {upper}")
+    return out, notes
 
 
 #: Keys a server may put the window under, most specific first.
@@ -660,6 +738,7 @@ __all__ = [
     "cache_put",
     "catalog_window",
     "clamp_output_tokens",
+    "clear_learned",
     "discover_window",
     "last_known",
     "remember_discovered",

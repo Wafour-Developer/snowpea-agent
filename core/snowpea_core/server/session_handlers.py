@@ -64,9 +64,12 @@ from snowpea_core.server.protocol import (
     MemoryWriteResult,
     Ok,
     OptionalSessionParams,
+    ProviderContextWindowParams,
+    ProviderContextWindowResult,
     ProviderListResult,
     ProviderModelsParams,
     ProviderModelsResult,
+    ProviderResetContextWindowResult,
     ProviderVerifyParams,
     ProviderVerifyResult,
     ProviderVisionResetParams,
@@ -158,6 +161,8 @@ HANDLED_METHODS: tuple[str, ...] = (
     "provider.models",
     "provider.verify",
     "provider.visionReset",
+    "provider.contextWindow",
+    "provider.resetContextWindow",
     "memory.search",
     "memory.write",
     "memory.list",
@@ -1142,6 +1147,7 @@ async def session_set_model_handler(
         session.id,
         events.model_changed(route.provider, route.model, effective, source, efforts),
     )
+    await refresh_session_context(core, session)
     return SessionSetModelResult(
         provider=route.provider,
         model=route.model,
@@ -1200,6 +1206,16 @@ async def announce_model(core: Core, session: Session) -> None:
         session.id,
         events.model_changed(session.provider, session.model, effort, source, efforts),
     )
+
+
+async def refresh_session_context(core: Core, session: Session) -> None:
+    """Publish a ``context`` event for the session's current model (CORE-context)."""
+    from snowpea_core.session import compaction
+
+    try:
+        await compaction.emit_context(core, session, discover=True)
+    except Exception:  # noqa: BLE001 - the HUD can refresh on the next turn
+        log.debug("could not refresh the context window for %s", session.id, exc_info=True)
 
 
 def effective_effort(core: Core, session: Session) -> tuple[str, str]:
@@ -1447,6 +1463,30 @@ async def provider_vision_reset_handler(
     return ProviderVisionResetResult(vendor=vendor, model=model, forgotten=forgotten)
 
 
+async def provider_context_window_handler(
+    _conn: RpcConnection, params: ProviderContextWindowParams, core: Core
+) -> ProviderContextWindowResult:
+    """``provider.contextWindow`` — the current window for one model (1.83.0)."""
+    vendor = (params.vendor or "").strip() or core.providers.default_vendor()
+    model = core.providers.model_for(vendor, (params.model or "").strip() or None)
+    info = core.providers.window_info(vendor, model)
+    return ProviderContextWindowResult(vendor=vendor, model=model, **_window_record(info))
+
+
+async def provider_reset_context_window_handler(
+    _conn: RpcConnection, params: ProviderContextWindowParams, core: Core
+) -> ProviderResetContextWindowResult:
+    """``provider.resetContextWindow`` — forget what we learned and ask again (1.83.0)."""
+    vendor = (params.vendor or "").strip() or core.providers.default_vendor()
+    info, cleared = await core.providers.reset_context_window(
+        vendor, (params.model or "").strip() or None
+    )
+    model = core.providers.model_for(vendor, (params.model or "").strip() or None)
+    return ProviderResetContextWindowResult(
+        vendor=vendor, model=model, cleared=cleared, **_window_record(info)
+    )
+
+
 def _window_models(core: Core, vendor: str, listed: list[str], extra: list[str]) -> list[str]:
     """Listed models, then the configured one, the ones settings point at, then ``extra``."""
     from snowpea_core.config.model_routing import resolve_reference
@@ -1471,21 +1511,25 @@ def _window_models(core: Core, vendor: str, listed: list[str], extra: list[str])
     return list(seen)
 
 
+def _window_record(info: Any) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "contextWindow": info.window,
+        "contextWindowSource": info.source,
+    }
+    if info.lower is not None or info.upper is not None:
+        record["contextWindowBounds"] = {"lower": info.lower, "upper": info.upper}
+    if info.scope is not None:
+        record["contextWindowScope"] = info.scope
+    return record
+
+
 def _window_fields(core: Core, vendor: str, models: list[str]) -> dict[str, Any]:
     """The per-model window records of ``provider.models`` (1.42.0)."""
     records: dict[str, Any] = {}
     if not hasattr(core.providers, "window_map"):
         return {}
     for model, info in core.providers.window_map(vendor, models).items():
-        record: dict[str, Any] = {
-            "contextWindow": info.window,
-            "contextWindowSource": info.source,
-        }
-        if info.lower is not None or info.upper is not None:
-            record["contextWindowBounds"] = {"lower": info.lower, "upper": info.upper}
-        if info.scope is not None:
-            record["contextWindowScope"] = info.scope
-        records[model] = record
+        records[model] = _window_record(info)
     return {"contextWindows": records}
 
 
@@ -1767,6 +1811,8 @@ def register_session_handlers(dispatcher: RpcDispatcher) -> RpcDispatcher:
     dispatcher.register("provider.models", provider_models_handler)
     dispatcher.register("provider.verify", provider_verify_handler)
     dispatcher.register("provider.visionReset", provider_vision_reset_handler)
+    dispatcher.register("provider.contextWindow", provider_context_window_handler)
+    dispatcher.register("provider.resetContextWindow", provider_reset_context_window_handler)
     dispatcher.register("memory.search", memory_search_handler)
     dispatcher.register("memory.write", memory_write_handler)
     dispatcher.register("memory.list", memory_list_handler)

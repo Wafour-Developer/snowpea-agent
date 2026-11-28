@@ -261,10 +261,17 @@ def window_is_cold(core: Core, session: Session) -> bool:
     try:
         if not core.providers.is_local_style(vendor):
             return False
-        if core.providers.vendor_config(vendor).get("context_window"):
+        config = core.providers.vendor_config(vendor)
+        if config.get("context_window"):
             return False
+        per_model = config.get("context_windows")
+        resolved = core.providers.model_for(vendor, session.model)
+        if isinstance(per_model, dict):
+            override = per_model.get(resolved)
+            if isinstance(override, int) and not isinstance(override, bool) and override > 0:
+                return False
         base_url = (core.providers.base_url_for(vendor) or "").rstrip("/")
-        model = core.providers.model_for(vendor, session.model)
+        model = resolved
         if not base_url or model_discovery.is_placeholder(model):
             return False
         hit, _cached = context_windows.cache_get(vendor, base_url, model)
