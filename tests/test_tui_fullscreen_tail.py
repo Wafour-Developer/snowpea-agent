@@ -9,6 +9,7 @@ emulator.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -18,6 +19,12 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 TUI = REPO / "tui"
 MARKER = "⟪PTY-TAIL-MARKER⟫"
+
+# Vitest writes the frame; jobs without node (CI `unit`) skip, sdk-contract runs it.
+pytestmark = pytest.mark.skipif(
+    shutil.which("npm") is None or not (REPO / "node_modules" / ".bin" / "vitest").exists(),
+    reason="needs npm ci (node_modules) for the vitest capture",
+)
 
 
 def _screen_text(data: bytes, cols: int, rows: int) -> list[str]:

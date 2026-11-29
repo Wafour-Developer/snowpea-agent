@@ -92,6 +92,8 @@ jobs:
         run: npm -w sdk run build
       - name: sdk contract tests
         run: npm -w sdk test -- --grep base
+      - name: tui full-screen tail on a pty emulator
+        run: uv run pytest -q tests/test_tui_fullscreen_tail.py
 
   # ---------------------------------------------------------------------------
   # v0.1 end-to-end smoke (plan §7.9, M8 contract §6)
