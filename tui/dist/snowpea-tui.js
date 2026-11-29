@@ -41749,6 +41749,23 @@ function approvalQueueRows(requestCount, focused = false) {
   if (requestCount <= 0) return 0;
   return 2 + 1 + requestCount + (focused ? 3 : 1);
 }
+var SECTION_RULE_ROWS = 1;
+function statusBlockRows({
+  hudRowCount,
+  agentRowCount,
+  hintRows,
+  contextWarningVisible,
+  shellListRows: shellListRows2 = 0
+}) {
+  return 1 + Math.max(0, shellListRows2) + SECTION_RULE_ROWS + hudRowCount + (contextWarningVisible ? 1 : 0) + SECTION_RULE_ROWS + agentRowCount + hintRows;
+}
+function shellListRows(open, runningToolCount) {
+  if (!open) return 0;
+  return Math.max(1, runningToolCount);
+}
+function attachmentChipRows(attachmentCount) {
+  return attachmentCount > 0 ? 1 : 0;
+}
 function bottomRows({
   inputRows = 1,
   paletteCommands = 0,
@@ -41761,10 +41778,13 @@ function bottomRows({
   noticeVisible = false,
   queuedRows = 0,
   delegationVisible = false,
+  attachmentRows = 0,
+  skillChipVisible = false,
+  skillHintVisible = false,
   extraRows = 0
 } = {}) {
   const input = questionRows > 0 ? questionRows : approvalArgs === null ? Math.max(1, inputRows) + paletteRows(paletteCommands) : approvalPromptRows(approvalArgs);
-  return input + approvalQueueRows(queueRequests, queueFocused) + (errorVisible ? 1 : 0) + (workingVisible ? 1 : 0) + (noticeVisible ? 1 : 0) + Math.max(0, queuedRows) + (delegationVisible ? 1 : 0) + Math.max(0, extraRows);
+  return input + approvalQueueRows(queueRequests, queueFocused) + (errorVisible ? 1 : 0) + (workingVisible ? 1 : 0) + (noticeVisible ? 1 : 0) + Math.max(0, queuedRows) + (delegationVisible ? 1 : 0) + Math.max(0, attachmentRows) + (skillChipVisible ? 1 : 0) + (skillHintVisible ? 1 : 0) + Math.max(0, extraRows);
 }
 function scrollIndicator(view) {
   if (view.hiddenAbove === 0 && view.hiddenBelow === 0) return null;
@@ -44821,7 +44841,7 @@ function FeedbackScreen({
 var import_react42 = __toESM(require_react(), 1);
 
 // src/version.ts
-var TUI_VERSION = "0.2.107";
+var TUI_VERSION = "0.2.108";
 
 // src/hooks/useFeedback.ts
 function useFeedback(deps) {
@@ -46679,6 +46699,20 @@ function ToolSummary({ calls }) {
 }
 
 // src/layout/screen-transcript.ts
+var messageBlockBuildCount = { value: 0, reset() {
+  this.value = 0;
+} };
+var screenTranscriptBuildStats = {
+  builds: 0,
+  prefixHits: 0,
+  reset() {
+    this.builds = 0;
+    this.prefixHits = 0;
+  },
+  snapshot() {
+    return { builds: this.builds, prefixHits: this.prefixHits };
+  }
+};
 var blank2 = (key) => ({ key, segments: [{ text: "" }] });
 function bandLines(lines, width, background) {
   if (!background) return lines;
@@ -46744,21 +46778,99 @@ function cachedMessageLines(message, width, colorize2, inputBackground) {
   if (hit && hit.width === width && hit.background === inputBackground && hit.colorize === colorize2) {
     return hit.lines;
   }
-  const lines = messageBlock(message, width, colorize2, inputBackground).flatMap(
-    (line) => wrapLine(line, width, "  ")
-  );
-  messageCache.set(message, { width, background: inputBackground, colorize: colorize2, lines });
-  return lines;
+  messageBlockBuildCount.value += 1;
+  const lines = messageBlock(message, width, colorize2, inputBackground);
+  const wrapped = lines.flatMap((line) => wrapLine(line, width, "  "));
+  const block = { width, background: inputBackground, colorize: colorize2, lines: wrapped };
+  messageCache.set(message, block);
+  return wrapped;
+}
+var prefixCache = null;
+function noteSignature(notes) {
+  return notes.map((note) => `${note.at}:${note.text.length}:${note.ok ? 1 : 0}`).join("|");
+}
+function itemSignature(state2, item) {
+  if (item.kind === "message") {
+    const message = state2.messages.find((entry) => entry.id === item.id);
+    if (!message) return `message:${item.id}:?`;
+    return `message:${item.id}:${message.text}:${message.streaming ? 1 : 0}:${message.awaitingFold ? 1 : 0}`;
+  }
+  if (item.kind === "tool") {
+    const call = state2.toolCalls.find((entry) => entry.callId === item.id);
+    if (!call) return `tool:${item.id}:?`;
+    const progressLen = call.progress?.reduce((n, line) => n + line.text.length, 0) ?? 0;
+    return `tool:${item.id}:${call.state}:${(call.output ?? "").length}:${progressLen}`;
+  }
+  if (item.kind === "diff") {
+    const diff2 = state2.diffs.find((entry) => entry.id === item.id);
+    if (!diff2) return `diff:${item.id}:?`;
+    const badge = diagnosticsBadge(state2.diagnostics[diff2.path]);
+    return `diff:${item.id}:${diff2.patch}:${badge ?? ""}`;
+  }
+  if (item.kind === "compaction") {
+    const entry = state2.compactions.find((c) => c.id === item.id);
+    return `compaction:${item.id}:${entry?.before ?? 0}:${entry?.after ?? 0}`;
+  }
+  const unknown = item;
+  return `${unknown.kind}:${unknown.id}`;
+}
+function streamingTimelineIndex(state2) {
+  for (let index = state2.timeline.length - 1; index >= 0; index -= 1) {
+    const item = state2.timeline[index];
+    if (item.kind !== "message") continue;
+    const message = state2.messages.find((entry) => entry.id === item.id);
+    if (message?.streaming) return index;
+    return -1;
+  }
+  return -1;
+}
+function prefixKey(state2, width, expandedId, notes, inputBackground, streamingIndex) {
+  const parts = [
+    String(width),
+    String(expandedId ?? ""),
+    noteSignature(notes),
+    String(inputBackground ?? ""),
+    String(state2.turnActive),
+    String(streamingIndex)
+  ];
+  for (let index = 0; index < streamingIndex; index += 1) {
+    parts.push(itemSignature(state2, state2.timeline[index]));
+  }
+  return parts.join("\n");
+}
+function trimTrailingBlanks(lines) {
+  const out = lines.slice();
+  while (out.length > 0 && out[out.length - 1].segments.every((segment) => segment.text === "")) out.pop();
+  return out;
 }
 function screenTranscriptLines(state2, width, { expandedId = null, notes = [], inputBackground = currentInputBackground() } = {}, colorize2 = (lines) => lines) {
+  screenTranscriptBuildStats.builds += 1;
   notes = notes.filter((note) => note.at <= state2.timeline.length).sort((a, b) => a.at - b.at);
-  const out = [];
-  let last = "none";
-  let run = [];
-  let noteIndex = 0;
+  const streamingIndex = streamingTimelineIndex(state2);
+  const key = streamingIndex >= 0 ? prefixKey(state2, width, expandedId, notes, inputBackground, streamingIndex) : null;
   const messages = new Map(state2.messages.map((entry) => [entry.id, entry]));
   const calls = new Map(state2.toolCalls.map((entry) => [entry.callId, entry]));
   const diffs = new Map(state2.diffs.map((entry) => [entry.id, entry]));
+  let out;
+  let startIndex;
+  let noteIndex;
+  let last;
+  let run;
+  if (key !== null && prefixCache?.key === key && prefixCache.fromIndex === streamingIndex) {
+    screenTranscriptBuildStats.prefixHits += 1;
+    out = prefixCache.lines.slice();
+    startIndex = prefixCache.fromIndex;
+    noteIndex = prefixCache.noteIndex;
+    last = prefixCache.last;
+    run = prefixCache.run.slice();
+  } else {
+    out = [];
+    startIndex = 0;
+    noteIndex = 0;
+    last = "none";
+    run = [];
+    prefixCache = null;
+  }
   const push = (lines, kind, gapAfter, wrapped = false) => {
     if (kind === "block" && last === "tools") out.push(blank2(`gap-${out.length}`));
     if (wrapped) {
@@ -46791,53 +46903,92 @@ function screenTranscriptLines(state2, width, { expandedId = null, notes = [], i
       noteIndex += 1;
     }
   };
-  state2.timeline.forEach((item, index) => {
+  for (let index = startIndex; index < state2.timeline.length; index += 1) {
+    const item = state2.timeline[index];
+    if (key !== null && index === streamingIndex) {
+      prefixCache = {
+        key,
+        lines: out.slice(),
+        fromIndex: index,
+        noteIndex,
+        last,
+        run: run.slice()
+      };
+    }
     placeNotes(index);
     if (item.kind === "tool") {
       const call = calls.get(item.id);
       if (call) run.push(call);
-      return;
+      continue;
     }
     flush(false);
     if (item.kind === "message") {
       const message = messages.get(item.id);
-      if (message) {
-        push(cachedMessageLines(message, width, colorize2, inputBackground), "block", true, true);
-      }
-      return;
+      if (message) push(cachedMessageLines(message, width, colorize2, inputBackground), "block", true, true);
+      continue;
     }
     if (item.kind === "compaction") {
       const entry = state2.compactions.find((c) => c.id === item.id);
       if (entry) {
-        push([{ key: `compaction-${entry.id}`, segments: [{ text: compactionDivider(entry.before, entry.after, width, entry.reason), dimColor: true }] }], "block", true);
+        push(
+          [{
+            key: `compaction-${entry.id}`,
+            segments: [{ text: compactionDivider(entry.before, entry.after, width, entry.reason), dimColor: true }]
+          }],
+          "block",
+          true
+        );
       }
-      return;
+      continue;
     }
     const diff2 = diffs.get(item.id);
     if (diff2) push(diffBlock(diff2, expandedId === diff2.id, state2), "block", true);
-  });
+  }
   const tailNotes = notes.slice(noteIndex).some((note) => note.at <= state2.timeline.length);
   flush(state2.turnActive && !tailNotes);
   placeNotes(state2.timeline.length);
-  while (out.length > 0 && out[out.length - 1].segments.every((segment) => segment.text === "")) out.pop();
-  return out;
+  if (streamingIndex < 0) prefixCache = null;
+  return trimTrailingBlanks(out);
 }
 
 // src/layout/statics.ts
 var UNKNOWN_ENTRY_ROWS = 1;
 var ENTRY_CHROME_ROWS = 2;
+var entryRowsCache = /* @__PURE__ */ new Map();
 function entryRows(state2, item) {
   if (item.kind === "tool") {
     const call = state2.toolCalls.find((c) => c.callId === item.id);
-    return call ? toolCallLines(call, false).length + ENTRY_CHROME_ROWS : UNKNOWN_ENTRY_ROWS;
+    if (!call) return UNKNOWN_ENTRY_ROWS;
+    const progressLen = call.progress?.reduce((n, line) => n + line.text.length, 0) ?? 0;
+    const key = `tool:${call.callId}:${call.state}:${(call.output ?? "").length}:${progressLen}`;
+    const hit = entryRowsCache.get(key);
+    if (hit !== void 0) return hit;
+    const rows = toolCallLines(call, false).length + ENTRY_CHROME_ROWS;
+    entryRowsCache.set(key, rows);
+    return rows;
   }
   if (item.kind === "diff") {
     const diff2 = state2.diffs.find((d) => d.id === item.id);
-    return diff2 ? diffLines(diff2).length + ENTRY_CHROME_ROWS : UNKNOWN_ENTRY_ROWS;
+    if (!diff2) return UNKNOWN_ENTRY_ROWS;
+    const key = `diff:${diff2.id}:${diff2.patch.length}`;
+    const hit = entryRowsCache.get(key);
+    if (hit !== void 0) return hit;
+    const rows = diffLines(diff2).length + ENTRY_CHROME_ROWS;
+    entryRowsCache.set(key, rows);
+    return rows;
   }
   if (item.kind === "message") {
     const message = state2.messages.find((m) => m.id === item.id);
-    return message?.expansion ? UNKNOWN_ENTRY_ROWS + 1 : UNKNOWN_ENTRY_ROWS;
+    if (!message) return UNKNOWN_ENTRY_ROWS;
+    if (!message.streaming) {
+      const key = `message:${message.id}:${message.text.length}:${message.expansion ? 1 : 0}`;
+      const hit = entryRowsCache.get(key);
+      if (hit !== void 0) return hit;
+      const rows = message.expansion ? UNKNOWN_ENTRY_ROWS + 1 : UNKNOWN_ENTRY_ROWS;
+      entryRowsCache.set(key, rows);
+      return rows;
+    }
+    return message.expansion ? UNKNOWN_ENTRY_ROWS + 1 : UNKNOWN_ENTRY_ROWS;
   }
   return UNKNOWN_ENTRY_ROWS;
 }
@@ -49609,6 +49760,7 @@ function App2({
   const turnActiveRef = (0, import_react64.useRef)(false);
   const turnCountRef = (0, import_react64.useRef)(0);
   const [scrollOffset, setScrollOffset] = (0, import_react64.useState)(0);
+  const followBottomRef = (0, import_react64.useRef)(true);
   const modeToastTimer = (0, import_react64.useRef)(null);
   const droppedRef = (0, import_react64.useRef)(0);
   const droppedTimer = (0, import_react64.useRef)(null);
@@ -50411,7 +50563,13 @@ function App2({
     headerRows: (showLogo ? logoRows(terminal.rows) : 0) + HEADER_ROWS,
     // The HUD's rows, the context warning when there is one, the summary line,
     // every row of the agent panel and its key/mouse hint.
-    statusRows: hudRows.length + (contextWarning(state2.context) ? 1 : 0) + 1 + agentRows.length + 2 + hintRows,
+    statusRows: statusBlockRows({
+      hudRowCount: hudRows.length,
+      agentRowCount: agentRows.length,
+      hintRows,
+      contextWarningVisible: contextWarning(state2.context) !== null,
+      shellListRows: shellListRows(shellsOpen, runningCalls(state2.toolCalls).length)
+    }),
     bottomRows: bottomRows({
       inputRows: draftRows,
       paletteCommands: draft.startsWith("/") ? completions.length : 0,
@@ -50424,6 +50582,9 @@ function App2({
       delegationVisible: delegation !== null,
       queuedRows: Math.min(waitingPrompts(state2).length, 4),
       noticeVisible: Boolean(modeToast && modeToast.length > TOAST_INLINE_MAX),
+      attachmentRows: attachmentChipRows(attachments.length),
+      skillChipVisible: skillChip !== null,
+      skillHintVisible: skillHint,
       extraRows: jarvisPanelLines.length + overlayRows + (openRefusal ? 2 : 0) + (state2.pendingQuestion && screenQuestionLabel ? 1 : 0) + (proposalRequest ? delegationConfirmRows(proposalRequest) - approvalPromptRows(Object.keys(state2.pendingApproval?.args ?? {}).length) : 0)
     })
   });
@@ -50524,7 +50685,19 @@ function App2({
   const turnNotes = turnNotesRef.current;
   const lines = (0, import_react64.useMemo)(
     () => fullscreen ? screenTranscriptLines(state2, contentWidth, { expandedId, notes: turnNotes }, colorizeFileRefs) : [],
-    [fullscreen, state2, contentWidth, expandedId, turnNotes]
+    [
+      fullscreen,
+      state2.timeline,
+      state2.messages,
+      state2.toolCalls,
+      state2.diffs,
+      state2.compactions,
+      state2.diagnostics,
+      state2.turnActive,
+      contentWidth,
+      expandedId,
+      turnNotes
+    ]
   );
   const viewport = (0, import_react64.useMemo)(
     () => sliceViewport(lines, layout2.transcriptRows, scrollOffset),
@@ -50539,8 +50712,23 @@ function App2({
   (0, import_react64.useEffect)(() => {
     setScrollOffset((offset) => clampScroll(offset, lines.length, layout2.transcriptRows));
   }, [layout2.transcriptRows, lines.length]);
+  (0, import_react64.useEffect)(() => {
+    followBottomRef.current = scrollOffset === 0;
+  }, [scrollOffset]);
+  const turnActiveRef2 = (0, import_react64.useRef)(state2.turnActive);
+  (0, import_react64.useEffect)(() => {
+    const wasActive = turnActiveRef2.current;
+    turnActiveRef2.current = state2.turnActive;
+    if (!fullscreen || state2.turnActive || wasActive === false) return;
+    if (followBottomRef.current) setScrollOffset(0);
+  }, [fullscreen, state2.turnActive, lines.length, layout2.transcriptRows]);
   const scrollBy = (0, import_react64.useCallback)(
-    (delta) => setScrollOffset((offset) => clampScroll(offset + delta, lines.length, layout2.transcriptRows)),
+    (delta) => setScrollOffset((offset) => {
+      const next = clampScroll(offset + delta, lines.length, layout2.transcriptRows);
+      if (next === 0) followBottomRef.current = true;
+      else if (delta !== 0) followBottomRef.current = false;
+      return next;
+    }),
     [lines.length, layout2.transcriptRows]
   );
   const takePaste = (0, import_react64.useCallback)(
@@ -51449,7 +51637,18 @@ ${lines2.join("\n")}` : `${engine}: no voices listed`
       return;
     }
     if (fullscreen) {
+      if (input === "\x1B[H" || input === "\x1B[1~" || input === "\x1B[7~") {
+        followBottomRef.current = false;
+        setScrollOffset(clampScroll(Number.POSITIVE_INFINITY, lines.length, layout2.transcriptRows));
+        return;
+      }
+      if (input === "\x1B[F" || input === "\x1B[4~" || input === "\x1B[8~") {
+        followBottomRef.current = true;
+        setScrollOffset(0);
+        return;
+      }
       if (key.pageUp) {
+        followBottomRef.current = false;
         scrollBy(pageStep(layout2.transcriptRows));
         return;
       }
