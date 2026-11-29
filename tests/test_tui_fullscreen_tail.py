@@ -40,8 +40,9 @@ def test_answer_tail_visible_after_turn_done_pyte(
 ) -> None:
     """Last answer line is on the pyte screen once the turn finishes."""
     capture = tmp_path / f"{cols}x{rows}.ansi"
+    # Ink writes no live frames when CI is set (is-in-ci), and GitHub sets it.
     env = {
-        **os.environ,
+        **{k: v for k, v in os.environ.items() if k != "CI"},
         "PYTE_CAPTURE": str(capture),
         "PYTE_COLS": str(cols),
         "PYTE_ROWS": str(rows),
