@@ -37,6 +37,8 @@ class ToolCall:
     id: str
     name: str
     arguments: dict[str, Any]
+    #: Adapter-local notes (e.g. markup recovered from assistant text).
+    meta: dict[str, Any] | None = None
 
 
 @dataclass

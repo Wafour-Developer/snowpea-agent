@@ -249,7 +249,7 @@ class OpenAICompatProvider:
         )
         if response_format and self.preset.supports_json_mode:
             body["response_format"] = response_format
-        normalizer = OpenAIStreamNormalizer(self.preset)
+        normalizer = OpenAIStreamNormalizer(self.preset, tools)
         try:
             async with self._client() as client:
                 async with client.stream("POST", "/chat/completions", json=body) as response:
