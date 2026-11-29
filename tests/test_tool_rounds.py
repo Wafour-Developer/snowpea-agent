@@ -111,7 +111,8 @@ async def test_automatic_continuation_is_bounded_and_stop_is_respected(
         client = await connect(http, instance, question_answer=[{"selected": [STOP], "text": None}])
         session_id = await open_session(client, workdir, "auto")
         turn_id = await prompt(client, session_id, "계속 확인해줘")
-        assert await client.wait_turn(turn_id) == "budget"
+        # 33 fake model calls: about 2 s alone, near 10 s late in a serial CI run.
+        assert await client.wait_turn(turn_id, timeout=60) == "budget"
         continued = client.of_kind("hook.continue")
         assert (
             len([e for e in continued if e["payload"]["kind"] == "budget"])
