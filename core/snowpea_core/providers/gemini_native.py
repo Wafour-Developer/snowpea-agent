@@ -124,7 +124,7 @@ class GeminiProvider:
             messages, tools, max_tokens=max_tokens, thinking=thinking, effort=effort
         )
         path = f"/models/{self.model}:streamGenerateContent"
-        normalizer = GeminiStreamNormalizer(self.preset)
+        normalizer = GeminiStreamNormalizer(self.preset, tools)
         try:
             async with await self._client() as client:
                 async with client.stream(

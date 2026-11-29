@@ -19,7 +19,7 @@ import json
 from collections.abc import Iterator
 from typing import Any
 
-from snowpea_core.providers import content
+from snowpea_core.providers import content, text_tool_calls
 from snowpea_core.providers import effort as effort_scale
 from snowpea_core.providers.base import ChatMessage, StreamEvent, ToolCall, ToolSpec, Usage
 from snowpea_core.providers.presets import VendorPreset
@@ -383,19 +383,64 @@ TIMING_KEYS = ("prompt_n", "prompt_ms", "cache_n", "predicted_n", "predicted_ms"
 class _Normalizer:
     """Common buffering: tool calls and usage are flushed before ``done``."""
 
-    def __init__(self, preset: VendorPreset) -> None:
+    def __init__(self, preset: VendorPreset, tools: list[ToolSpec] | None = None) -> None:
         self.preset = preset
+        self.tools = list(tools or [])
         self.usage = Usage()
         self._finish: str | None = None
         self._emitted_tool_calls = 0
+        self._text = ""
+        self._emitted_text_len = 0
 
     def _limit(self, calls: list[ToolCall]) -> list[ToolCall]:
         if self.preset.supports_parallel_tools or len(calls) <= 1:
             return calls
         return calls[:1]
 
+    def _yield_text_delta(self, piece: str) -> Iterator[StreamEvent]:
+        """Hold back a suffix that might be ``<tool_call>`` markup until ``finish``."""
+        if not piece:
+            return
+        self._text += piece
+        safe = text_tool_calls.safe_emit_end(self._text)
+        if safe > self._emitted_text_len:
+            emit = self._text[self._emitted_text_len : safe]
+            self._emitted_text_len = safe
+            if emit:
+                yield StreamEvent(kind="text_delta", text=emit)
+
+    def _recover_text_tool_calls(self) -> Iterator[StreamEvent]:
+        """When the vendor sent markup instead of structured calls, parse the tail."""
+        if (
+            self._emitted_tool_calls
+            or self._has_structured_tool_calls()
+            or not self.tools
+            or not self._text
+        ):
+            if self._emitted_text_len < len(self._text):
+                rest = self._text[self._emitted_text_len :]
+                self._emitted_text_len = len(self._text)
+                if rest:
+                    yield StreamEvent(kind="text_delta", text=rest)
+            return
+        recovered = text_tool_calls.recover_from_text(self._text, self.tools)
+        if recovered is None:
+            if self._emitted_text_len < len(self._text):
+                rest = self._text[self._emitted_text_len :]
+                self._emitted_text_len = len(self._text)
+                if rest:
+                    yield StreamEvent(kind="text_delta", text=rest)
+            return
+        prose, calls = recovered
+        self._text = prose
+        self._emitted_text_len = len(prose)
+        for call in self._limit(calls):
+            self._emitted_tool_calls += 1
+            yield StreamEvent(kind="tool_call", tool_call=call)
+
     def finish(self) -> Iterator[StreamEvent]:
         """Flush whatever is pending; always ``usage`` then ``done``."""
+        yield from self._recover_text_tool_calls()
         yield from self._flush_tool_calls()
         yield StreamEvent(kind="usage", usage=self.usage)
         yield StreamEvent(
@@ -406,6 +451,9 @@ class _Normalizer:
     def _flush_tool_calls(self) -> Iterator[StreamEvent]:  # pragma: no cover - overridden
         return iter(())
 
+    def _has_structured_tool_calls(self) -> bool:
+        return False
+
 
 class OpenAIStreamNormalizer(_Normalizer):
     """``/chat/completions`` streaming chunks to :class:`StreamEvent`.
@@ -415,8 +463,8 @@ class OpenAIStreamNormalizer(_Normalizer):
     chunk, or only in a non-streaming ``message`` body.
     """
 
-    def __init__(self, preset: VendorPreset) -> None:
-        super().__init__(preset)
+    def __init__(self, preset: VendorPreset, tools: list[ToolSpec] | None = None) -> None:
+        super().__init__(preset, tools)
         self._calls: dict[int, dict[str, Any]] = {}
 
     def feed(self, chunk: dict[str, Any]) -> Iterator[StreamEvent]:
@@ -440,14 +488,14 @@ class OpenAIStreamNormalizer(_Normalizer):
                 yield StreamEvent(kind="reasoning_delta", text=reasoning)
             text = delta.get("content")
             if isinstance(text, str) and text:
-                yield StreamEvent(kind="text_delta", text=text)
+                yield from self._yield_text_delta(text)
             elif isinstance(text, list):
                 # Some vendors mirror Anthropic's block list here.
                 joined = "".join(
                     str(part.get("text", "")) for part in text if isinstance(part, dict)
                 )
                 if joined:
-                    yield StreamEvent(kind="text_delta", text=joined)
+                    yield from self._yield_text_delta(joined)
             self._absorb_tool_calls(delta.get("tool_calls"))
             reason = choice.get("finish_reason") or choice.get("finishReason")
             if reason:
@@ -488,6 +536,9 @@ class OpenAIStreamNormalizer(_Normalizer):
             self.usage.timings = kept
             if not self.usage.cached_input_tokens and kept.get("cache_n"):
                 self.usage.cached_input_tokens = int(kept["cache_n"])
+
+    def _has_structured_tool_calls(self) -> bool:
+        return bool(self._calls)
 
     def _absorb_tool_calls(self, raw: Any) -> None:
         if not isinstance(raw, list):
@@ -533,8 +584,8 @@ class OpenAIStreamNormalizer(_Normalizer):
 class GeminiStreamNormalizer(_Normalizer):
     """``streamGenerateContent?alt=sse`` chunks to :class:`StreamEvent`."""
 
-    def __init__(self, preset: VendorPreset) -> None:
-        super().__init__(preset)
+    def __init__(self, preset: VendorPreset, tools: list[ToolSpec] | None = None) -> None:
+        super().__init__(preset, tools)
         self._pending: list[ToolCall] = []
 
     def feed(self, chunk: dict[str, Any]) -> Iterator[StreamEvent]:
@@ -556,7 +607,7 @@ class GeminiStreamNormalizer(_Normalizer):
                     continue
                 text = part.get("text")
                 if isinstance(text, str) and text:
-                    yield StreamEvent(kind="text_delta", text=text)
+                    yield from self._yield_text_delta(text)
                 call = part.get("functionCall")
                 if isinstance(call, dict) and call.get("name"):
                     self._pending.append(
@@ -576,6 +627,9 @@ class GeminiStreamNormalizer(_Normalizer):
         for call in self._limit(calls):
             self._emitted_tool_calls += 1
             yield StreamEvent(kind="tool_call", tool_call=call)
+
+    def _has_structured_tool_calls(self) -> bool:
+        return bool(self._pending)
 
 
 __all__ = [

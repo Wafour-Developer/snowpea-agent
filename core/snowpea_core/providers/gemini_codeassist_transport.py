@@ -349,8 +349,10 @@ class CodeAssistProvider:
         inner = build_gemini_request(messages, tools, max_tokens=max_tokens)
         return wrap_request(self.model, self._project_id, inner)
 
-    async def _stream_once(self, body: dict[str, Any]) -> AsyncIterator[StreamEvent]:
-        normalizer = GeminiStreamNormalizer(self.preset)
+    async def _stream_once(
+        self, body: dict[str, Any], tools: list[ToolSpec]
+    ) -> AsyncIterator[StreamEvent]:
+        normalizer = GeminiStreamNormalizer(self.preset, tools)
         async with self._client(stream=True) as client:
             async with client.stream(
                 "POST",
@@ -394,7 +396,7 @@ class CodeAssistProvider:
             try:
                 await self.ensure_project()
                 body = self.build_request(messages, tools, max_tokens=max_tokens)
-                async for event in self._stream_once(body):
+                async for event in self._stream_once(body, tools):
                     yield event
                 return
             except _Unauthorized as exc:
