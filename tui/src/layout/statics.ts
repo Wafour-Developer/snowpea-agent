@@ -47,19 +47,43 @@ const UNKNOWN_ENTRY_ROWS = 1;
  */
 const ENTRY_CHROME_ROWS = 2;
 
+const entryRowsCache = new Map<string, number>();
+
 /** Rows this entry occupies in the live region, unexpanded and rounded up. */
 export function entryRows(state: State, item: TimelineItem): number {
   if (item.kind === "tool") {
     const call = state.toolCalls.find((c) => c.callId === item.id);
-    return call ? toolCallLines(call, false).length + ENTRY_CHROME_ROWS : UNKNOWN_ENTRY_ROWS;
+    if (!call) return UNKNOWN_ENTRY_ROWS;
+    const progressLen = call.progress?.reduce((n, line) => n + line.text.length, 0) ?? 0;
+    const key = `tool:${call.callId}:${call.state}:${(call.output ?? "").length}:${progressLen}`;
+    const hit = entryRowsCache.get(key);
+    if (hit !== undefined) return hit;
+    const rows = toolCallLines(call, false).length + ENTRY_CHROME_ROWS;
+    entryRowsCache.set(key, rows);
+    return rows;
   }
   if (item.kind === "diff") {
     const diff = state.diffs.find((d) => d.id === item.id);
-    return diff ? diffLines(diff).length + ENTRY_CHROME_ROWS : UNKNOWN_ENTRY_ROWS;
+    if (!diff) return UNKNOWN_ENTRY_ROWS;
+    const key = `diff:${diff.id}:${diff.patch.length}`;
+    const hit = entryRowsCache.get(key);
+    if (hit !== undefined) return hit;
+    const rows = diffLines(diff).length + ENTRY_CHROME_ROWS;
+    entryRowsCache.set(key, rows);
+    return rows;
   }
   if (item.kind === "message") {
     const message = state.messages.find((m) => m.id === item.id);
-    return message?.expansion ? UNKNOWN_ENTRY_ROWS + 1 : UNKNOWN_ENTRY_ROWS;
+    if (!message) return UNKNOWN_ENTRY_ROWS;
+    if (!message.streaming) {
+      const key = `message:${message.id}:${message.text.length}:${message.expansion ? 1 : 0}`;
+      const hit = entryRowsCache.get(key);
+      if (hit !== undefined) return hit;
+      const rows = message.expansion ? UNKNOWN_ENTRY_ROWS + 1 : UNKNOWN_ENTRY_ROWS;
+      entryRowsCache.set(key, rows);
+      return rows;
+    }
+    return message.expansion ? UNKNOWN_ENTRY_ROWS + 1 : UNKNOWN_ENTRY_ROWS;
   }
   return UNKNOWN_ENTRY_ROWS;
 }

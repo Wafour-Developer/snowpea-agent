@@ -24,7 +24,7 @@
 import { COLLAPSED_LINES, EXPANDED_LINES, diffHeader, diffLineColor } from "../components/DiffView.js";
 import { SUMMARY_GLYPH } from "../components/ToolSummary.js";
 import { diagnosticsBadge, diagnosticsColor } from "../state/lsp.js";
-import type { DiffEntry, Message, State, ToolCallEntry } from "../state/store.js";
+import type { DiffEntry, Message, State, TimelineItem, ToolCallEntry } from "../state/store.js";
 import { compactionDivider } from "./bottom.js";
 import { currentAccentDim, currentInputBackground } from "./palette.js";
 import { textWidth } from "./text-width.js";
@@ -44,6 +44,25 @@ export interface ScreenTranscriptOptions {
   notes?: readonly TurnNote[];
   /** Band colour behind a sent prompt; the terminal's palette decides by default. */
   inputBackground?: string;
+}
+
+/** Layout passes keyed for the memoization tests. */
+export const messageBlockBuildCount = { value: 0, reset(): void { this.value = 0; } };
+
+export const screenTranscriptBuildStats = {
+  builds: 0,
+  prefixHits: 0,
+  reset(): void {
+    this.builds = 0;
+    this.prefixHits = 0;
+  },
+  snapshot(): { builds: number; prefixHits: number } {
+    return { builds: this.builds, prefixHits: this.prefixHits };
+  },
+};
+
+export function resetScreenTranscriptCache(): void {
+  prefixCache = null;
 }
 
 const blank = (key: string): Line => ({ key, segments: [{ text: "" }] });
@@ -115,20 +134,13 @@ function diffBlock(diff: DiffEntry, expanded: boolean, state: State): Line[] {
   return out;
 }
 
-/**
- * A message's wrapped lines, by the message object.
- *
- * The store replaces a message object when it changes and keeps the rest, so
- * during a stream only the message being written is laid out again: each
- * frame used to re-render the markdown of every message in the session, and
- * on a long one that kept the keyboard waiting.
- */
 interface CachedBlock {
   width: number;
   background: string | undefined;
   colorize: (lines: Line[]) => Line[];
   lines: Line[];
 }
+
 const messageCache = new WeakMap<Message, CachedBlock>();
 
 function cachedMessageLines(
@@ -141,11 +153,93 @@ function cachedMessageLines(
   if (hit && hit.width === width && hit.background === inputBackground && hit.colorize === colorize) {
     return hit.lines;
   }
-  const lines = messageBlock(message, width, colorize, inputBackground).flatMap((line) =>
-    wrapLine(line, width, "  "),
-  );
-  messageCache.set(message, { width, background: inputBackground, colorize, lines });
-  return lines;
+
+  messageBlockBuildCount.value += 1;
+  const lines = messageBlock(message, width, colorize, inputBackground);
+  const wrapped = lines.flatMap((line) => wrapLine(line, width, "  "));
+  const block: CachedBlock = { width, background: inputBackground, colorize, lines: wrapped };
+  messageCache.set(message, block);
+  return wrapped;
+}
+
+interface PrefixCheckpoint {
+  key: string;
+  lines: Line[];
+  fromIndex: number;
+  noteIndex: number;
+  last: "none" | "tools" | "block";
+  run: ToolCallEntry[];
+}
+
+let prefixCache: PrefixCheckpoint | null = null;
+
+function noteSignature(notes: readonly TurnNote[]): string {
+  return notes.map((note) => `${note.at}:${note.text.length}:${note.ok ? 1 : 0}`).join("|");
+}
+
+function itemSignature(state: State, item: TimelineItem): string {
+  if (item.kind === "message") {
+    const message = state.messages.find((entry) => entry.id === item.id);
+    if (!message) return `message:${item.id}:?`;
+    return `message:${item.id}:${message.text}:${message.streaming ? 1 : 0}:${message.awaitingFold ? 1 : 0}`;
+  }
+  if (item.kind === "tool") {
+    const call = state.toolCalls.find((entry) => entry.callId === item.id);
+    if (!call) return `tool:${item.id}:?`;
+    const progressLen = call.progress?.reduce((n, line) => n + line.text.length, 0) ?? 0;
+    return `tool:${item.id}:${call.state}:${(call.output ?? "").length}:${progressLen}`;
+  }
+  if (item.kind === "diff") {
+    const diff = state.diffs.find((entry) => entry.id === item.id);
+    if (!diff) return `diff:${item.id}:?`;
+    const badge = diagnosticsBadge(state.diagnostics[diff.path]);
+    return `diff:${item.id}:${diff.patch}:${badge ?? ""}`;
+  }
+  if (item.kind === "compaction") {
+    const entry = state.compactions.find((c) => c.id === item.id);
+    return `compaction:${item.id}:${entry?.before ?? 0}:${entry?.after ?? 0}`;
+  }
+  const unknown = item as TimelineItem;
+  return `${unknown.kind}:${unknown.id}`;
+}
+
+function streamingTimelineIndex(state: State): number {
+  for (let index = state.timeline.length - 1; index >= 0; index -= 1) {
+    const item = state.timeline[index];
+    if (item.kind !== "message") continue;
+    const message = state.messages.find((entry) => entry.id === item.id);
+    if (message?.streaming) return index;
+    return -1;
+  }
+  return -1;
+}
+
+function prefixKey(
+  state: State,
+  width: number,
+  expandedId: string | null | undefined,
+  notes: readonly TurnNote[],
+  inputBackground: string | undefined,
+  streamingIndex: number,
+): string {
+  const parts = [
+    String(width),
+    String(expandedId ?? ""),
+    noteSignature(notes),
+    String(inputBackground ?? ""),
+    String(state.turnActive),
+    String(streamingIndex),
+  ];
+  for (let index = 0; index < streamingIndex; index += 1) {
+    parts.push(itemSignature(state, state.timeline[index]!));
+  }
+  return parts.join("\n");
+}
+
+function trimTrailingBlanks(lines: Line[]): Line[] {
+  const out = lines.slice();
+  while (out.length > 0 && out[out.length - 1]!.segments.every((segment) => segment.text === "")) out.pop();
+  return out;
 }
 
 /**
@@ -160,19 +254,40 @@ export function screenTranscriptLines(
   { expandedId = null, notes = [], inputBackground = currentInputBackground() }: ScreenTranscriptOptions = {},
   colorize: (lines: Line[]) => Line[] = (lines) => lines,
 ): Line[] {
-  // A note can only follow an entry this timeline has; anything else is from a
-  // timeline that was replaced, and in order is the order they are placed in.
-  notes = notes.filter((note) => note.at <= state.timeline.length).sort((a, b) => a.at - b.at);
-  const out: Line[] = [];
-  /** The kind of block last pushed, which decides the spacing before the next. */
-  let last: "none" | "tools" | "block" = "none";
-  let run: ToolCallEntry[] = [];
-  let noteIndex = 0;
+  screenTranscriptBuildStats.builds += 1;
 
-  // One pass to index, not a scan of every list per timeline entry.
+  notes = notes.filter((note) => note.at <= state.timeline.length).sort((a, b) => a.at - b.at);
+  const streamingIndex = streamingTimelineIndex(state);
+  const key =
+    streamingIndex >= 0
+      ? prefixKey(state, width, expandedId, notes, inputBackground, streamingIndex)
+      : null;
+
   const messages = new Map(state.messages.map((entry) => [entry.id, entry]));
   const calls = new Map(state.toolCalls.map((entry) => [entry.callId, entry]));
   const diffs = new Map(state.diffs.map((entry) => [entry.id, entry]));
+
+  let out: Line[];
+  let startIndex: number;
+  let noteIndex: number;
+  let last: "none" | "tools" | "block";
+  let run: ToolCallEntry[];
+
+  if (key !== null && prefixCache?.key === key && prefixCache.fromIndex === streamingIndex) {
+    screenTranscriptBuildStats.prefixHits += 1;
+    out = prefixCache.lines.slice();
+    startIndex = prefixCache.fromIndex;
+    noteIndex = prefixCache.noteIndex;
+    last = prefixCache.last;
+    run = prefixCache.run.slice();
+  } else {
+    out = [];
+    startIndex = 0;
+    noteIndex = 0;
+    last = "none";
+    run = [];
+    prefixCache = null;
+  }
 
   const push = (
     lines: Line[],
@@ -180,8 +295,6 @@ export function screenTranscriptLines(
     gapAfter: boolean,
     wrapped = false,
   ): void => {
-    // Tool lines stack tightly; whatever follows a run of them gets one blank
-    // line above, as in the inline scrollback.
     if (kind === "block" && last === "tools") out.push(blank(`gap-${out.length}`));
     if (wrapped) {
       for (const line of lines) out.push(line);
@@ -193,15 +306,13 @@ export function screenTranscriptLines(
   };
 
   const flush = (_live: boolean): void => {
-    // Every call keeps its card, live or settled: folding a settled run into
-    // one summary line shrank the transcript and moved what was under it.
     for (const call of run) push(toolCallLines(call, expandedId === call.callId), "tools", false);
     run = [];
   };
 
   const placeNotes = (position: number): void => {
-    while (noteIndex < notes.length && notes[noteIndex].at <= position) {
-      const note = notes[noteIndex];
+    while (noteIndex < notes.length && notes[noteIndex]!.at <= position) {
+      const note = notes[noteIndex]!;
       flush(false);
       push(
         [{
@@ -218,36 +329,53 @@ export function screenTranscriptLines(
     }
   };
 
-  state.timeline.forEach((item, index) => {
+  for (let index = startIndex; index < state.timeline.length; index += 1) {
+    const item = state.timeline[index]!;
+    if (key !== null && index === streamingIndex) {
+      prefixCache = {
+        key,
+        lines: out.slice(),
+        fromIndex: index,
+        noteIndex,
+        last,
+        run: run.slice(),
+      };
+    }
     placeNotes(index);
     if (item.kind === "tool") {
       const call = calls.get(item.id);
       if (call) run.push(call);
-      return;
+      continue;
     }
     flush(false);
     if (item.kind === "message") {
       const message = messages.get(item.id);
-      if (message) {
-        push(cachedMessageLines(message, width, colorize, inputBackground), "block", true, true);
-      }
-      return;
+      if (message) push(cachedMessageLines(message, width, colorize, inputBackground), "block", true, true);
+      continue;
     }
     if (item.kind === "compaction") {
       const entry = state.compactions.find((c) => c.id === item.id);
       if (entry) {
-        push([{ key: `compaction-${entry.id}`, segments: [{ text: compactionDivider(entry.before, entry.after, width, entry.reason), dimColor: true }] }], "block", true);
+        push(
+          [{
+            key: `compaction-${entry.id}`,
+            segments: [{ text: compactionDivider(entry.before, entry.after, width, entry.reason), dimColor: true }],
+          }],
+          "block",
+          true,
+        );
       }
-      return;
+      continue;
     }
     const diff = diffs.get(item.id);
     if (diff) push(diffBlock(diff, expandedId === diff.id, state), "block", true);
-  });
-  // The run at the very end belongs to the turn still going, when one is.
+  }
+
   const tailNotes = notes.slice(noteIndex).some((note) => note.at <= state.timeline.length);
   flush(state.turnActive && !tailNotes);
   placeNotes(state.timeline.length);
 
-  while (out.length > 0 && out[out.length - 1].segments.every((segment) => segment.text === "")) out.pop();
-  return out;
+  if (streamingIndex < 0) prefixCache = null;
+
+  return trimTrailingBlanks(out);
 }
