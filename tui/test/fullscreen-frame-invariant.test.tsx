@@ -206,6 +206,30 @@ describe("full-screen frame height invariant", () => {
   }
 });
 
+describe("draft row growth keeps frame height", () => {
+  it("stays one row short of the terminal on every keystroke while wrapping", async () => {
+    const columns = 80;
+    const rows = 24;
+    const client = baseClient();
+    const stdin = fakeStdin();
+    const stdout = fakeStdout(columns, rows);
+    const inst = render(
+      <App client={client as any} sessionId="sess-1" mode="accept" workdir="/work" fullscreen />,
+      { stdin, stdout: stdout.stream, exitOnCtrlC: false, patchConsole: false },
+    );
+    await sleep(180);
+    const line =
+      "가나다라마바사아자차카타파하 ".repeat(6);
+    for (const ch of line) {
+      await type(stdin, ch, 0);
+      await sleep(12);
+      expectFrameFits(rows, lastFrame(stdout.chunks), stdout.text());
+    }
+    inst.unmount();
+    stdin.end();
+  }, 25_000);
+});
+
 describe("full-screen transcript tail after turn.done", () => {
   const answer = Array.from({ length: 45 }, (_, i) => `${i + 1}. 한글 줄 ${i + 1}`).join("\n") + `\n${MARKER}`;
 

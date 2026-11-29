@@ -14,7 +14,15 @@
  * `FullscreenLayout` instead.
  */
 
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { Box, Static, Text, useApp, useInput, useStdin, useStdout, type DOMElement } from "ink";
 
 import type { TuiClient } from "./rpc/client.js";
@@ -2074,7 +2082,19 @@ export function App({
       fullscreen
         ? screenTranscriptLines(state, contentWidth, { expandedId, notes: turnNotes }, colorizeFileRefs)
         : [],
-    [fullscreen, state, contentWidth, expandedId, turnNotes],
+    [
+      fullscreen,
+      state.timeline,
+      state.messages,
+      state.toolCalls,
+      state.diffs,
+      state.compactions,
+      state.diagnostics,
+      state.turnActive,
+      contentWidth,
+      expandedId,
+      turnNotes,
+    ],
   );
   // Memoized so typing, which touches neither the transcript nor the scroll
   // position, hands `TranscriptView` the very same array and its memo holds.
