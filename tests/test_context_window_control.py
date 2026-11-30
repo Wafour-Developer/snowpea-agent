@@ -45,7 +45,7 @@ def registry(tmp_path: Path) -> ProviderRegistry:
 
 
 def test_protocol_bump_and_capability() -> None:
-    assert PROTOCOL_VERSION == "1.83.0"
+    assert PROTOCOL_VERSION == "1.84.0"
     assert "contextWindowControl" in CAPABILITIES
 
 

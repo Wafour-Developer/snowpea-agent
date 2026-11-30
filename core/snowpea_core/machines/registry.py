@@ -8,12 +8,14 @@ import stat
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from snowpea_core.cli.remote import RemoteError, RemoteTarget, parse_target
 from snowpea_core.server import errors
 from snowpea_core.server.errors import RpcError
 from snowpea_core.util.atomic import write_atomic
+
+MachineAuth = Literal["key", "password"]
 
 _UUID = uuid.UUID
 
@@ -76,6 +78,7 @@ class MachineRecord:
     port: int | None
     key_path: str | None = None
     pasted_key: bool = False
+    auth: MachineAuth = "key"
     remote_cwd: str | None = None
     auto_connect: bool = False
     jarvis_allowed: bool = False
@@ -102,6 +105,7 @@ class MachineRecord:
             "port": self.port,
             "keyPath": self.key_path,
             "pastedKey": self.pasted_key,
+            "auth": self.auth,
             "remoteCwd": self.remote_cwd,
             "autoConnect": self.auto_connect,
             "jarvisAllowed": self.jarvis_allowed,
@@ -149,14 +153,17 @@ class MachineRegistry:
             target = _validate_record_target(host, user, port)
             if target is None:
                 continue
+            raw_auth = item.get("auth")
+            auth: MachineAuth = "password" if raw_auth == "password" else "key"
             rec = MachineRecord(
                 id=ident,
                 label=str(item.get("label") or target.label),
                 user=target.user,
                 host=target.host,
                 port=target.port,
-                key_path=key_path,
-                pasted_key=bool(item.get("pastedKey")),
+                key_path=None if auth == "password" else key_path,
+                pasted_key=False if auth == "password" else bool(item.get("pastedKey")),
+                auth=auth,
                 remote_cwd=item.get("remoteCwd"),
                 auto_connect=bool(item.get("autoConnect")),
                 jarvis_allowed=bool(item.get("jarvisAllowed")),
@@ -165,24 +172,25 @@ class MachineRegistry:
             self.records[rec.id] = rec
 
     def save(self) -> None:
-        payload = {
-            "machines": [
-                {
-                    "id": rec.id,
-                    "label": rec.label,
-                    "user": rec.user,
-                    "host": rec.host,
-                    "port": rec.port,
-                    "keyPath": rec.key_path,
-                    "pastedKey": rec.pasted_key,
-                    "remoteCwd": rec.remote_cwd,
-                    "autoConnect": rec.auto_connect,
-                    "jarvisAllowed": rec.jarvis_allowed,
-                    "sessionView": rec.session_view,
-                }
-                for rec in self.records.values()
-            ]
-        }
+        machines: list[dict[str, Any]] = []
+        for rec in self.records.values():
+            row: dict[str, Any] = {
+                "id": rec.id,
+                "label": rec.label,
+                "user": rec.user,
+                "host": rec.host,
+                "port": rec.port,
+                "keyPath": rec.key_path,
+                "pastedKey": rec.pasted_key,
+                "remoteCwd": rec.remote_cwd,
+                "autoConnect": rec.auto_connect,
+                "jarvisAllowed": rec.jarvis_allowed,
+                "sessionView": rec.session_view,
+            }
+            if rec.auth == "password":
+                row["auth"] = "password"
+            machines.append(row)
+        payload = {"machines": machines}
         text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
         write_atomic(self.path, text.encode("utf-8"), mode=0o600)
         self._ensure_dir()
@@ -207,10 +215,15 @@ class MachineRegistry:
         pasted_key: str | None,
         remote_cwd: str | None,
         auto_connect: bool,
+        auth: MachineAuth = "key",
     ) -> MachineRecord:
         target = parse_target(target_text)
         ident = str(uuid.uuid4())
-        key_path = validate_key_path(key_path)
+        if auth == "password":
+            key_path = None
+            pasted_key = None
+        else:
+            key_path = validate_key_path(key_path)
         if pasted_key and not pasted_key.endswith("\n"):
             pasted_key = pasted_key + "\n"
         rec = MachineRecord(
@@ -221,6 +234,7 @@ class MachineRegistry:
             port=target.port,
             key_path=key_path,
             pasted_key=bool(pasted_key and not key_path),
+            auth=auth,
             remote_cwd=remote_cwd,
             auto_connect=auto_connect,
         )
@@ -291,8 +305,37 @@ class MachineRegistry:
             path.touch(mode=0o600)
         return path
 
+    def clear_stored_keys(self, rec: MachineRecord) -> None:
+        """Drop a per-machine private key file and clear key fields."""
+        rec.key_path = None
+        if not rec.pasted_key:
+            return
+        rec.pasted_key = False
+        key_dir = self.dir / rec.id
+        try:
+            st = os.lstat(key_dir)
+        except OSError:
+            return
+        if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
+            return
+        if key_dir.resolve().parent != self.dir.resolve():
+            return
+        for child in key_dir.iterdir():
+            if child.name == KEY_NAME and child.is_file():
+                child.unlink(missing_ok=True)
+
+    def ssh_password_options(self, rec: MachineRecord) -> list[str]:
+        if rec.auth != "password":
+            return []
+        return [
+            "PubkeyAuthentication=no",
+            "PreferredAuthentications=keyboard-interactive,password",
+        ]
+
     def ssh_identity(self, rec: MachineRecord) -> list[str]:
         """OpenSSH ``-o`` options only (not ``-i`` argv entries)."""
+        if rec.auth == "password":
+            return self.ssh_password_options(rec)
         if rec.pasted_key and not rec.key_path:
             return ["IdentitiesOnly=yes"]
         if rec.key_path:
@@ -301,6 +344,8 @@ class MachineRegistry:
 
     def ssh_extra_args(self, rec: MachineRecord) -> list[str]:
         """Separate ssh argv entries (e.g. ``-i``) for :meth:`RemoteSession.ssh_argv`."""
+        if rec.auth == "password":
+            return []
         if rec.pasted_key:
             path = self.dir / rec.id / KEY_NAME
             if path.is_file():
@@ -310,4 +355,10 @@ class MachineRegistry:
         return []
 
 
-__all__ = ["MachineRegistry", "MachineRecord", "REGISTRY_NAME", "validate_key_path"]
+__all__ = [
+    "MachineAuth",
+    "MachineRegistry",
+    "MachineRecord",
+    "REGISTRY_NAME",
+    "validate_key_path",
+]

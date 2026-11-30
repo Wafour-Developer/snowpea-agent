@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -58,9 +59,38 @@ def _user_ssh_dir() -> Path:
     return Path(_expand_home("~/.ssh"))
 
 
+def _password_auth_supported() -> bool:
+    return sys.platform != "win32"
+
+
+def _reject_password_keys(
+    auth: str, *, key_path: str | None, pasted_key: str | None, field: str
+) -> None:
+    if auth != "password":
+        return
+    if key_path:
+        raise RpcError(
+            errors.INVALID_PARAMS,
+            "password auth does not use a key path",
+            {"field": "keyPath"},
+        )
+    if pasted_key:
+        raise RpcError(
+            errors.INVALID_PARAMS,
+            "password auth does not use a pasted key",
+            {"field": "pastedKey"},
+        )
+    if not _password_auth_supported():
+        raise RpcError(
+            errors.UNAVAILABLE,
+            "password login for remote machines is not supported on Windows",
+            {"field": field},
+        )
+
+
 def _connection_fields_touched(params: MachineUpdateParams) -> bool:
     touched = params.model_fields_set
-    return bool(touched & {"host", "user", "port", "keyPath"})
+    return bool(touched & {"host", "user", "port", "keyPath", "auth"})
 
 
 def _ensure_disconnected_for_connection_edit(
@@ -111,6 +141,10 @@ async def machine_add_handler(
     _conn: RpcConnection, params: MachineAddParams, core: Core
 ) -> MachineRow:
     manager = ensure_manager(core)
+    auth = params.auth
+    _reject_password_keys(
+        auth, key_path=params.keyPath, pasted_key=params.pastedKey, field="auth"
+    )
     if params.keyPath:
         validate_key_path(params.keyPath)
     rec = manager.registry.add(
@@ -120,6 +154,7 @@ async def machine_add_handler(
         pasted_key=params.pastedKey,
         remote_cwd=params.remoteCwd,
         auto_connect=params.autoConnect,
+        auth=auth,
     )
     await manager.announce()
     return MachineRow.model_validate(rec.to_row())
@@ -136,6 +171,13 @@ async def machine_update_handler(
         raise RpcError(errors.NOT_FOUND, "machine not found", {"id": params.id})
     _ensure_disconnected_for_connection_edit(manager, params.id, params)
     touched = params.model_fields_set
+    if "auth" in touched and params.auth == "password":
+        _reject_password_keys(
+            "password",
+            key_path=params.keyPath if "keyPath" in touched else None,
+            pasted_key=None,
+            field="auth",
+        )
     if "host" in touched and params.host is not None and params.host != rec.host:
         manager.registry.clear_known_host(rec)
     if params.label is not None:
@@ -163,8 +205,23 @@ async def machine_update_handler(
         rec.user = target.user
         rec.port = target.port
         if "keyPath" in touched:
+            eff_auth = (
+                params.auth if "auth" in touched and params.auth is not None else rec.auth
+            )
             text = params.keyPath
+            if eff_auth == "password" and text:
+                raise RpcError(
+                    errors.INVALID_PARAMS,
+                    "password auth does not use a key path",
+                    {"field": "keyPath"},
+                )
             rec.key_path = validate_key_path(text) if text else None
+    if "auth" in touched and params.auth is not None:
+        next_auth = params.auth
+        # Switching to password drops the machine's key (checked for Windows up front).
+        if next_auth == "password" and (rec.key_path or rec.pasted_key):
+            manager.registry.clear_stored_keys(rec)
+        rec.auth = next_auth
     if params.remoteCwd is not None:
         rec.remote_cwd = params.remoteCwd
     if params.autoConnect is not None:

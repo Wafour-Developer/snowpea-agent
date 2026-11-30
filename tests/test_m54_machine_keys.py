@@ -25,7 +25,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX ssh layou
 
 
 def test_protocol_bump_and_capability() -> None:
-    assert PROTOCOL_VERSION == "1.83.0"
+    assert PROTOCOL_VERSION == "1.84.0"
     assert "machineKeys" in CAPABILITIES
 
 
@@ -133,7 +133,7 @@ def test_auto_key_ssh_argv_has_no_identity_flag(tmp_path: Path) -> None:
         auto_connect=False,
     )
     session = RemoteSession(
-        RemoteTarget(host="myalias"), local_protocol="1.83.0", confirm=lambda _q: True
+        RemoteTarget(host="myalias"), local_protocol="1.84.0", confirm=lambda _q: True
     )
     session._options = list(reg.ssh_identity(rec))
     session._ssh_extra = list(reg.ssh_extra_args(rec))

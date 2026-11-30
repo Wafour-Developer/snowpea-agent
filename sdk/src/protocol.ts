@@ -2,7 +2,7 @@
 // Produced by scripts/gen_protocol.py from core/snowpea_core/server/protocol.py.
 // Re-run `uv run python scripts/gen_protocol.py` after changing the protocol.
 
-export const PROTOCOL_VERSION = "1.83.0";
+export const PROTOCOL_VERSION = "1.84.0";
 export const WS_PATH = "/ws";
 export const HTTP_ENDPOINTS = {
   health: "/health",
@@ -4192,8 +4192,10 @@ export interface LspToolchainRemoveResult {
   removed: boolean;
 }
 
-/** `machine.add` params. Register an SSH target; a pasted key is stored locally only (1.76.0). */
+/** `machine.add` params. Register an SSH target; a pasted key is stored locally only (1.76.0; auth since 1.84.0, machinePasswordAuth). */
 export interface MachineAddParams {
+  /** 1.84.0 (machinePasswordAuth): use password login instead of ssh keys. */
+  auth?: "key" | "password";
   autoConnect?: boolean;
   /** Path to an existing private key file. */
   keyPath?: string | null;
@@ -4219,6 +4221,8 @@ export interface MachineAddResult {
     user?: string | null;
     version?: string | null;
   } | null;
+  /** 1.84.0 (machinePasswordAuth): ssh key vs password login; password machines skip stored keys. */
+  auth?: "key" | "password";
   autoConnect?: boolean;
   error?: string | null;
   host: string;
@@ -4314,6 +4318,8 @@ export interface MachineListResult {
       user?: string | null;
       version?: string | null;
     } | null;
+    /** 1.84.0 (machinePasswordAuth): ssh key vs password login; password machines skip stored keys. */
+    auth?: "key" | "password";
     autoConnect?: boolean;
     error?: string | null;
     host: string;
@@ -4371,8 +4377,10 @@ export interface MachineSshKeysResult {
   })[];
 }
 
-/** `machine.update` params. Change label, connection fields, cwd, auto-connect or the per-machine Jarvis switch (1.76.0; host/user/port/keyPath since 1.82.0, machineKeys). */
+/** `machine.update` params. Change label, connection fields, cwd, auto-connect or the per-machine Jarvis switch (1.76.0; host/user/port/keyPath since 1.82.0, machineKeys; auth since 1.84.0, machinePasswordAuth). */
 export interface MachineUpdateParams {
+  /** 1.84.0 (machinePasswordAuth): switch between key and password login. */
+  auth?: "key" | "password" | null;
   autoConnect?: boolean | null;
   /** SSH host or config alias (1.82.0, machineKeys). */
   host?: string | null;
@@ -4403,6 +4411,8 @@ export interface MachineUpdateResult {
     user?: string | null;
     version?: string | null;
   } | null;
+  /** 1.84.0 (machinePasswordAuth): ssh key vs password login; password machines skip stored keys. */
+  auth?: "key" | "password";
   autoConnect?: boolean;
   error?: string | null;
   host: string;
@@ -11882,6 +11892,8 @@ export interface MachineChangedPayload {
       user?: string | null;
       version?: string | null;
     } | null;
+    /** 1.84.0 (machinePasswordAuth): ssh key vs password login; password machines skip stored keys. */
+    auth?: "key" | "password";
     autoConnect?: boolean;
     error?: string | null;
     host: string;

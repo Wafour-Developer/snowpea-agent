@@ -10553,6 +10553,9 @@ class MachineAsk(Payload):
     version: str | None = None
 
 
+MachineAuth = Literal["key", "password"]
+
+
 class MachineRow(Payload):
     id: str
     label: str
@@ -10561,6 +10564,13 @@ class MachineRow(Payload):
     port: int | None = None
     keyPath: str | None = None
     pastedKey: bool = False
+    auth: MachineAuth = Field(
+        default="key",
+        description=(
+            "1.84.0 (machinePasswordAuth): ssh key vs password login; password machines skip "
+            "stored keys."
+        ),
+    )
     remoteCwd: str | None = None
     autoConnect: bool = False
     jarvisAllowed: bool = False
@@ -10583,6 +10593,10 @@ class MachineListResult(Payload):
 class MachineAddParams(Payload):
     target: str = Field(description="user@host[:port]")
     label: str | None = None
+    auth: MachineAuth = Field(
+        default="key",
+        description="1.84.0 (machinePasswordAuth): use password login instead of ssh keys.",
+    )
     keyPath: str | None = Field(default=None, description="Path to an existing private key file.")
     pastedKey: str | None = Field(
         default=None,
@@ -10595,6 +10609,10 @@ class MachineAddParams(Payload):
 class MachineUpdateParams(Payload):
     id: str
     label: str | None = None
+    auth: MachineAuth | None = Field(
+        default=None,
+        description="1.84.0 (machinePasswordAuth): switch between key and password login.",
+    )
     host: str | None = Field(
         default=None,
         description="SSH host or config alias (1.82.0, machineKeys).",
@@ -14044,10 +14062,12 @@ METHODS: dict[str, RpcMethod] = {
         _m("machine.list", Empty, MachineListResult,
            "Remote machines registered on this computer (1.76.0, remoteMachines)."),
         _m("machine.add", MachineAddParams, MachineRow,
-           "Register an SSH target; a pasted key is stored locally only (1.76.0)."),
+           "Register an SSH target; a pasted key is stored locally only (1.76.0; auth since "
+           "1.84.0, machinePasswordAuth)."),
         _m("machine.update", MachineUpdateParams, MachineRow,
            "Change label, connection fields, cwd, auto-connect or the per-machine Jarvis switch "
-           "(1.76.0; host/user/port/keyPath since 1.82.0, machineKeys)."),
+           "(1.76.0; host/user/port/keyPath since 1.82.0, machineKeys; auth since 1.84.0, "
+           "machinePasswordAuth)."),
         _m("machine.sshKeys", Empty, MachineSshKeysResult,
            "Candidate private keys under this computer's ~/.ssh (1.82.0, machineKeys)."),
         _m("machine.sshHosts", Empty, MachineSshHostsResult,
@@ -14365,6 +14385,8 @@ CAPABILITIES: list[str] = [
     "machinePassword",
     # 1.82.0: list ssh keys and config hosts; optional auto key on machine.connect.
     "machineKeys",
+    # 1.84.0 (M69): explicit password auth on machine.add/update (not on Windows).
+    "machinePasswordAuth",
 ]
 
 #: M19 capabilities (1.53.0) declared with the contract but not advertised in

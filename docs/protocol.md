@@ -2,7 +2,7 @@
 
 # Snowpea protocol
 
-- **Protocol version:** `1.83.0` (semver)
+- **Protocol version:** `1.84.0` (semver)
 - **Source of truth:** `core/snowpea_core/server/protocol.py`
 - **Generator:** `uv run python scripts/gen_protocol.py`
 - **Bindings:** `sdk/src/protocol.ts` (generated alongside this file — never hand-edit)
@@ -32,7 +32,7 @@ Immediately after connecting, the client calls `system.hello` with the daemon to
   "params": {
     "token": "<contents of $SNOWPEA_HOME/token>",
     "clientVersion": "0.1.0",
-    "protocolVersion": "1.83.0"
+    "protocolVersion": "1.84.0"
   }
 }
 ```
@@ -100,6 +100,7 @@ Server capabilities advertised in the `system.hello` result:
 - `machineIdentity`
 - `machineKeys`
 - `machinePassword`
+- `machinePasswordAuth`
 - `mcp`
 - `mcpOAuth`
 - `mcpPresets`
@@ -270,7 +271,7 @@ Server capabilities advertised in the `system.hello` result:
 | [`lsp.status`](#lspstatus) | client → server | Report every language server the daemon has started and its state. |
 | [`lsp.toolchain.cancel`](#lsptoolchaincancel) | client → server | Stop a running toolchain install (1.68.0). |
 | [`lsp.toolchain.remove`](#lsptoolchainremove) | client → server | Delete a toolchain core installed for language servers (1.68.0). |
-| [`machine.add`](#machineadd) | client → server | Register an SSH target; a pasted key is stored locally only (1.76.0). |
+| [`machine.add`](#machineadd) | client → server | Register an SSH target; a pasted key is stored locally only (1.76.0; auth since 1.84.0, machinePasswordAuth). |
 | [`machine.answer`](#machineanswer) | client → server | Answer a host-key or install ask from machine.connect (1.76.0). |
 | [`machine.connect`](#machineconnect) | client → server | Connect over ssh and open a tunnel to the remote daemon (1.76.0). |
 | [`machine.disconnect`](#machinedisconnect) | client → server | Close the tunnel; the remote daemon keeps running (1.76.0). |
@@ -278,7 +279,7 @@ Server capabilities advertised in the `system.hello` result:
 | [`machine.remove`](#machineremove) | client → server | Forget a machine and disconnect it (1.76.0). |
 | [`machine.sshHosts`](#machinesshhosts) | client → server | Concrete ssh config host aliases on this computer (1.82.0, machineKeys). |
 | [`machine.sshKeys`](#machinesshkeys) | client → server | Candidate private keys under this computer's ~/.ssh (1.82.0, machineKeys). |
-| [`machine.update`](#machineupdate) | client → server | Change label, connection fields, cwd, auto-connect or the per-machine Jarvis switch (1.76.0; host/user/port/keyPath since 1.82.0, machineKeys). |
+| [`machine.update`](#machineupdate) | client → server | Change label, connection fields, cwd, auto-connect or the per-machine Jarvis switch (1.76.0; host/user/port/keyPath since 1.82.0, machineKeys; auth since 1.84.0, machinePasswordAuth). |
 | [`mcp.add`](#mcpadd) | client → server | Write an MCP server into the project or global .mcp.json and start it. |
 | [`mcp.authorize`](#mcpauthorize) | client → server | Start an OAuth sign-in for a remote MCP server; returns the consent URL (1.34.0). |
 | [`mcp.authorize.complete`](#mcpauthorizecomplete) | client → server | Finish an mcp.authorize flow with the code the host's own redirect caught. Not from a remote web login (1.55.0): jarvis_person_only, details.reason local_only. |
@@ -2579,12 +2580,13 @@ Delete a toolchain core installed for language servers (1.68.0).
 
 *Direction:* client → server
 
-Register an SSH target; a pasted key is stored locally only (1.76.0).
+Register an SSH target; a pasted key is stored locally only (1.76.0; auth since 1.84.0, machinePasswordAuth).
 
 **Params**
 
 | field | type | required | description |
 |---|---|---|---|
+| `auth` | `"key" \| "password"` | no | 1.84.0 (machinePasswordAuth): use password login instead of ssh keys. |
 | `autoConnect` | `boolean` | no |  |
 | `keyPath` | `string \| null` | no | Path to an existing private key file. |
 | `label` | `string \| null` | no |  |
@@ -2597,6 +2599,7 @@ Register an SSH target; a pasted key is stored locally only (1.76.0).
 | field | type | required | description |
 |---|---|---|---|
 | `ask` | `{ fingerprint?: string \| null; host?: string \| null; id: string; keyType?: string \| null; kind: "hostKey" \| "install" \| "password" \| "passphrase"; question?: string \| null; user?: string \| null; version?: string \| null; } \| null` | no |  |
+| `auth` | `"key" \| "password"` | no | 1.84.0 (machinePasswordAuth): ssh key vs password login; password machines skip stored keys. |
 | `autoConnect` | `boolean` | no |  |
 | `error` | `string \| null` | no |  |
 | `host` | `string` | yes |  |
@@ -2686,7 +2689,7 @@ _No params (send `{}`)._
 
 | field | type | required | description |
 |---|---|---|---|
-| `machines` | `({ ask?: { fingerprint?: string \| null; host?: string \| null; id: string; keyType?: string \| null; kind: "hostKey" \| "install" \| "password" \| "passphrase"; question?: string \| null; user?: string \| null; version?: string \| null; } \| null; autoConnect?: boolean; error?: string \| null; host: string; id: string; jarvisAllowed?: boolean; keyPath?: string \| null; label: string; pastedKey?: boolean; port?: number \| null; remoteCwd?: string \| null; sessionView?: "chat" \| "terminal" \| null; status?: "off" \| "connecting" \| "connected" \| "asking" \| "error"; user?: string \| null; })[]` | no |  |
+| `machines` | `({ ask?: { fingerprint?: string \| null; host?: string \| null; id: string; keyType?: string \| null; kind: "hostKey" \| "install" \| "password" \| "passphrase"; question?: string \| null; user?: string \| null; version?: string \| null; } \| null; auth?: "key" \| "password"; autoConnect?: boolean; error?: string \| null; host: string; id: string; jarvisAllowed?: boolean; keyPath?: string \| null; label: string; pastedKey?: boolean; port?: number \| null; remoteCwd?: string \| null; sessionView?: "chat" \| "terminal" \| null; status?: "off" \| "connecting" \| "connected" \| "asking" \| "error"; user?: string \| null; })[]` | no |  |
 
 ### `machine.remove`
 
@@ -2742,12 +2745,13 @@ _No params (send `{}`)._
 
 *Direction:* client → server
 
-Change label, connection fields, cwd, auto-connect or the per-machine Jarvis switch (1.76.0; host/user/port/keyPath since 1.82.0, machineKeys).
+Change label, connection fields, cwd, auto-connect or the per-machine Jarvis switch (1.76.0; host/user/port/keyPath since 1.82.0, machineKeys; auth since 1.84.0, machinePasswordAuth).
 
 **Params**
 
 | field | type | required | description |
 |---|---|---|---|
+| `auth` | `"key" \| "password" \| null` | no | 1.84.0 (machinePasswordAuth): switch between key and password login. |
 | `autoConnect` | `boolean \| null` | no |  |
 | `host` | `string \| null` | no | SSH host or config alias (1.82.0, machineKeys). |
 | `id` | `string` | yes |  |
@@ -2764,6 +2768,7 @@ Change label, connection fields, cwd, auto-connect or the per-machine Jarvis swi
 | field | type | required | description |
 |---|---|---|---|
 | `ask` | `{ fingerprint?: string \| null; host?: string \| null; id: string; keyType?: string \| null; kind: "hostKey" \| "install" \| "password" \| "passphrase"; question?: string \| null; user?: string \| null; version?: string \| null; } \| null` | no |  |
+| `auth` | `"key" \| "password"` | no | 1.84.0 (machinePasswordAuth): ssh key vs password login; password machines skip stored keys. |
 | `autoConnect` | `boolean` | no |  |
 | `error` | `string \| null` | no |  |
 | `host` | `string` | yes |  |
@@ -6621,7 +6626,7 @@ Set the sidebar order (1.47.0).
 
 | field | type | required | description |
 |---|---|---|---|
-| `machines` | `({ ask?: { fingerprint?: string \| null; host?: string \| null; id: string; keyType?: string \| null; kind: "hostKey" \| "install" \| "password" \| "passphrase"; question?: string \| null; user?: string \| null; version?: string \| null; } \| null; autoConnect?: boolean; error?: string \| null; host: string; id: string; jarvisAllowed?: boolean; keyPath?: string \| null; label: string; pastedKey?: boolean; port?: number \| null; remoteCwd?: string \| null; sessionView?: "chat" \| "terminal" \| null; status?: "off" \| "connecting" \| "connected" \| "asking" \| "error"; user?: string \| null; })[]` | no |  |
+| `machines` | `({ ask?: { fingerprint?: string \| null; host?: string \| null; id: string; keyType?: string \| null; kind: "hostKey" \| "install" \| "password" \| "passphrase"; question?: string \| null; user?: string \| null; version?: string \| null; } \| null; auth?: "key" \| "password"; autoConnect?: boolean; error?: string \| null; host: string; id: string; jarvisAllowed?: boolean; keyPath?: string \| null; label: string; pastedKey?: boolean; port?: number \| null; remoteCwd?: string \| null; sessionView?: "chat" \| "terminal" \| null; status?: "off" \| "connecting" \| "connected" \| "asking" \| "error"; user?: string \| null; })[]` | no |  |
 
 ### `mcp.auth.done`
 

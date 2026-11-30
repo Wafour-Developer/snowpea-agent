@@ -126,6 +126,8 @@ REMOTE_CLIENT_KIND = "web"
 
 def _advertised_capabilities() -> list[str]:
     """``CAPABILITIES``, less 개선하기 until its server takes core's reports."""
+    import sys
+
     from snowpea_core.feedback.sender import advertised
 
     caps = list(CAPABILITIES)
@@ -133,6 +135,8 @@ def _advertised_capabilities() -> list[str]:
         caps = [c for c in caps if c != "improvementFeedback"]
     # holdSec was only for the removed ``snowpea remote up`` connector client (1.40.0).
     caps = [c for c in caps if c != "holdSec"]
+    if sys.platform == "win32":
+        caps = [c for c in caps if c != "machinePasswordAuth"]
     return caps
 
 

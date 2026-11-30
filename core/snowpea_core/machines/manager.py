@@ -310,9 +310,9 @@ class MachineManager:
             host = HostKeys(session._ssh, asks, known_hosts=known)  # noqa: SLF001
             options = host.ensure(target)
             identity = self.registry.ssh_identity(rec)
-            extra_opts = (
-                ["NumberOfPasswordPrompts=1"] if interactive and sys.platform != "win32" else []
-            )
+            extra_opts: list[str] = []
+            if interactive and sys.platform != "win32":
+                extra_opts.append("NumberOfPasswordPrompts=1")
             session._options = [  # noqa: SLF001
                 *options,
                 f"UserKnownHostsFile={known}",
@@ -339,6 +339,12 @@ class MachineManager:
         if rec is None:
             return
         live = self._live.setdefault(machine_id, LiveConnection())
+        if not interactive and rec.auth == "password":
+            live.status = "off"
+            live.error = None
+            live.ask = None
+            self._announce_sync()
+            return
         live.status = "connecting"
         live.error = None
         live.ask = None
@@ -357,7 +363,7 @@ class MachineManager:
         except remote.RemoteError as exc:
             live.status = "error"
             live.error = str(exc)
-            if exc.code == "auth" and interactive:
+            if exc.code == "auth" and (interactive or rec.auth == "password"):
                 log.warning("machine %s authentication failed", machine_id)
             else:
                 log.exception("machine %s connect failed", machine_id)
@@ -409,6 +415,11 @@ class MachineManager:
                 rec = self.registry.get(machine_id)
                 if rec is None:
                     return
+                if rec.auth == "password":
+                    live.error = "needs a password: connect manually"
+                    live.status = "error"
+                    self._announce_sync()
+                    return
                 while not stop.is_set():
                     try:
                         self._open_session(machine_id, live, rec, interactive=False)
@@ -421,6 +432,10 @@ class MachineManager:
                         live.status = "error"
                         self._announce_sync()
                         if exc.code == "auth":
+                            if rec.auth == "password":
+                                log.warning(
+                                    "machine %s needs a password to reconnect", machine_id
+                                )
                             return
                     except Exception as exc:  # noqa: BLE001
                         live.error = str(exc)
