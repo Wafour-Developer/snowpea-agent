@@ -334,7 +334,15 @@ async def test_takeover_and_handback(http: aiohttp.ClientSession, tmp_path: Path
         back = await client.ok("jarvis.handback", {"sessionId": session.id})
         assert back["state"]["pausedUntil"] is None and back["state"]["takenOver"] is False
         assert (await client.ok("jarvis.status"))["paused"] == []
-        reasons = [p["reason"] for p in client.of_method("jarvis.state")]
+        # jarvis.state is announced from a scheduled task, so it can land after the reply.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 10
+        reasons: list[str] = []
+        while loop.time() < deadline:
+            reasons = [p["reason"] for p in client.of_method("jarvis.state")]
+            if "paused" in reasons and "resumed" in reasons:
+                break
+            await asyncio.sleep(0.02)
         assert "paused" in reasons and "resumed" in reasons
         external = await client.ok(
             "jarvis.takeover", {"external": {"cli": "codex", "id": "t-1"}, "minutes": 3}
