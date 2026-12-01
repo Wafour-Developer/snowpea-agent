@@ -7,11 +7,13 @@ pytest_plugins = ["test_m40_machines"]
 # ruff: noqa: E402
 
 import asyncio
+import json
 import stat
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import pytest
 
 from snowpea_core.cli.remote import RemoteSession, RemoteTarget
@@ -547,3 +549,137 @@ def test_n5_snowpea_create_refused_for_remote_login() -> None:
     with pytest.raises(RpcError) as caught:
         run_proxy_gates("terminal.create", remote, params, _core(), "mid")
     assert caught.value.code == errors.JARVIS_PERSON_ONLY
+
+
+@pytest.mark.asyncio
+async def test_daemon_client_accepts_large_ws_frame(tmp_path: Path) -> None:
+    """Frames above aiohttp's default 4 MiB limit must be received intact."""
+    from aiohttp import web
+
+    from snowpea_core.cli.daemon_client import DaemonClient, DaemonInfo
+
+    token = "large-frame-token"
+    payload = "x" * (6 * 1024 * 1024)
+
+    async def ws_handler(request: web.Request) -> web.WebSocketResponse:
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        async for msg in ws:
+            if msg.type != aiohttp.WSMsgType.TEXT:
+                continue
+            frame = json.loads(msg.data)
+            method = frame.get("method")
+            rid = frame.get("id")
+            if method == "system.hello":
+                ok = str((frame.get("params") or {}).get("token", "")) == token
+                if ok:
+                    reply = {
+                        "jsonrpc": "2.0",
+                        "id": rid,
+                        "result": {"serverVersion": "test", "capabilities": []},
+                    }
+                else:
+                    reply = {
+                        "jsonrpc": "2.0",
+                        "id": rid,
+                        "error": {"message": "bad token", "data": {"code": "unauthorized"}},
+                    }
+                await ws.send_str(json.dumps(reply))
+            elif rid is not None:
+                await ws.send_str(
+                    json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"blob": payload}})
+                )
+        return ws
+
+    app = web.Application()
+    app.router.add_get("/ws", ws_handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+    try:
+        info = DaemonInfo(port=port, pid=0, token=token)
+        client = DaemonClient(info)
+        await client.connect()
+        got = await client.call("session.resume", {"sessionId": "s1"})
+        assert got["blob"] == payload
+        await client.close()
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_ensure_client_rebuilds_after_closed(daemon_pair) -> None:
+    from snowpea_core.cli.daemon_client import DaemonInfo
+    from snowpea_core.server.protocol import PROTOCOL_VERSION
+
+    local, remote = daemon_pair
+    info = DaemonInfo(port=remote.port, pid=0, token=remote.token, protocolVersion=PROTOCOL_VERSION)
+    manager = MachineManager(local.core, direct=lambda _id: info)
+    manager.bind_loop(asyncio.get_running_loop())
+    local.core.machines = manager
+    mid = manager.registry.add(
+        "me@box", label="box", key_path=None, pasted_key=None, remote_cwd=None, auto_connect=False
+    ).id
+    manager.connect(mid)
+    for _ in range(60):
+        if manager.rows()[0].status == "connected":
+            break
+        await asyncio.sleep(0.05)
+    person = _conn("person")
+    person.surface_id = "rebuild-surf"
+    c1 = await manager._ensure_client(mid, person)  # noqa: SLF001
+    key = manager._conn_key(mid, person)
+    relay = manager._conn_relays[key]
+    await c1.close()
+    assert c1.closed
+    c2 = await manager._ensure_client(mid, person)  # noqa: SLF001
+    assert c2 is not c1
+    assert relay.done()
+    await c2.close()
+    await manager._close_conn_client(key)  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+async def test_proxy_call_uses_fresh_client_after_disconnect(daemon_pair) -> None:
+    from snowpea_core.cli.daemon_client import DaemonError, DaemonInfo
+    from snowpea_core.server.protocol import PROTOCOL_VERSION
+
+    local, remote = daemon_pair
+    info = DaemonInfo(port=remote.port, pid=0, token=remote.token, protocolVersion=PROTOCOL_VERSION)
+    manager = MachineManager(local.core, direct=lambda _id: info)
+    manager.bind_loop(asyncio.get_running_loop())
+    local.core.machines = manager
+    mid = manager.registry.add(
+        "me@box", label="box", key_path=None, pasted_key=None, remote_cwd=None, auto_connect=False
+    ).id
+    manager.connect(mid)
+    for _ in range(60):
+        if manager.rows()[0].status == "connected":
+            break
+        await asyncio.sleep(0.05)
+    person = _conn("person")
+    person.surface_id = "reconnect-surf"
+    await manager.proxy_call(mid, "workspace.list", {}, person)
+    key = manager._conn_key(mid, person)
+    cached = manager._conn_clients[key]  # noqa: SLF001
+    base_call = cached.call
+
+    async def call_then_drop(
+        method: str,
+        params: dict[str, object] | None = None,
+        **kw: object,
+    ) -> dict[str, object]:
+        if cached._ws is not None:
+            await cached._ws.close()
+        return await base_call(method, params, **kw)  # type: ignore[arg-type]
+
+    cached.call = call_then_drop  # type: ignore[method-assign]
+    with pytest.raises(DaemonError, match="connection is closed"):
+        await manager.proxy_call(mid, "workspace.list", {}, person)
+    assert key not in manager._conn_clients  # noqa: SLF001
+    await manager.proxy_call(mid, "workspace.list", {}, person)
+    live = manager._conn_clients[key]  # noqa: SLF001
+    assert live is not cached and not live.closed
+    await manager._close_conn_client(key)  # noqa: SLF001

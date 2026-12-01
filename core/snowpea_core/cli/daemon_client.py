@@ -45,6 +45,8 @@ CALL_TIMEOUT_SEC = 60.0
 NOTIFICATION_QUEUE_MAX = 256
 #: ``0`` → unbounded queue (default); machine proxies pass :data:`NOTIFICATION_QUEUE_MAX`.
 DEFAULT_NOTIFICATION_QUEUE_MAX = 0
+#: Largest WebSocket text frame aiohttp will accept from the daemon (not unlimited).
+MAX_FRAME_BYTES = 512 * 1024 * 1024
 
 _log = logging.getLogger("snowpea.daemon_client")
 
@@ -399,8 +401,10 @@ class DaemonClient:
         hello_client_kind: str | None = None,
         notification_queue_max: int = DEFAULT_NOTIFICATION_QUEUE_MAX,
         notification_drop_handler: NotificationDropHandler | None = None,
+        max_msg_size: int = MAX_FRAME_BYTES,
     ) -> None:
         self.info = info
+        self.max_msg_size = max_msg_size
         self.client_version = client_version
         self.approval_handler = approval_handler
         self.question_handler = question_handler
@@ -421,13 +425,26 @@ class DaemonClient:
         self._next_id = 0
         self._closed = False
 
+    @property
+    def closed(self) -> bool:
+        """True after :meth:`close`, transport shutdown, or the read loop ended."""
+        if self._closed:
+            return True
+        ws = self._ws
+        if ws is None or ws.closed:
+            return True
+        reader = self._reader
+        return reader is not None and reader.done()
+
     # -- lifecycle -----------------------------------------------------
     async def connect(self) -> None:
         """Open the socket and complete ``system.hello``."""
         url = f"http://127.0.0.1:{self.info.port}/ws"
         session = aiohttp.ClientSession()
         try:
-            ws = await session.ws_connect(url, heartbeat=30.0)
+            ws = await session.ws_connect(
+                url, heartbeat=30.0, max_msg_size=self.max_msg_size
+            )
         except Exception as exc:
             await session.close()
             raise DaemonError(f"could not connect to the daemon at {url}: {exc}") from exc

@@ -526,3 +526,14 @@ def test_a_pasted_traceback_with_caret_lines_is_not_a_home_lookup(
     assert resolve_path(Path(session.workdir), "~/notes.txt") == (
         Path("~").expanduser() / "notes.txt"
     ).resolve()
+
+
+def test_a_pasted_token_longer_than_a_file_name_is_plain_text(
+    core: Core, session: Session
+) -> None:
+    """A 300 KB token (a base64 blob) raised ENAMETOOLONG from the path probe."""
+    blob = "x" * 300_000
+    prepared = prepare_prompt(
+        core, session, f"decode {blob} and @{blob}", None, accept_wire=_accept_attachments
+    )
+    assert blob in prepared.text

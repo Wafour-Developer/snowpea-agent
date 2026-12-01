@@ -285,6 +285,18 @@ def _split_line_range(path: str) -> tuple[str, int | None, int | None]:
     return ranged.group(1), start, end
 
 
+def _path_exists(path: Path) -> bool:
+    """``Path.exists`` that treats an unusable name as missing.
+
+    A pasted token (a long base64 blob, a hash) is probed as a path; a name
+    over the OS limit raises ENAMETOOLONG, which ``exists`` does not swallow.
+    """
+    try:
+        return path.exists()
+    except (OSError, ValueError):
+        return False
+
+
 def _resolve_existing(
     raw: str, workdir: Path
 ) -> tuple[Path | None, str, int | None, int | None]:
@@ -296,7 +308,7 @@ def _resolve_existing(
     while candidate:
         path_part, start, end = _split_line_range(candidate)
         resolved = resolve_path(workdir, path_part)
-        if resolved is not None and resolved.exists():
+        if resolved is not None and _path_exists(resolved):
             return resolved, path_part, start, end
         if not _trimmable_char(candidate[-1]):
             break

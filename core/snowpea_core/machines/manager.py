@@ -660,6 +660,9 @@ class MachineManager:
             raise RuntimeError("machine is not connected")
         key = self._conn_key(machine_id, conn)
         client = self._conn_clients.get(key)
+        if client is not None and client.closed:
+            await self._close_conn_client(key)
+            client = None
         if client is None:
             info = DaemonInfo(port=live.port, pid=0, token=live.token)
             drop_handler = self._notification_drop_handler(machine_id, conn)
@@ -772,11 +775,16 @@ class MachineManager:
     async def proxy_call(
         self, machine_id: str, method: str, params: dict[str, Any], conn: RpcConnection
     ) -> dict[str, Any]:
+        key = self._conn_key(machine_id, conn)
         client = await self._ensure_client(machine_id, conn)
         clean = {k: v for k, v in params.items() if k != "machine"}
         try:
             return await client.call(method, clean)
         except Exception as exc:
+            # Drop only the client this call used: a concurrent call may already
+            # have replaced it with a fresh one under the same key.
+            if client.closed and self._conn_clients.get(key) is client:
+                await self._close_conn_client(key)
             raise self._map_rpc_error(exc) from exc
 
     def register_viewer(self, machine_id: str, terminal_id: str, conn: RpcConnection) -> None:
@@ -820,6 +828,8 @@ class MachineManager:
         try:
             result = await client.call(method, clean)
         except Exception as exc:
+            if client.closed and self._jarvis_clients.get(machine_id) is client:
+                await self.close_jarvis_client(machine_id)
             raise self._map_rpc_error(exc) from exc
         cache = self._jarvis_cache
         if cache is not None:
@@ -847,6 +857,9 @@ class MachineManager:
         if live is None or live.status != "connected":
             raise RuntimeError("machine is not connected")
         client = self._jarvis_clients.get(machine_id)
+        if client is not None and client.closed:
+            await self.close_jarvis_client(machine_id)
+            client = None
         if client is None:
             info = DaemonInfo(port=live.port, pid=0, token=live.token)
             client = DaemonClient(
