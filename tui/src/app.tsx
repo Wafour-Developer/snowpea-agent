@@ -691,8 +691,6 @@ export function App({
   const [mcpConfigure, setMcpConfigure] = useState<
     { name: string; scope: "project" | "global"; tools: McpTool[]; selected: string[] } | null
   >(null);
-  /** Servers already reported broken, so one failure is said once. */
-  const mcpErrorsRef = useRef<Set<string>>(new Set());
   /** The skill the daemon just wrote, offered as "run /<name>". */
   const [skillChip, setSkillChip] = useState<string | null>(null);
   /** The "turn this into a skill" nudge, once per session. */
@@ -1140,23 +1138,11 @@ export function App({
         setInfoTick((tick) => tick + 1);
       },
       // An MCP server moved: the HUD follows the payload at once, and the full
-      // list is re-read for the tools it carries. A server that broke is said
-      // once — a flapping server must not fill the transcript with the same
-      // line, so the name is remembered until it recovers.
+      // list is re-read for the tools it carries. A server that broke writes
+      // nothing into the transcript: its state shows in the HUD count and in
+      // /mcp, which is where the person asks for it.
       onMcpChanged: (params) => {
         dispatch({ type: "mcp/changed", payload: params });
-        const name = params?.name ?? "";
-        if (params?.state === "error") {
-          if (name && !mcpErrorsRef.current.has(name)) {
-            mcpErrorsRef.current.add(name);
-            dispatch({
-              type: "note",
-              text: `mcp: ${name} is not running — ${params.error ?? "no reason given"}`,
-            });
-          }
-        } else if (name) {
-          mcpErrorsRef.current.delete(name);
-        }
         refreshMcp();
       },
       onUpdateProgress: ({ phase, message }) =>
@@ -2511,7 +2497,6 @@ export function App({
         .then((result) => {
           const path = typeof result?.path === "string" ? result.path : "";
           dispatch({ type: "note", text: `mcp: added ${name}${path ? ` → ${path}` : ""}` });
-          mcpErrorsRef.current.delete(name);
           refreshMcp();
         })
         .catch((error: unknown) =>

@@ -352,7 +352,7 @@ describe("the mcp HUD segment", () => {
     expect(output).not.toContain("mcp 0/0");
   });
 
-  it("follows mcp.changed, and says once that a server broke", async () => {
+  it("follows mcp.changed, and leaves a broken server out of the transcript", async () => {
     const client = fakeClient({}, [NOTES, REMOTE]);
     const { stdout, instance, frame } = await open(client);
 
@@ -364,11 +364,12 @@ describe("the mcp HUD segment", () => {
     await sleep(200);
     client.emitMcp({ name: "remote", scope: "global", state: "error", error: "refused" });
     await sleep(250);
+    // The HUD count still drops; only /mcp tells which one broke and why.
+    expect(frame()).toContain("mcp 1/2");
     const output = stdout.text();
     instance.unmount();
 
-    const said = output.split("mcp: remote is not running").length - 1;
-    expect(said).toBeGreaterThan(0);
-    expect(output).toContain("refused");
+    expect(output).not.toContain("is not running");
+    expect(output).not.toContain("refused");
   });
 });
