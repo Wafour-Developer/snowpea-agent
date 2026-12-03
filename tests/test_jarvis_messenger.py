@@ -591,7 +591,7 @@ async def _propose(rig: Rig, project: Path) -> asyncio.Future[Any]:
                 "target": str(project),
                 "level": "full",
                 "allow": ["deploy"],
-                "expiresAt": "2026-12-01T00:00:00Z",
+                "expiresAt": "2099-12-01T00:00:00Z",
                 "note": "ship it",
             },
         )
@@ -605,7 +605,7 @@ async def test_a_grant_proposal_is_confirmed_by_one_press_of_the_bound_person(ri
     await rig.core.sessions.create(project, mode="accept")
     proposal = await _propose(rig, project)
     posted = await rig.adapter.wait_for_send(TIMEOUT)
-    for needle in ("proj", "full", "deploy", "2026-12-01", "ship it"):
+    for needle in ("proj", "full", "deploy", "2099-12-01", "ship it"):
         assert needle in posted.text, posted.text
     [request_id] = _request_ids(rig.adapter)
     assert len(posted.buttons) == 2
