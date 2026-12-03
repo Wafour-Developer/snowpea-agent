@@ -39,6 +39,16 @@ _PHONE = re.compile(r"(?:\+\d{1,3}[\s.-]?)?\(?\d{2,4}\)?[\s.-]\d{3,4}[\s.-]\d{4}
 #: A Korean mobile number written without separators (01012345678).
 _KR_MOBILE = re.compile(r"(?<!\d)01[016789]\d{7,8}(?!\d)")
 _DIGIT_RUN = re.compile(r"\d{8,}")
+#: A compact date or timestamp: YYYYMMDD, YYYYMMDDHHMM or YYYYMMDDHHMMSS.
+_COMPACT_DATE = re.compile(
+    r"(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])"
+    r"(?:(?:[01]\d|2[0-3])[0-5]\d(?:[0-5]\d)?)?"
+)
+
+
+def _is_compact_date(run: str) -> bool:
+    """True for a digit run that reads as a date, such as a file name's 20261203."""
+    return len(run) in (8, 12, 14) and _COMPACT_DATE.fullmatch(run) is not None
 
 
 def _luhn(digits: str) -> bool:
@@ -74,14 +84,20 @@ def sensitive_kind(text: str) -> str | None:
         return "an email address"
     if _PHONE.search(text) or _KR_MOBILE.search(text):
         return "a phone number"
-    if _DIGIT_RUN.search(text):
+    if any(not _is_compact_date(m.group()) for m in _DIGIT_RUN.finditer(text)):
         return "a long number"
     return None
 
 
 def refusal(kind: str) -> str:
     """The message a refused save answers with; it never quotes the text."""
-    return f"not saved: it contains what looks like {kind}; save the preference without the value"
+    hint = ""
+    if kind == "a long number":
+        hint = " (8 or more digits in a row, such as an account or order number)"
+    return (
+        f"not saved: it contains what looks like {kind}{hint}; "
+        "save the preference without the value"
+    )
 
 
 __all__ = ["refusal", "sensitive_kind"]

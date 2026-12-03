@@ -42,7 +42,22 @@ REFUSED = [
     ("메일은 me@example.co.kr", "me@example.co.kr", "an email address"),
     ("주민번호 900101-1234567", "900101-1234567", "a resident registration number"),
 ]
-KEPT = ["나는 로켓배송만 써", "dark mode, 2026-10-23 meeting at 10:30", "버전 0.2.63을 쓴다"]
+REFUSED += [
+    # 8 digits that are not a calendar date (month 13) stay a long number.
+    ("계좌 20261399", "20261399", "a long number"),
+    ("번호 1234567890123", "1234567890123", "a long number"),
+    # A date-looking run glued to more digits is no longer a date.
+    ("주문 202612031", "202612031", "a long number"),
+]
+KEPT = [
+    "나는 로켓배송만 써",
+    "dark mode, 2026-10-23 meeting at 10:30",
+    "버전 0.2.63을 쓴다",
+    "상세 기록은 bench/unlock-610-20261203.md, 615 상태 백업은 backup-615-20261203/.",
+    "backup-615-20261203/",
+    "log-20261203153045.txt",
+    "snapshot-202612031530.tar",
+]
 
 
 @pytest_asyncio.fixture
