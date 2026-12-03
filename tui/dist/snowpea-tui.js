@@ -44841,7 +44841,7 @@ function FeedbackScreen({
 var import_react42 = __toESM(require_react(), 1);
 
 // src/version.ts
-var TUI_VERSION = "0.2.109";
+var TUI_VERSION = "0.2.110";
 
 // src/hooks/useFeedback.ts
 function useFeedback(deps) {
@@ -49721,7 +49721,6 @@ function App2({
   const [mcpForm, setMcpForm] = (0, import_react64.useState)(null);
   const [mcpCatalog, setMcpCatalog] = (0, import_react64.useState)(null);
   const [mcpConfigure, setMcpConfigure] = (0, import_react64.useState)(null);
-  const mcpErrorsRef = (0, import_react64.useRef)(/* @__PURE__ */ new Set());
   const [skillChip, setSkillChip] = (0, import_react64.useState)(null);
   const [skillHint, setSkillHint] = (0, import_react64.useState)(false);
   const skillHintSpent = (0, import_react64.useRef)(false);
@@ -50007,23 +50006,11 @@ function App2({
         setInfoTick((tick) => tick + 1);
       },
       // An MCP server moved: the HUD follows the payload at once, and the full
-      // list is re-read for the tools it carries. A server that broke is said
-      // once — a flapping server must not fill the transcript with the same
-      // line, so the name is remembered until it recovers.
+      // list is re-read for the tools it carries. A server that broke writes
+      // nothing into the transcript: its state shows in the HUD count and in
+      // /mcp, which is where the person asks for it.
       onMcpChanged: (params) => {
         dispatch({ type: "mcp/changed", payload: params });
-        const name = params?.name ?? "";
-        if (params?.state === "error") {
-          if (name && !mcpErrorsRef.current.has(name)) {
-            mcpErrorsRef.current.add(name);
-            dispatch({
-              type: "note",
-              text: `mcp: ${name} is not running \u2014 ${params.error ?? "no reason given"}`
-            });
-          }
-        } else if (name) {
-          mcpErrorsRef.current.delete(name);
-        }
         refreshMcp();
       },
       onUpdateProgress: ({ phase: phase2, message }) => setUpdate((current2) => {
@@ -51002,7 +50989,6 @@ function App2({
       void client.call("mcp.add", params).then((result) => {
         const path = typeof result?.path === "string" ? result.path : "";
         dispatch({ type: "note", text: `mcp: added ${name}${path ? ` \u2192 ${path}` : ""}` });
-        mcpErrorsRef.current.delete(name);
         refreshMcp();
       }).catch(
         (error) => dispatch({ type: "note", text: `mcp: could not add ${name} \u2014 ${String(error)}` })
