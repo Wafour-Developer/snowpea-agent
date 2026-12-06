@@ -64,6 +64,8 @@ RECONNECT_TRIES = 5
 #: Raw output kept per terminal to rebuild (reflow) the screen after a resize;
 #: pyte replays about 1 MiB a second, and the holder's tail is 1 MiB too.
 RAW_KEEP = 1024 * 1024
+#: A reflow rebuilds in slices of this many bytes, checking between them whether it is still wanted.
+REBUILD_SLICE = 64 * 1024
 REFLOW_DEBOUNCE = 0.15
 #: How long read / attach wait for a pending reflow before using the old screen.
 REFLOW_WAIT = 5.0
@@ -458,13 +460,20 @@ class Terminal:
             return
         cols, rows = self.screen.cols, self.screen.rows
         snapshot, upto = bytes(self.raw), self.raw_total
-        rebuilt = await asyncio.to_thread(_rebuild_screen, snapshot, cols, rows)
-        if gen != self._reflow_gen or (cols, rows) != (self.screen.cols, self.screen.rows):
+
+        # Outrun (M86): once more than we keep arrived after the snapshot, all
+        # we keep came after the resize, so the live screen already drew it at
+        # this size and the rebuild adds nothing. It used to finish and start
+        # again: ~3 s pyte rebuilds back to back for as long as a flood lasted,
+        # the loop fighting them for the GIL (every terminal's echo slowed) and
+        # an attach waiting on them.
+        def stale() -> bool:
+            return gen != self._reflow_gen or self.raw_total - upto > len(self.raw)
+
+        rebuilt = await asyncio.to_thread(_rebuild_screen, snapshot, cols, rows, stale)
+        if rebuilt is None or stale() or (cols, rows) != (self.screen.cols, self.screen.rows):
             return
         missed = self.raw_total - upto
-        if missed > len(self.raw):
-            self._schedule_reflow()  # more output than we keep arrived meanwhile
-            return
         if missed:
             rebuilt.feed(bytes(self.raw[-missed:]))
         if not rebuilt.title:
@@ -475,9 +484,17 @@ class Terminal:
     async def settled(self, timeout: float = REFLOW_WAIT) -> None:
         """Wait for a pending reflow (read and repaint then see the new size's lines)."""
         task = self._reflow_task
+        # One deadline for all of it (M86): each new reflow (another resize
+        # meanwhile) got a fresh timeout, and an attach waited (paused, its
+        # viewer sent nothing) for as long as they kept coming — during a
+        # flood, until it stopped.
+        deadline = asyncio.get_running_loop().time() + timeout
         while task is not None and not task.done():
+            left = deadline - asyncio.get_running_loop().time()
+            if left <= 0:
+                break
             with contextlib.suppress(TimeoutError, asyncio.CancelledError):
-                await asyncio.wait_for(asyncio.shield(task), timeout)
+                await asyncio.wait_for(asyncio.shield(task), left)
             if task is self._reflow_task:
                 break
             task = self._reflow_task
@@ -1094,11 +1111,19 @@ class TerminalManager:
                 await self.close(terminal_id)
 
 
-def _rebuild_screen(raw: bytes, cols: int, rows: int) -> Screen:
-    """A fresh screen at ``cols`` x ``rows`` fed ``raw`` (runs on a worker thread)."""
+def _rebuild_screen(raw: bytes, cols: int, rows: int,
+                    stale: Callable[[], bool] | None = None) -> Screen | None:
+    """A fresh screen at ``cols`` x ``rows`` fed ``raw`` (runs on a worker thread).
+
+    None as soon as ``stale()`` says the result would be thrown away (checked
+    between slices): a whole rebuild is seconds of pyte holding the GIL.
+    """
     screen = Screen(cols, rows)
-    screen.feed(raw)
-    screen.catch_up(shed=False)  # all of it, off the event loop
+    for start in range(0, len(raw), REBUILD_SLICE):
+        if stale is not None and stale():
+            return None
+        screen.feed(raw[start : start + REBUILD_SLICE])
+        screen.catch_up(shed=False)  # all of it, off the event loop
     return screen
 
 
