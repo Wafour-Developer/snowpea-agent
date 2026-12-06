@@ -10,10 +10,20 @@ alternate screen (pyte has none: 1049 / 1047 / 47 are handled here), and
   up, the modes viewers need, the cursor and the title.
 * :meth:`Screen.text` — plain text (screen plus N history lines) for Jarvis and
   the screen rules.
+
+Parsing is lazy (M76): :meth:`Screen.feed` runs the cheap escape scanner at
+once and queues the bytes for pyte, which draws about 1 MB/s at best.  The
+terminal sends the output to its viewers first and lets pyte catch up in short
+slices (:meth:`Screen.parse_some`), so a keystroke's echo never waits for the
+parse; anything that reads the screen catches up first.  A flood (more than
+:data:`FLOOD_OVER` bytes queued) draws only its last :data:`FLOOD_KEEP` bytes:
+the rest passes on its mode, margin and SGR sequences, not its text.
 """
 
 from __future__ import annotations
 
+import re
+import time
 from collections import defaultdict, deque
 from typing import Any
 
@@ -27,6 +37,17 @@ from snowpea_core.terminal.osc import EscapeScanner, Event, TitleChange
 HISTORY_LINES = 10_000
 HEADLESS_COLS = 160
 HEADLESS_ROWS = 48
+
+#: Queued output past this is a flood: only its last FLOOD_KEEP bytes are drawn.
+#: (pyte draws a line of ``yes`` in ~4 µs: 128 KiB of it is ~0.2 s on the loop.)
+FLOOD_OVER = 128 * 1024
+FLOOD_KEEP = 64 * 1024
+#: pyte is fed at most this much at a time by :meth:`Screen.parse_some`.
+PARSE_SLICE = 4 * 1024
+#: What a skipped stretch of a flood still passes on: private and ANSI modes
+#: (the alternate screen, bracketed paste, mouse …), margins, SGR, cursor
+#: save/restore, reset and charset designation.  Never its text.
+_KEEP_CONTROLS = re.compile(rb"\x1b\[[?>=]?[0-9;:]*[hlrm]|\x1b[78c]|\x1b[()][0-9A-Za-z]")
 
 _ALT_MODES = (1049 << 5, 1047 << 5, 47 << 5)
 #: Private modes a viewer must know about, in the order a repaint sets them.
@@ -156,18 +177,83 @@ class Screen:
         self._stream = pyte.ByteStream(self._screen)
         self.scanner = EscapeScanner()
         self.title = ""
+        #: Output the scanner has seen and pyte has not drawn yet.
+        self._pending: deque[bytes] = deque()
+        self._pending_bytes = 0
+        #: Bytes of floods drawn as their control sequences only.
+        self.skipped_bytes = 0
 
     # -- input ----------------------------------------------------------------
     def feed(self, data: bytes) -> list[Event]:
+        """Scan ``data`` now (status records, titles, queries); draw it later."""
         events = self.scanner.feed(data)
-        self._stream.feed(data)
+        if data:
+            self._pending.append(bytes(data))
+            self._pending_bytes += len(data)
         for event in events:
             if isinstance(event, TitleChange):
                 self.title = event.title
         return events
 
+    @property
+    def pending(self) -> int:
+        """Bytes fed and not drawn yet."""
+        return self._pending_bytes
+
+    def parse_some(self, budget: float = 0.004) -> bool:
+        """Draw queued output for about ``budget`` seconds; True while some is left."""
+        self._shed_flood()
+        deadline = time.perf_counter() + budget
+        while self._pending:
+            chunk = self._pending.popleft()
+            if len(chunk) > PARSE_SLICE:
+                self._pending.appendleft(chunk[PARSE_SLICE:])
+                chunk = chunk[:PARSE_SLICE]
+            self._pending_bytes -= len(chunk)
+            self._stream.feed(chunk)
+            if time.perf_counter() >= deadline:
+                break
+        return bool(self._pending)
+
+    def catch_up(self, *, shed: bool = True) -> None:
+        """Draw everything queued (a flood only from its last FLOOD_KEEP bytes)."""
+        if shed:
+            self._shed_flood()
+        while self._pending:
+            chunk = self._pending.popleft()
+            self._pending_bytes -= len(chunk)
+            self._stream.feed(chunk)
+
+    def _sync(self) -> None:
+        if self._pending:
+            self.catch_up()
+
+    def _shed_flood(self) -> None:
+        if self._pending_bytes <= FLOOD_OVER:
+            return
+        data = b"".join(self._pending)
+        start = len(data) - FLOOD_KEEP
+        # Cut where nothing is half done: after a newline or before an ESC.
+        cuts = [pos for pos in (data.find(b"\n", start), data.find(b"\x1b", start)) if pos >= 0]
+        if not cuts:
+            return
+        cut = min(cuts)
+        if data[cut:cut + 1] == b"\n":
+            cut += 1
+        controls = _KEEP_CONTROLS.findall(data, 0, cut)
+        sgr = [c for c in controls if c.endswith(b"m") and c[2:3] not in (b"?", b">", b"=")]
+        kept = [c for c in controls if not (c.endswith(b"m") and c[2:3] not in (b"?", b">", b"="))]
+        if sgr:
+            kept.append(sgr[-1])  # only the pen at the cut matters
+        self._pending.clear()
+        self._stream.feed(b"".join(kept))
+        self._pending.append(data[cut:])
+        self._pending_bytes = len(data) - cut
+        self.skipped_bytes += cut
+
     def resize(self, cols: int, rows: int) -> None:
         if (cols, rows) != (self.cols, self.rows):
+            self._sync()  # what came before the resize is drawn at the old size
             self._screen.resize(lines=rows, columns=cols)
 
     # -- state ----------------------------------------------------------------
@@ -182,10 +268,12 @@ class Screen:
     @property
     def cursor(self) -> tuple[int, int]:
         """``(row, col)``, zero-based."""
+        self._sync()
         return self._screen.cursor.y, self._screen.cursor.x
 
     def mode(self, number: int) -> bool:
         """A private (DEC) mode, e.g. ``2004``."""
+        self._sync()
         return (number << 5) in self._screen.mode
 
     @property
@@ -198,10 +286,12 @@ class Screen:
 
     @property
     def cursor_visible(self) -> bool:
+        self._sync()
         return not self._screen.cursor.hidden
 
     @property
     def alt_screen(self) -> bool:
+        self._sync()
         return self._screen.alt
 
     @property
@@ -214,14 +304,17 @@ class Screen:
 
     @property
     def history_size(self) -> int:
+        self._sync()
         return len(self._screen.history)
 
     def cell(self, row: int, col: int) -> Char:
+        self._sync()
         return self._screen.buffer[row][col]
 
     # -- output ---------------------------------------------------------------
     def text(self, lines: int = 0) -> str:
         """Plain text: the last ``lines`` history lines, then the screen; no ANSI."""
+        self._sync()
         screen = self._screen
         rows: list[str] = []
         if lines > 0 and not screen.alt:
@@ -234,6 +327,7 @@ class Screen:
 
     def repaint(self, history: int | None = None) -> bytes:
         """A byte stream that rebuilds this screen in a fresh terminal of the same size."""
+        self._sync()
         screen = self._screen
         cols, lines = screen.columns, screen.lines
         out: list[str] = ["\x1bc"]  # RIS
@@ -273,13 +367,38 @@ class Screen:
         return "".join(out).encode("utf-8")
 
 
+def _end(line: Any, columns: int, blank: Any) -> int:
+    """One past the last cell of ``line`` that is not ``blank``.
+
+    A pyte line stores only the cells written to (the rest read as its default
+    blank), so only those are looked at: a short line costs its length, not
+    the screen's width (a repaint with 10 000 history lines of ``yes`` took
+    0.3 s scanning blanks).
+    """
+    default = getattr(line, "default", None)
+    if default is None or not blank(default):
+        # A missing cell reads as something (reverse video): look at every one.
+        for x in range(columns - 1, -1, -1):
+            if not blank(line[x]):
+                return x + 1
+        return 0
+    for x in sorted((x for x in line if 0 <= x < columns), reverse=True):
+        if not blank(line[x]):
+            return x + 1
+    return 0
+
+
 def _plain(line: Any, columns: int) -> str:
     chars: list[str] = []
-    for x in range(columns):
+    for x in range(_end(line, columns, _is_space)):
         data = line[x].data
         if data:
             chars.append(data)
     return "".join(chars).rstrip()
+
+
+def _is_space(char: Char) -> bool:
+    return char.data == " "
 
 
 def _is_blank(char: Char) -> bool:
@@ -288,11 +407,7 @@ def _is_blank(char: Char) -> bool:
 
 
 def _sgr_line(line: Any, columns: int) -> str:
-    last = -1
-    for x in range(columns - 1, -1, -1):
-        if not _is_blank(line[x]):
-            last = x
-            break
+    last = _end(line, columns, _is_blank) - 1
     parts: list[str] = []
     pen = ""
     for x in range(last + 1):

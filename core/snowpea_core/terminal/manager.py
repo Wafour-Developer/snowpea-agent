@@ -67,6 +67,22 @@ RAW_KEEP = 1024 * 1024
 REFLOW_DEBOUNCE = 0.15
 #: How long read / attach wait for a pending reflow before using the old screen.
 REFLOW_WAIT = 5.0
+#: Output coalescing (M76): output goes to the viewers on the next loop turn
+#: (a keystroke's echo, a TUI's redraw wait for nothing) unless the last send
+#: was a big one (over OUTPUT_BIG bytes: a flood); then it gathers for at most
+#: OUTPUT_COALESCE seconds and goes out as one ``terminal.data``.  (A program
+#: writing ``yes`` arrives as ~40-byte reads: 200 000 events a second for the
+#: viewers to decode and draw, otherwise.)
+OUTPUT_COALESCE = 0.004
+OUTPUT_BIG = 16 * 1024
+#: The screen parses queued output in slices of about this long (seconds),
+#: letting the loop serve keys and other terminals in between ...
+PARSE_BUDGET = 0.002
+#: ... and, while more than PARSE_BUSY bytes wait (a flood, which the screen
+#: will cut short anyway), rests this long between slices: a flooding terminal
+#: must not take every turn of the loop from the others.
+PARSE_BUSY = 16 * 1024
+PARSE_REST = 0.004
 TERMINAL_ID_RE = re.compile(r"^t[0-9a-f]{8}$")
 #: A CLI's session id (as ``external.proc.SESSION_ID_RE``; kept here so this
 #: module does not import the external package at load time).
@@ -210,6 +226,12 @@ class Terminal:
         self._reflow_task: asyncio.Future[None] | None = None
         #: Started by this daemon and not yet connected (see :meth:`on_data`).
         self.fresh = False
+        #: Output not yet sent to the viewers (see :data:`OUTPUT_COALESCE`).
+        self._out = bytearray()
+        self._out_handle: asyncio.Handle | None = None
+        self._out_last = float("-inf")
+        self._out_last_size = 0
+        self._parse_task: asyncio.Task[None] | None = None
 
     # -- info ------------------------------------------------------------------
     @property
@@ -270,19 +292,78 @@ class Terminal:
         self.last_output_at = now
         self.status.on_output(now)
         self._keep_raw(data)
+        # The scanner sees the bytes now; pyte draws them after they are sent.
         events = self.screen.feed(data)
+        self._out += data
+        loop = _running_loop()
+        if loop is None:
+            self.flush_output()
+            self.screen.catch_up()
+        else:
+            self._schedule_output(loop)
+            if self._parse_task is None:
+                self._parse_task = loop.create_task(self._parse_pump())
         self._handle_events(events, live=True)
-        self.manager.deliver(self, self.viewers.broadcast(data))
         if self._waiters:
             self._feed_waiters(data)
 
+    def _schedule_output(self, loop: asyncio.AbstractEventLoop) -> None:
+        if self._out_handle is not None:
+            return
+        wait = self._out_last + OUTPUT_COALESCE - loop.time()
+        if wait <= 0 or self._out_last_size <= OUTPUT_BIG:
+            self._out_handle = loop.call_soon(self.flush_output)
+        else:
+            self._out_handle = loop.call_later(wait, self.flush_output)
+
+    def flush_output(self) -> None:
+        """Send the output gathered so far to the viewers, now."""
+        if self._out_handle is not None:
+            self._out_handle.cancel()
+            self._out_handle = None
+        if not self._out:
+            return
+        data = bytes(self._out)
+        self._out.clear()
+        loop = _running_loop()
+        if loop is not None:
+            self._out_last = loop.time()
+        self._out_last_size = len(data)
+        self.manager.deliver(self, self.viewers.broadcast(data))
+
+    def _drop_output(self) -> None:
+        if self._out_handle is not None:
+            self._out_handle.cancel()
+            self._out_handle = None
+        self._out.clear()
+
+    async def _parse_pump(self) -> None:
+        """Let the screen catch up in short slices, after the output has gone out."""
+        try:
+            while self.screen.pending:
+                await asyncio.sleep(PARSE_REST if self.screen.pending > PARSE_BUSY else 0)
+                if self._out:
+                    # Output first: a slice must not hold back what is ready to go.
+                    self.flush_output()
+                    await asyncio.sleep(0)
+                self.screen.parse_some(PARSE_BUDGET)
+        finally:
+            self._parse_task = None
+
     def _replay(self, data: bytes) -> None:
         """A reattach: rebuild the screen from the holder's tail (no queries answered)."""
+        # The tail holds whatever was still waiting to go out: the repaint covers it.
+        self._drop_output()
         self.screen = Screen(self.screen.cols, self.screen.rows)
         self.viewers._repaint = self.screen.repaint
         self.raw.clear()
         self._keep_raw(data)
         events = self.screen.feed(data)
+        # The tail is up to 1 MiB (~1.5 s of pyte): draw its end now, for the
+        # repaint below, and rebuild the whole of it off the loop (its history).
+        self.screen.catch_up()
+        if self.screen.skipped_bytes and _running_loop() is not None:
+            self._schedule_reflow()
         self._handle_events(events, live=False)
         for viewer in self.viewers:
             viewer.needs_repaint = True
@@ -323,6 +404,7 @@ class Terminal:
     def on_exit(self, code: int | None, *, announce: bool = True) -> None:
         if self._exited.is_set():
             return
+        self.flush_output()  # the last output goes out before the exit
         self.alive = False
         self.exit_code = code
         self.status.on_exit(code)
@@ -758,6 +840,9 @@ class TerminalManager:
         viewer.paused = True  # output during the wait is in the repaint below
         try:
             await term.settled()
+            # Output still gathering is in the repaint: the others get it now,
+            # this viewer (paused) does not get it twice.
+            term.flush_output()
             repaint = term.screen.repaint()
             seq = term.viewers.seq
         finally:
@@ -1013,7 +1098,15 @@ def _rebuild_screen(raw: bytes, cols: int, rows: int) -> Screen:
     """A fresh screen at ``cols`` x ``rows`` fed ``raw`` (runs on a worker thread)."""
     screen = Screen(cols, rows)
     screen.feed(raw)
+    screen.catch_up(shed=False)  # all of it, off the event loop
     return screen
+
+
+def _running_loop() -> asyncio.AbstractEventLoop | None:
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
 
 
 

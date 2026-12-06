@@ -4,7 +4,12 @@
 * Each viewer may have at most :data:`CREDIT` bytes sent and not yet acked
   (``terminal.ack {bytes}``).  Output past that waits in the viewer's backlog;
   a backlog over :data:`MAX_BEHIND` is dropped and the viewer gets a repaint
-  instead (``terminal.data {repaint: true}``) once it has credit again.
+  instead (``terminal.data {repaint: true}``) once it has credit again.  The
+  repaint starts the viewer's credit afresh: what was sent before it is
+  forgotten and the repaint itself is not counted (the desktop and web
+  viewers reset their own count there and never acknowledge a repaint; when
+  it was counted, every repaint shrank the credit for good until the output
+  stopped).
 * The most recently active interactive viewer (attached, typed or resized) sets
   the size; with none attached the headless size applies.
 
@@ -181,7 +186,7 @@ class ViewerSet:
                 return out
             data = self._repaint()
             viewer.needs_repaint = False
-            viewer.unacked += len(data)
+            viewer.unacked = 0
             out.append(Delivery(viewer.conn, data, self.seq, repaint=True))
             return out
         seq = self.seq - viewer.backlog_bytes

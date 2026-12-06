@@ -31,8 +31,10 @@ from snowpea_core.terminal.holder import (
     CHALLENGE,
     DATA,
     EXIT,
+    HEADER,
     HELLO,
     INPUT,
+    MAX_FRAME,
     NONCE_BYTES,
     RESIZE,
     SIGNAL,
@@ -47,6 +49,11 @@ IS_WINDOWS = sys.platform == "win32"
 MAX_SOCKET_PATH = 100
 SPAWN_TIMEOUT = 20.0
 HELLO_TIMEOUT = 5.0
+#: The link reads the holder's stream in blocks of up to this much and hands
+#: consecutive DATA frames on as one chunk (M76): a program like ``yes``
+#: arrives as ~40-byte PTY reads, 200 000 frames a second, each of which went
+#: through the screen, the viewers and the wire on its own.
+READ_BLOCK = 256 * 1024
 
 
 class HolderError(Exception):
@@ -280,16 +287,18 @@ class HolderLink:
 
     async def _read_loop(self) -> None:
         assert self._reader is not None
+        buffer = bytearray()
         try:
             while True:
-                kind, payload = await read_frame(self._reader)
-                if kind == DATA:
-                    self.on_data(payload, False)
-                elif kind == TAIL:
-                    self.on_data(payload, True)
-                elif kind == EXIT:
-                    code = json.loads(payload or b"{}").get("code")
-                    self.on_exit(code if isinstance(code, int) else None)
+                block = await self._reader.read(READ_BLOCK)
+                if not block:
+                    break
+                buffer += block
+                used = self._handle_frames(buffer)
+                del buffer[:used]
+                # A block that was already buffered is read without awaiting:
+                # let the loop serve keys and other terminals between blocks.
+                await asyncio.sleep(0)
         except (asyncio.IncompleteReadError, ConnectionError, OSError, ValueError):
             pass
         except asyncio.CancelledError:
@@ -300,6 +309,37 @@ class HolderLink:
                 self._writer.close()
             if self.on_close is not None:
                 self.on_close()
+
+    def _handle_frames(self, buffer: bytearray) -> int:
+        """Act on the complete frames in ``buffer``; returns how many bytes they took."""
+        pos = 0
+        data = bytearray()
+        size = HEADER.size
+        while len(buffer) - pos >= size:
+            kind, length = HEADER.unpack_from(buffer, pos)
+            if length > MAX_FRAME:
+                break  # raised below, after the output before it
+            end = pos + size + length
+            if end > len(buffer):
+                break
+            payload = bytes(buffer[pos + size:end])
+            pos = end
+            if kind == DATA:
+                data += payload
+                continue
+            if data:
+                self.on_data(bytes(data), False)
+                data.clear()
+            if kind == TAIL:
+                self.on_data(payload, True)
+            elif kind == EXIT:
+                code = json.loads(payload or b"{}").get("code")
+                self.on_exit(code if isinstance(code, int) else None)
+        if data:
+            self.on_data(bytes(data), False)
+        if len(buffer) - pos >= size and HEADER.unpack_from(buffer, pos)[1] > MAX_FRAME:
+            raise ValueError("frame too large")
+        return pos
 
     def _send(self, kind: int, payload: bytes = b"") -> None:
         if self._writer is None or self._writer.is_closing():
