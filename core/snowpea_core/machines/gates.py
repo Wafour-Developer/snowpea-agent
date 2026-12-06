@@ -408,6 +408,7 @@ PROXY_PARAM_CLASSIFICATION: dict[str, dict[str, str]] = {
     },
     "session.resume": {
         "afterSeq": "harmless",
+        "coalesce": "harmless",
         "locale": "harmless",
         "machine": "harmless",
         "sessionId": "harmless",
