@@ -250,6 +250,12 @@ async def websocket_handler(
     sockets.add(ws)
     if track is not None:
         track.add(ws)
+    # Messages leave in the order they were sent (M85).  With permessage-deflate
+    # (the desktop's Node client asks for it) aiohttp compresses a frame over
+    # 16 KiB in a task of its own and writes a smaller one at once, so a small
+    # ``terminal.data`` overtook the big ones before it; the viewer drops a
+    # chunk that is not past its seq, never acks it, and its credit ran out.
+    send_lock = asyncio.Lock()
 
     async def send(obj: dict[str, Any]) -> None:
         if ws.closed:
@@ -257,7 +263,8 @@ async def websocket_handler(
         if push_alive is not None and not push_alive():
             await ws.close(code=4401, message=b"logged out")
             return
-        await ws.send_json(obj)
+        async with send_lock:
+            await ws.send_json(obj)
 
     conn = RpcConnection(send, peer=str(request.remote or "local"))
     conn.remote_login = track is not None  # only the remote listener passes ``track``
