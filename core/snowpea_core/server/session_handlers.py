@@ -8,6 +8,7 @@ stays about process lifecycle.  ``register_session_handlers`` is called from
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import logging
 import re
@@ -461,6 +462,16 @@ async def session_resume_handler(
         if core.store is not None
         else []
     )
+    open_turn = session.current_turn if session.turn_live else None
+
+    def replay() -> list[SessionEvent]:
+        # Off the event loop: a long session's replay is 200 000+ events.
+        from snowpea_core.session.replay import coalesce_events
+
+        events = coalesce_events(stored, open_turn=open_turn) if params.coalesce else stored
+        return [SessionEvent.model_validate(e) for e in events]
+
+    replayed = await asyncio.to_thread(replay)
     return SessionResumeResult(
         sessionId=session.id,
         mode=session.mode,
@@ -470,7 +481,7 @@ async def session_resume_handler(
         effort=getattr(session, "effort", None),
         **_effort_fields(core, session),
         delegation=effective_delegation(core, session)[0],
-        events=[SessionEvent.model_validate(e) for e in stored],
+        events=replayed,
         origin=origin_of(session, conn),
     )
 

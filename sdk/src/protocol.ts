@@ -1585,6 +1585,8 @@ export interface ExternalListParams {
 export interface ExternalListResult {
   /** Cursor for the next page. */
   nextBefore?: string | null;
+  /** CLIs left out of this answer because they are still being found or listed (capability externalListPending): their rows come on a later call, so a client asks again shortly instead of taking this as the whole list. */
+  pending?: ("claude" | "codex" | "agy" | "cursor")[];
   /** Newest first. */
   sessions?: ({
     /** How its permission prompts are answered right now. */
@@ -7136,6 +7138,8 @@ export interface SessionRenameResult {
 export interface SessionResumeParams {
   /** Replay only events with a greater seq. */
   afterSeq?: number | null;
+  /** Capability resumeCoalesce: each run of consecutive message.delta (or message.reasoning) events of one finished turn and step is replayed as one event of that kind whose text is the run's text joined (reasoning keeps the run's last chars) and whose seq and ts are the run's last. The running turn's events are replayed as stored. A long session's replay shrinks from hundreds of thousands of events to a few thousand. */
+  coalesce?: boolean;
   /** The client's UI language as a BCP 47 tag (1.7.0), as on session.create. Kept in memory only, so a client re-sends it after a daemon restart; omitted leaves the session's current locale. */
   locale?: string | null;
   /** Registered remote machine id (1.76.0, remoteMachines); omit for this computer. */

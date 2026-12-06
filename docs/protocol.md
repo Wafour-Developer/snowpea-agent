@@ -59,6 +59,7 @@ Server capabilities advertised in the `system.hello` result:
 - `ephemeralImages`
 - `exactApprovedEdits`
 - `extensions`
+- `externalListPending`
 - `externalModelSwitch`
 - `externalNativeModes`
 - `externalPty`
@@ -120,6 +121,7 @@ Server capabilities advertised in the `system.hello` result:
 - `readOnlyDelegation`
 - `reasoningOnlyFallback`
 - `remoteMachines`
+- `resumeCoalesce`
 - `securityAllProjects`
 - `securityDefaultOff`
 - `securityLists`
@@ -1208,6 +1210,7 @@ External sessions (1.53.0, WP5/6): one working directory's sessions (or every ex
 | field | type | required | description |
 |---|---|---|---|
 | `nextBefore` | `string \| null` | no | Cursor for the next page. |
+| `pending` | `("claude" \| "codex" \| "agy" \| "cursor")[]` | no | CLIs left out of this answer because they are still being found or listed (capability externalListPending): their rows come on a later call, so a client asks again shortly instead of taking this as the whole list. |
 | `sessions` | `({ approvals?: "bridged" \| "person" \| "degraded" \| "none"; canSend?: boolean; controllable?: "tmux" \| null; controlled?: boolean; cwd: string; host?: "none" \| "terminal" \| "tmux" \| "snowpea"; jarvisLocked?: "project_hidden" \| "jarvis_session" \| "browser_hidden" \| null; jarvisOn?: boolean \| null; mode?: "default" \| "readonly" \| "unrestricted" \| null; model?: string \| null; nativeMode?: string \| null; preview?: string; project?: string \| null; ref: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; }; securityListsApply?: boolean \| null; status: "idle" \| "running" \| "error"; terminal?: { kind: "tmux" \| "pty"; modeState?: "confirmed" \| "unconfirmed" \| "unknown"; pane?: string; prompt?: { recognised: boolean; text?: string \| null; } \| null; session?: string; status?: { kind?: "permission" \| "question" \| "auth" \| null; seen?: boolean; source?: "osc" \| "screen" \| "hook" \| "rules" \| "none"; state: "idle" \| "working" \| "done" \| "blocked" \| "error"; stuck?: boolean; turn?: number; } \| null; terminalId?: string \| null; window?: string; } \| null; title?: string \| null; tmux?: { pane: string; session: string; } \| null; updatedAt?: string \| null; })[]` | no | Newest first. |
 
 ### `external.open`
@@ -4317,6 +4320,7 @@ Replay the events a disconnected client missed.
 | field | type | required | description |
 |---|---|---|---|
 | `afterSeq` | `number \| null` | no | Replay only events with a greater seq. |
+| `coalesce` | `boolean` | no | Capability resumeCoalesce: each run of consecutive message.delta (or message.reasoning) events of one finished turn and step is replayed as one event of that kind whose text is the run's text joined (reasoning keeps the run's last chars) and whose seq and ts are the run's last. The running turn's events are replayed as stored. A long session's replay shrinks from hundreds of thousands of events to a few thousand. |
 | `locale` | `string \| null` | no | The client's UI language as a BCP 47 tag (1.7.0), as on session.create. Kept in memory only, so a client re-sends it after a daemon restart; omitted leaves the session's current locale. |
 | `machine` | `string \| null` | no | Registered remote machine id (1.76.0, remoteMachines); omit for this computer. |
 | `sessionId` | `string` | yes | Session to resume. |
