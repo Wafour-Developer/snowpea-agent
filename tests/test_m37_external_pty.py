@@ -207,6 +207,34 @@ async def test_old_client_keeps_structured_and_live_elsewhere_stays_view_only(
         await old.stop()
 
 
+async def test_a_terminal_by_default_never_resumes_a_session_held_elsewhere(
+    world: dict[str, Any], http: aiohttp.ClientSession
+) -> None:
+    """M79: the IDE opens a view-only row without a transport, to follow it.
+
+    ``jarvis.external.view: terminal`` (the default) turned that into a pty, so
+    a session the person runs in their own terminal was resumed a second time
+    in a snowpea terminal beside them, and the view-only screen never came.
+    """
+    daemon, project, config = world["daemon"], world["project"], world["config"]
+    _transcript(config, project.resolve(), "sess-h", "hello from h")
+    (config / "sessions").mkdir(parents=True, exist_ok=True)
+    (config / "sessions" / "h.json").write_text(json.dumps({
+        "pid": os.getpid(), "sessionId": "sess-h",
+        "procStart": proc.process_start_time(os.getpid()), "status": "idle"}))
+    ide = await _client(http, daemon)
+    try:
+        await ide.ok("workspace.add", {"path": str(project)})
+        opened = await ide.ok("external.open", {"ref": {"cli": "claude", "id": "sess-h"}})
+        row = opened["session"]
+        assert row["host"] == "terminal" and row["canSend"] is False
+        assert row["terminal"] is None and opened["readOnly"]
+        assert not daemon.core.terminals.terminals()
+        assert not _argvs(world["argv"])
+    finally:
+        await ide.stop()
+
+
 async def test_create_as_terminal(world: dict[str, Any], http: aiohttp.ClientSession) -> None:
     daemon, project = world["daemon"], world["project"]
     ide = await _client(http, daemon)

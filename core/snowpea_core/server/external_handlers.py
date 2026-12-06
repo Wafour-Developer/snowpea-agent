@@ -302,6 +302,7 @@ async def open_handler(
             params.ref.cli, params.ref.id, limit=params.limit, mode=params.mode, conn=conn,
             transport=transport, trust=params.trust, native_mode=params.nativeMode,
             options=list(params.options), confirm_dangerous=params.confirmDangerous,
+            pty_by_default=params.transport is None and transport == "pty",
         )
     )
     return ExternalOpenResult.model_validate(_with_switch(core, result))

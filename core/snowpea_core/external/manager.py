@@ -1349,7 +1349,7 @@ class ExternalManager:
         conn: Any = None, transport: str | None = None,
         confirmation: PersonConfirmation | None = None, trust: bool = False,
         native_mode: str | None = None, options: list[str] | None = None,
-        confirm_dangerous: bool = False,
+        confirm_dangerous: bool = False, pty_by_default: bool = False,
     ) -> dict[str, Any]:
         """``external.open``: subscribe and return the newest page; continue a free session.
 
@@ -1366,6 +1366,17 @@ class ExternalManager:
         if transport == "pty" and self.pty is None:
             raise ExternalError(errors.EXTERNAL_UNAVAILABLE,
                                 "terminal sessions are not available in this snowpea")
+        if (
+            transport == "pty"
+            and pty_by_default
+            and self._pty_term(cli, session_id) is None
+            and (record.channel is None or not record.channel.alive)
+            and await self._refresh_host(record) in ("terminal", "tmux")
+        ):
+            # The client did not ask for a terminal (jarvis.external.view made it
+            # one): a session the person runs in their own terminal is followed,
+            # view only, never resumed a second time beside them.
+            transport = None
         try:
             if transport == "pty":
                 return await self._open_pty(record, limit=limit, conn=conn, trust=trust,
