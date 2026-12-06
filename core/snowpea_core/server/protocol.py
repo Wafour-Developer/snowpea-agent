@@ -1146,6 +1146,17 @@ class SessionEvent(Payload):
 class SessionResumeParams(MachineScope):
     sessionId: str = Field(description="Session to resume.")
     afterSeq: int | None = Field(default=None, description="Replay only events with a greater seq.")
+    coalesce: bool = Field(
+        default=False,
+        description=(
+            "Capability resumeCoalesce: each run of consecutive message.delta (or "
+            "message.reasoning) events of one finished turn and step is replayed as one "
+            "event of that kind whose text is the run's text joined (reasoning keeps the "
+            "run's last chars) and whose seq and ts are the run's last. The running "
+            "turn's events are replayed as stored. A long session's replay shrinks "
+            "from hundreds of thousands of events to a few thousand."
+        ),
+    )
     locale: str | None = Field(
         default=None,
         description=(
@@ -11077,6 +11088,14 @@ class ExternalListParams(MachineScope):
 class ExternalListResult(Payload):
     sessions: list[ExternalSessionRow] = Field(default_factory=list, description="Newest first.")
     nextBefore: str | None = Field(default=None, description="Cursor for the next page.")
+    pending: list[ExternalCli] = Field(
+        default_factory=list,
+        description=(
+            "CLIs left out of this answer because they are still being found or listed "
+            "(capability externalListPending): their rows come on a later call, so a "
+            "client asks again shortly instead of taking this as the whole list."
+        ),
+    )
 
 
 class ExternalTimelineEvent(Payload):
@@ -14387,6 +14406,12 @@ CAPABILITIES: list[str] = [
     "machineKeys",
     # 1.84.0 (M69): explicit password auth on machine.add/update (not on Windows).
     "machinePasswordAuth",
+    # M77: ExternalListResult.pending names the CLIs a short answer left out
+    # (still being found or listed); the client asks again shortly.
+    "externalListPending",
+    # M77: session.resume {coalesce: true} merges each finished turn's runs of
+    # message.delta / message.reasoning into one event per run (same text).
+    "resumeCoalesce",
 ]
 
 #: M19 capabilities (1.53.0) declared with the contract but not advertised in

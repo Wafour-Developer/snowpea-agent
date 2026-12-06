@@ -623,7 +623,7 @@ async def test_list_a_cli_still_being_found_is_left_out_not_an_error(env: Env) -
         assert [row["ref"] for row in result["sessions"]] == [ref]
         # Only the slow CLI asked for: an empty answer now, not external_unavailable.
         alone = await manager.list_sessions(cwd=str(env.project), clis=["codex"])
-        assert alone == {"sessions": [], "nextBefore": None}
+        assert alone == {"sessions": [], "nextBefore": None, "pending": ["codex"]}
     finally:
         await manager.shutdown()
 

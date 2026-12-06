@@ -617,23 +617,30 @@ class Store:
             raise
 
     async def events_after(self, session_id: str, after_seq: int = 0) -> list[dict[str, Any]]:
-        """Stored events with ``seq`` strictly greater than ``after_seq``."""
-        rows = await asyncio.to_thread(
-            self._query,
-            "SELECT * FROM events WHERE session_id = ? AND seq > ? ORDER BY seq",
-            (session_id, after_seq),
-        )
-        return [
-            {
-                "sessionId": row["session_id"],
-                "seq": row["seq"],
-                "kind": row["kind"],
-                "payload": json.loads(row["payload_json"]),
-                "ts": row["ts"],
-                **_turn_fields(row),
-            }
-            for row in rows
-        ]
+        """Stored events with ``seq`` strictly greater than ``after_seq``.
+
+        Decoded in the worker thread too: a long session's 200 000 payloads
+        took the event loop for most of a second.
+        """
+
+        def read() -> list[dict[str, Any]]:
+            rows = self._query(
+                "SELECT * FROM events WHERE session_id = ? AND seq > ? ORDER BY seq",
+                (session_id, after_seq),
+            )
+            return [
+                {
+                    "sessionId": row["session_id"],
+                    "seq": row["seq"],
+                    "kind": row["kind"],
+                    "payload": json.loads(row["payload_json"]),
+                    "ts": row["ts"],
+                    **_turn_fields(row),
+                }
+                for row in rows
+            ]
+
+        return await asyncio.to_thread(read)
 
     async def events_of_kinds(
         self, session_id: str, kinds: Iterable[str], after_seq: int = 0

@@ -87,6 +87,9 @@ ADAPTER_SHUTDOWN_SEC = 10.0
 LIST_CLI_TIMEOUT_SEC = 8.0
 #: Seconds one listed row's liveness check may take; slower reads as not running.
 LIST_LIVENESS_TIMEOUT_SEC = 2.0
+#: Seconds all of one page's liveness checks may take together; rows past it
+#: read as not running (their next listing checks them again).
+LIST_LIVENESS_BUDGET_SEC = 3.0
 #: Event kinds observers (Jarvis) are not told about: streaming noise.
 _UNOBSERVED = frozenset({"message.delta", "message.reasoning", "tool.progress"})
 
@@ -296,6 +299,8 @@ class ExternalManager:
         self.trust = ProjectTrust(self.home)
         self._records: dict[tuple[str, str], _Record] = {}
         self._discovery: dict[str, tuple[float, str | None, Discovery]] = {}
+        #: ``(cli, path override) -> discovery under way``: shared by concurrent callers.
+        self._discoveries: dict[tuple[str, str | None], asyncio.Future[Discovery]] = {}
         self._watched_conns: set[int] = set()
         self._sweeper: asyncio.Task[None] | None = None
         self._closed = False
@@ -313,6 +318,7 @@ class ExternalManager:
         #: ``external.list`` bounds (tests shorten them).
         self.list_cli_timeout = LIST_CLI_TIMEOUT_SEC
         self.list_liveness_timeout = LIST_LIVENESS_TIMEOUT_SEC
+        self.list_liveness_budget = LIST_LIVENESS_BUDGET_SEC
         #: Listing work that outlived its bound; kept so it finishes (and is reaped).
         self._late: set[asyncio.Future[Any]] = set()
         #: 1.73.0 (externalPty): the terminals that run CLI sessions
@@ -506,6 +512,11 @@ class ExternalManager:
             self._sweeper.cancel()
             await asyncio.gather(self._sweeper, return_exceptions=True)
             self._sweeper = None
+        running = list(self._discoveries.values())
+        for task in running:
+            task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
+        self._discoveries.clear()
         for task in self._model_tasks.values():
             task.cancel()
         await asyncio.gather(*self._model_tasks.values(), return_exceptions=True)
@@ -534,6 +545,15 @@ class ExternalManager:
 
     # -- discovery --------------------------------------------------------
     async def discover(self, cli: str, *, refresh: bool = False) -> Discovery | None:
+        """What is known about ``cli``'s executable (``--version`` and the like).
+
+        One discovery per CLI runs at a time: concurrent callers (every open
+        project's ``external.list`` after a reconnect) share it instead of each
+        starting its own set of CLI processes.  An expired answer is still
+        returned at once while a fresh one is found in the background, so a
+        listing never waits seconds for ``--version`` again after the first
+        time.  ``refresh`` waits for a fresh answer.
+        """
         adapter = self.registry.get(cli)
         if adapter is None:
             return None
@@ -541,12 +561,9 @@ class ExternalManager:
         override = getattr(self._cli_settings(cli), "path", None)
         cached = self._discovery.get(cli)
         now = time.monotonic()
-        if (
-            not refresh
-            and cached is not None
-            and cached[1] == override
-            and now - cached[0] < DISCOVERY_TTL_SEC
-        ):
+        same = cached is not None and cached[1] == override
+        if not refresh and same and now - cached[0] < DISCOVERY_TTL_SEC:
+            assert cached is not None
             return cached[2]
         pending = self.pending_path(cli)
         if pending is not None:
@@ -561,15 +578,47 @@ class ExternalManager:
             )
             self._discovery[cli] = (now, override, found)
             return found
-        try:
-            found = await adapter.discover(override)
-        except ExternalError as exc:
-            found = Discovery(installed=False, problems=[exc.message])
-        except Exception as exc:  # noqa: BLE001 - one broken adapter must not break the list
-            log.warning("discovery of %s failed", cli, exc_info=True)
-            found = Discovery(installed=False, problems=[f"discovery failed: {type(exc).__name__}"])
-        self._discovery[cli] = (now, override, found)
-        return found
+        task = self._discovering(cli, adapter, override)
+        if not refresh and same and not self._closed:
+            assert cached is not None
+            return cached[2]  # stale, while the fresh one is found
+        return await asyncio.shield(task)
+
+    def _discovering(
+        self, cli: str, adapter: ExternalAdapter, override: str | None
+    ) -> asyncio.Future[Discovery]:
+        """The discovery of ``cli`` under way for ``override``, started when there is none."""
+        key = (cli, override)
+        running = self._discoveries.get(key)
+        if running is not None and not running.done():
+            return running
+
+        async def work() -> Discovery:
+            try:
+                found = await adapter.discover(override)
+            except ExternalError as exc:
+                found = Discovery(installed=False, problems=[exc.message])
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - one broken adapter must not break the list
+                log.warning("discovery of %s failed", cli, exc_info=True)
+                found = Discovery(
+                    installed=False, problems=[f"discovery failed: {type(exc).__name__}"]
+                )
+            self._discovery[cli] = (time.monotonic(), override, found)
+            return found
+
+        task = asyncio.ensure_future(work())
+        self._discoveries[key] = task
+
+        def done(finished: asyncio.Future[Discovery]) -> None:
+            if self._discoveries.get(key) is finished:
+                del self._discoveries[key]
+            if not finished.cancelled() and finished.exception() is not None:
+                log.debug("discovery of %s failed", cli, exc_info=finished.exception())
+
+        task.add_done_callback(done)
+        return task
 
     def pending_path(self, cli: str) -> str | None:
         """The resolved ``path`` override still waiting for the person's confirmation.
@@ -591,6 +640,13 @@ class ExternalManager:
         ext = self._ext_settings()
         enabled_all = bool(getattr(ext, "enabled", True))
         out: list[dict[str, Any]] = []
+        # All four are found side by side: one after another took the sum of
+        # their ``--version`` / ``auth status`` runs (seconds) on a cold daemon.
+        await asyncio.gather(
+            *(self.discover(cli, refresh=refresh) for cli in CLI_ORDER
+              if self.registry.get(cli) is not None),
+            return_exceptions=True,
+        )
         for cli in CLI_ORDER:
             adapter = self.registry.get(cli)
             cli_settings = self._cli_settings(cli)
@@ -628,7 +684,7 @@ class ExternalManager:
                 row["problems"] = ["not supported by this snowpea core yet"]
                 out.append(row)
                 continue
-            found = await self.discover(cli, refresh=refresh)
+            found = await self.discover(cli)  # found (fresh when asked) just above
             assert found is not None
             row["installed"] = found.installed
             if found.executable is not None:
@@ -1055,22 +1111,25 @@ class ExternalManager:
         wanted = [cli for cli in CLI_ORDER if clis is None or cli in clis]
         usable: list[ExternalAdapter] = []
         problems: list[str] = []
-        late = False
+        #: CLIs left out of this answer because they were too slow: the client
+        #: asks again shortly (ExternalListResult.pending) instead of taking
+        #: the short answer as the whole list.
+        pending: list[str] = []
         found_usable = await asyncio.gather(
             *(self._bounded(cli, self._usable(cli)) for cli in wanted), return_exceptions=True
         )
-        for result in found_usable:
+        for cli, result in zip(wanted, found_usable, strict=True):
             if isinstance(result, ExternalError):
                 problems.append(result.message)
             elif isinstance(result, TimeoutError):
-                late = True
+                pending.append(cli)
             elif isinstance(result, BaseException):
                 raise result
             else:
                 usable.append(result[0])
-        if not usable and late:
+        if not usable and pending:
             # Still being found: an empty answer now, the rows on a later call.
-            return {"sessions": [], "nextBefore": None}
+            return {"sessions": [], "nextBefore": None, "pending": pending}
         if not usable:
             raise ExternalError(
                 errors.EXTERNAL_UNAVAILABLE,
@@ -1105,6 +1164,7 @@ class ExternalManager:
                 if isinstance(found, ExternalError):
                     raise found
                 if isinstance(found, TimeoutError):
+                    pending.append(adapter.id)
                     continue
                 if isinstance(found, BaseException):
                     if not isinstance(found, Exception):
@@ -1126,15 +1186,20 @@ class ExternalManager:
         all_roots = await self.roots()
         out = []
         pane_cache: dict[str, list[Any]] = {}
+        # One bound for the whole page's liveness checks: each row's own bound
+        # alone let a page of 100 rows whose checks hang take 100 x 2 s.  The
+        # checks stay one after another: side by side, an adapter whose scan
+        # is cached per call (cursor's /proc walk) ran it once per row at once.
+        deadline = asyncio.get_running_loop().time() + self.list_liveness_budget
         for _key, info, adapter in page:
             record = self._records.get((adapter.id, info.id))
             if record is not None:
                 out.append(self._row(record))
                 continue
             out.append(await self._listed_row(adapter, info, all_roots,
-                                              pane_cache=pane_cache))
+                                              pane_cache=pane_cache, deadline=deadline))
         next_before = _cursor(page[-1][0]) if len(rows) > limit and page else None
-        return {"sessions": out, "nextBefore": next_before}
+        return {"sessions": out, "nextBefore": next_before, "pending": pending}
 
     async def _bounded(self, cli: str, work: Awaitable[Any]) -> Any:
         """``work`` for one CLI within :attr:`list_cli_timeout`, or ``TimeoutError``.
@@ -1161,15 +1226,20 @@ class ExternalManager:
     async def _listed_row(
         self, adapter: ExternalAdapter, info: SessionInfo, roots: list[str],
         pane_cache: dict[str, list[Any]] | None = None,
+        deadline: float | None = None,
     ) -> dict[str, Any]:
-        try:
-            live = await asyncio.wait_for(
-                adapter.liveness(info, own_pids=self.supervisor.pids()),
-                self.list_liveness_timeout,
-            )
-        except Exception:  # noqa: BLE001 - unknown liveness reads as "not running"
-            log.debug("liveness of %s %s failed", adapter.id, info.id, exc_info=True)
-            live = None
+        bound = self.list_liveness_timeout
+        if deadline is not None:
+            bound = min(bound, deadline - asyncio.get_running_loop().time())
+        live = None
+        if bound > 0:
+            try:
+                live = await asyncio.wait_for(
+                    adapter.liveness(info, own_pids=self.supervisor.pids()), bound
+                )
+            except Exception:  # noqa: BLE001 - unknown liveness reads as "not running"
+                log.debug("liveness of %s %s failed", adapter.id, info.id, exc_info=True)
+                live = None
         if live is not None and live.host in ("terminal", "tmux"):
             host = "terminal"
         else:
