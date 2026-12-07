@@ -89,6 +89,9 @@ class _Pending:
     #: 0.2.91: the core's own clock (``questions.timeoutSec`` when the asker is
     #: waited for without one): empty answers after it are the client's timeout.
     clock_sec: float = 0.0
+    #: Asked in the bound person's private chat only, never in a group chat
+    #: (M90 G3: Jarvis's onboarding and proposal questions).  Not on the wire.
+    private: bool = False
 
 
 class QuestionQueue:
@@ -146,6 +149,11 @@ class QuestionQueue:
         entry = self._pending.get(request_id)
         return entry.request if entry else None
 
+    def is_private(self, request_id: str) -> bool:
+        """The pending question is for the person's private chat only (``ask(private=True)``)."""
+        entry = self._pending.get(request_id)
+        return bool(entry is not None and entry.private)
+
     @property
     def timeout_sec(self) -> int:
         return max(1, int(self.settings.questions.timeoutSec))
@@ -160,6 +168,7 @@ class QuestionQueue:
         cancel_event: asyncio.Event | None = None,
         person_only: bool = False,
         kind: str | None = None,
+        private: bool = False,
     ) -> list[Answer]:
         """Put a batch of questions to the human; block until they answer.
 
@@ -173,6 +182,10 @@ class QuestionQueue:
         a connector or an in-process caller; a browser only for a session it
         hosts (or opened), with ``actor: "person"``.  Every answer that comes
         back from such a question has ``person`` set.
+
+        ``private`` (M90 G3): a messenger asks it only in the bound person's
+        private chat, never in a group routed to Jarvis.  Daemon-side only;
+        app surfaces show it as any other question.
         """
         if not questions:
             return []
@@ -214,6 +227,7 @@ class QuestionQueue:
         entry = _Pending(
             request=request, future=loop.create_future(), origin_conn=origin, no_limit=no_limit,
             session=session, clock_sec=float(timeout if timeout else self.timeout_sec),
+            private=private,
         )
         self._pending[request.requestId] = entry
         asked_at = loop.time()

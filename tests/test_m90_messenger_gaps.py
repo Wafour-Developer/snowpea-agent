@@ -21,9 +21,11 @@ import pytest_asyncio
 from _support import env_vars
 from _support import make_shared_daemon as make_daemon
 
+from snowpea_core.gateway.base import parse_question_callback, question_callback
 from snowpea_core.gateway.fake import FakeAdapter
 from snowpea_core.providers.base import ChatMessage, StreamEvent, Usage
 from snowpea_core.scheduler.jobs import Job
+from snowpea_core.server.protocol import QuestionItem, QuestionOption
 from snowpea_core.session.history import message_text
 
 TIMEOUT = 10.0
@@ -188,3 +190,101 @@ async def test_g2_with_messenger_notices_off_nothing_reaches_the_chat(rig: Rig) 
     await rig.core.gateway.share_routine_notice("weekly report", "did not run")
     await rig.core.scheduler.deliver(_job("Nightly report"), "output")
     await rig.quiet(before)
+
+
+# -- G3: Jarvis's questions in a group ----------------------------------------------
+
+
+def _items(*labels: str, multi: bool = False) -> list[QuestionItem]:
+    return [
+        QuestionItem(
+            question="which one?",
+            header="pick",
+            options=[QuestionOption(label=label) for label in labels],
+            multi=multi,
+        )
+    ]
+
+
+async def _group_on_jarvis(rig: Rig) -> Any:
+    """Jarvis on, and the bound person has talked to it in the group (a routed chat)."""
+    jarvis = await rig.jarvis_on()
+    before = len(rig.adapter.sent)
+    await rig.adapter.push("hello", channel_id=GROUP, user_id=PERSON)
+    await rig.adapter.wait_for_send(TIMEOUT, count=before + 1)
+    await _idle(jarvis)
+    conn = rig.core.gateway.connection(rig.core.gateway.list()[0].id, GROUP)
+    assert conn is not None and conn.routed
+    return jarvis
+
+
+async def _idle(session: Any) -> None:
+    for _ in range(int(TIMEOUT / 0.02)):
+        if session.turn_task is None or session.turn_task.done():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("turn never ended")
+
+
+def _request_id(message: Any) -> str:
+    found = parse_question_callback(message.button_data()[0])
+    assert found is not None
+    return found[0]
+
+
+async def test_g3_in_a_routed_group_only_the_bound_person_answers_jarvis(rig: Rig) -> None:
+    jarvis = await _group_on_jarvis(rig)
+    task = asyncio.ensure_future(rig.core.questions.ask(jarvis, _items("keep", "drop")))
+    asked = await rig.wait_to(GROUP, "which one?")
+    assert asked
+    [posted] = [m for m in rig.adapter.sent if m.channel_id == GROUP and m.buttons]
+    request_id = _request_id(posted)
+
+    # Another member of the group presses a button: refused, nothing answered.
+    await rig.adapter.press(question_callback(request_id, "2"), channel_id=GROUP, user_id=MEMBER)
+    await asyncio.sleep(0.2)
+    assert not task.done()
+    # ... nor by typing (security review H3 already drops it before the router).
+    await rig.adapter.push("2", channel_id=GROUP, user_id=MEMBER)
+    await asyncio.sleep(0.2)
+    assert not task.done()
+
+    await rig.adapter.press(question_callback(request_id, "1"), channel_id=GROUP, user_id=PERSON)
+    [answer] = await asyncio.wait_for(task, TIMEOUT)
+    assert answer.selected == ["keep"]
+    assert answer.by == f"gateway:telegram:{PERSON}"
+
+
+async def test_g3_a_private_jarvis_question_goes_to_the_private_chat_only(rig: Rig) -> None:
+    jarvis = await _group_on_jarvis(rig)
+    in_group = len(rig.to(GROUP))
+    task = asyncio.ensure_future(
+        rig.core.questions.ask(jarvis, _items("yes", "no"), private=True)
+    )
+    await rig.wait_to(PERSON, "which one?")
+    await asyncio.sleep(0.2)
+    assert len(rig.to(GROUP)) == in_group  # never asked in the group
+    [posted] = [m for m in rig.adapter.sent if m.channel_id == PERSON and m.buttons]
+    await rig.adapter.press(
+        question_callback(_request_id(posted), "2"), channel_id=PERSON, user_id=PERSON
+    )
+    [answer] = await asyncio.wait_for(task, TIMEOUT)
+    assert answer.selected == ["no"]
+
+
+async def test_g3_without_jarvis_a_group_member_may_still_answer(rig: Rig) -> None:
+    # Routing off: the old rule, a question grants no permission.
+    await rig.adapter.push("hello", channel_id=GROUP, user_id=PERSON)
+    await rig.adapter.wait_for_send(TIMEOUT)
+    conn = rig.core.gateway.connection(rig.core.gateway.list()[0].id, GROUP)
+    assert conn is not None and not conn.routed
+    session = rig.core.sessions.get(conn.session_id)
+    await _idle(session)
+    task = asyncio.ensure_future(rig.core.questions.ask(session, _items("a", "b")))
+    await rig.wait_to(GROUP, "which one?")
+    [posted] = [m for m in rig.adapter.sent if m.channel_id == GROUP and m.buttons]
+    await rig.adapter.press(
+        question_callback(_request_id(posted), "2"), channel_id=GROUP, user_id=MEMBER
+    )
+    [answer] = await asyncio.wait_for(task, TIMEOUT)
+    assert answer.selected == ["b"]

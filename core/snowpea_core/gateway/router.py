@@ -500,6 +500,12 @@ class GatewayConnection:
             return
         if request.get("route") in ROUTED_AWAY:
             return
+        if self.routed and self.router.question_private(request_id) \
+                and not self.in_private_chat():
+            # M90 G3: a question marked private (Jarvis's onboarding, a
+            # proposal) is asked in the person's private chat only, never in a
+            # group routed to Jarvis; the router's share path posts it there.
+            return
         self.question = dict(request)
         self.question_at = 0
         self.question_answers = []
@@ -527,6 +533,10 @@ class GatewayConnection:
                 bool(item.get("allowOther", True)),
             ),
         )
+
+    def in_private_chat(self) -> bool:
+        """This chat is the bound person's private chat (DM)."""
+        return self.router.private_chat(self.binding) == str(self.channel_id)
 
     def current_question(self) -> dict[str, Any]:
         """The question this chat is on, or an empty dict when there is none."""
@@ -1128,6 +1138,12 @@ class GatewayRouter:
         request = self.core.approvals.get(request_id) if self.core is not None else None
         return bool(request is not None and request.personOnly)
 
+    def question_private(self, request_id: str) -> bool:
+        """The question is for the bound person's private chat only (M90 G3)."""
+        questions = getattr(self.core, "questions", None)
+        is_private = getattr(questions, "is_private", None)
+        return bool(is_private is not None and is_private(request_id))
+
     def _open_question(self, binding: Binding, channel_id: str) -> GatewayConnection | None:
         """The conversation's open ``ask_user`` batch, if there is one."""
         conn = self._conns.get((binding.id, channel_id))
@@ -1142,6 +1158,9 @@ class GatewayRouter:
         permission, so anyone in the conversation the agent is talking to may
         answer it.  "Other" is the exception — it has no label to send, so it
         asks the user to type instead.
+
+        Jarvis's questions are the exception (M90 G3): in a chat routed to
+        Jarvis only the bound person answers, as only they talk to Jarvis.
         """
         adapter = self._adapters.get(binding.id)
         shared = self._shared.get((binding.id, message.channel_id, request_id))
@@ -1159,6 +1178,13 @@ class GatewayRouter:
         else:
             conn = self._open_question(binding, message.channel_id)
         if conn is None or str((conn.question or {}).get("requestId")) != request_id:
+            return
+        if conn.routed and not self.jarvis.is_person(binding, message):
+            if adapter is not None and message.callback_id:
+                with contextlib.suppress(AttributeError, Exception):
+                    await adapter.acknowledge(  # type: ignore[attr-defined]
+                        message.callback_id, "not your question"
+                    )
             return
         options = list(conn.current_question().get("options") or [])
         if choice == QUESTION_OTHER:
@@ -1189,6 +1215,8 @@ class GatewayRouter:
         conn = self._open_question(binding, message.channel_id)
         if conn is None:
             return False
+        if conn.routed and not self.jarvis.is_person(binding, message):
+            return True  # M90 G3: only the bound person answers Jarvis (H3 drops it earlier)
         item = conn.current_question()
         options = list(item.get("options") or [])
         text = message.text.strip()
