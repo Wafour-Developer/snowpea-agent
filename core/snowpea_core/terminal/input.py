@@ -17,7 +17,8 @@
 
 * A terminal in ``blocked`` refuses agent text unless ``force``.
 * :meth:`InputGate.keys` sends named keys 30 ms apart; :meth:`InputGate.interrupt`
-  sends Esc to a program that reports status, otherwise Ctrl-C.
+  sends Esc to a program that reports status, otherwise the profile's
+  ``interrupt_key`` (Ctrl-C for a shell, Esc for Claude Code / Codex / agy).
 """
 
 from __future__ import annotations
@@ -137,6 +138,7 @@ class InputGate:
         reports_status: Callable[[], bool] = lambda: False,
         launched_at: float | None = None,
         submit_key: str = "enter",
+        interrupt_key: str = "ctrl+c",
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -152,6 +154,7 @@ class InputGate:
         self._sleep = sleep
         self.launched_at = clock() if launched_at is None else launched_at
         self.submit_key = submit_key
+        self.interrupt_key = interrupt_key
         self.last_human_key_at = float("-inf")
         self.draft = False
         self._agent_lock = asyncio.Lock()
@@ -279,4 +282,9 @@ class InputGate:
                 await self._emit(data)
 
     async def interrupt(self) -> None:
-        await self._emit(b"\x1b" if self._reports_status() else b"\x03")
+        if self._reports_status():
+            data = b"\x1b"
+        else:
+            data = encode_key(self.interrupt_key, app_cursor=self._app_cursor(),
+                              kitty_flags=self._kitty()) or b"\x03"
+        await self._emit(data)

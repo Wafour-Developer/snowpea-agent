@@ -174,6 +174,14 @@ class _Waiter:
     matched: str = ""
 
 
+def _interrupt_key(profile: str) -> str:
+    """The profile's stop key (an unknown profile gets Ctrl-C)."""
+    from snowpea_core.terminal.profiles import PROFILES  # profiles imports this module
+
+    definition = PROFILES.get(profile)
+    return definition.interrupt_key if definition is not None else "ctrl+c"
+
+
 class Terminal:
     """One terminal as the daemon sees it."""
 
@@ -200,6 +208,7 @@ class Terminal:
             reports_status=lambda: self.status.reports_status,
             launched_at=launched_at,
             submit_key=spec.submit_key,
+            interrupt_key=_interrupt_key(spec.profile),
             clock=manager.clock,
         )
         self.gate.on_human_submit = self.status.on_human_submit

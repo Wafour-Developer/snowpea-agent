@@ -172,6 +172,39 @@ async def test_named_keys_and_interrupt() -> None:
     assert encode_key("up", app_cursor=True) == b"\x1bOA"
 
 
+async def test_interrupt_sends_the_profile_key() -> None:
+    esc = Fake()
+    await esc.gate(interrupt_key="escape").interrupt()
+    assert esc.out == [b"\x1b"]
+    ctrl = Fake()
+    await ctrl.gate(interrupt_key="ctrl+c").interrupt()
+    assert ctrl.out == [b"\x03"]
+    default = Fake()
+    await default.gate().interrupt()
+    assert default.out == [b"\x03"]
+
+
+async def test_interrupt_reports_status_wins_over_the_profile_key() -> None:
+    fake = Fake()
+    await fake.gate(interrupt_key="ctrl+c", reports_status=lambda: True).interrupt()
+    assert fake.out == [b"\x1b"]
+
+
+async def test_interrupt_key_follows_the_keyboard_mode() -> None:
+    fake = Fake()
+    await fake.gate(interrupt_key="escape", kitty_flags=lambda: 8).interrupt()
+    assert fake.out == [encode_key("escape", app_cursor=False, kitty_flags=8)]
+    ctrl = Fake()
+    await ctrl.gate(interrupt_key="ctrl+c", kitty_flags=lambda: 8).interrupt()
+    assert ctrl.out == [encode_key("ctrl+c", app_cursor=False, kitty_flags=8)]
+
+
+async def test_an_unencodable_interrupt_key_falls_back_to_ctrl_c() -> None:
+    fake = Fake()
+    await fake.gate(interrupt_key="nonsense-key").interrupt()
+    assert fake.out == [b"\x03"]
+
+
 # -- flow control ---------------------------------------------------------------
 
 

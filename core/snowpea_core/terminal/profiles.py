@@ -110,8 +110,9 @@ PROFILES: dict[str, ProfileDef] = {
                         rules="codex", integration="codex", resumable=True),
     "agy": ProfileDef("agy", "Antigravity (agy)", rules="agy", integration="agy",
                       resumable=True),
+    # Cursor agent's own stop key is Ctrl-C ("ctrl+c to stop").
     "cursor": ProfileDef("cursor", "Cursor agent", rules="cursor", integration="cursor",
-                         resumable=True),
+                         resumable=True, interrupt_key="ctrl+c"),
 }
 
 #: Codex's full-access row has no flag of its own in the table (it is an
