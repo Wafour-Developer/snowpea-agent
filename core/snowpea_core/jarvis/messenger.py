@@ -102,6 +102,7 @@ _ICONS = {
     "stalled": "⏳",
     "budget": "⚠️",
     "decision": "\U0001f916",
+    "routine": "\U0001f5d3️",
 }
 _NEEDS_YOU_ICON = "❗"
 _STATUS_ICONS = {
@@ -472,6 +473,23 @@ class MessengerBridge:
                 return
             summary = str(entry.get("summary") or "").strip()
             self._queue(str(entry.get("id") or uuid.uuid4().hex), f"{_ICONS['decision']} {summary}")
+        elif kind == "routine":
+            title = str(params.get("title") or "routine").strip()
+            body = " ".join(str(params.get("text") or "").split())
+            self._queue(
+                str(params.get("id") or uuid.uuid4().hex),
+                f"{_ICONS['routine']} [routine: {title}] {body}",
+            )
+
+    async def routine_notice(self, title: str, text: str) -> None:
+        """A routine's output or missed-run notice while Jarvis routes the chats (M90 G1/G2).
+
+        Nothing reaches a chat except through Jarvis while routing is on, so
+        what the scheduler would have posted to a chat directly becomes one
+        coalesced notice line (``hooks.notify`` kind ``routine``), sent to the
+        bound person's private chat like every other notice.
+        """
+        await self.notify("routine", {"title": title, "text": text})
 
     async def _briefing(self, text: str, report: str) -> None:
         text = text.strip()

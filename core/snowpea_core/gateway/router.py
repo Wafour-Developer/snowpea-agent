@@ -114,6 +114,8 @@ ROUTED_AWAY = ("jarvis", "auto")
 
 #: Channel string that means "just write it to the daemon log" (contract §2).
 LOG_CHANNEL = "log"
+#: ``Job.target`` of Jarvis's own scheduled tasks; their output already goes through Jarvis.
+JARVIS_TASK_TARGET = "jarvis-task"
 
 #: Alias so annotations below still mean the builtin ``list`` even though
 #: :class:`GatewayRouter` defines a method called ``list``.
@@ -923,7 +925,13 @@ class GatewayRouter:
         Reached like a routine's approval (1.68.0): an active binding whose
         person is known and that shares the active session's asks.  Returns
         how many chats got it.
+
+        While Jarvis routes the chats (M90 G2) nothing reaches a chat except
+        through Jarvis: the notice joins Jarvis's coalesced notices instead.
         """
+        if self.jarvis.routing:
+            await self.jarvis.routine_notice(title, text)
+            return len(self._jarvis_reach())
         sent = 0
         for binding in list(self._bindings.values()):
             if binding.state != "active" or binding.id not in self._adapters:
@@ -938,8 +946,26 @@ class GatewayRouter:
                 sent += 1
         return sent
 
-    async def deliver(self, channel: str, text: str) -> bool:
-        """Send ``text`` to ``"<platform>:<channel_id>"`` or the log (contract §2)."""
+    def _jarvis_reach(self) -> builtin_list[Binding]:
+        """Bindings whose person Jarvis's notices reach (a private chat is known)."""
+        return [
+            binding
+            for binding in self._bindings.values()
+            if binding.state == "active"
+            and binding.id in self._adapters
+            and binding.user_id
+            and self.private_chat(binding) is not None
+        ]
+
+    async def deliver(self, channel: str, text: str, *, job: Any = None) -> bool:
+        """Send ``text`` to ``"<platform>:<channel_id>"`` or the log (contract §2).
+
+        ``job`` is the scheduler job whose output this is.  While Jarvis routes
+        the chats (M90 G1) a routine's output does not go to the chat itself:
+        it becomes one of Jarvis's coalesced notices, sent to the bound
+        person's private chat.  Jarvis's own ``jarvis-task`` jobs are the
+        exception; their output already flows through Jarvis.
+        """
         if not channel or channel == LOG_CHANNEL:
             log.info("gateway[log] %s", text)
             return True
@@ -947,6 +973,11 @@ class GatewayRouter:
         if not channel_id:
             log.warning("gateway channel %r has no channel id", channel)
             return False
+        if job is not None and getattr(job, "target", None) != JARVIS_TASK_TARGET \
+                and self.jarvis.routing:
+            log.info("gateway[jarvis] routine %s for %s becomes a Jarvis notice", job.id, channel)
+            await self.jarvis.routine_notice(str(job.title or job.id), text)
+            return True
         for binding in self._bindings.values():
             if binding.platform != platform:
                 continue

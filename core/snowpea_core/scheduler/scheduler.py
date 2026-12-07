@@ -906,7 +906,8 @@ class Scheduler:
             deliver = getattr(gateway, "deliver", None) if gateway is not None else None
             if deliver is not None:
                 try:
-                    await deliver(channel, text)
+                    # The job, so Jarvis routing can turn it into a notice (M90 G1).
+                    await deliver(channel, text, job=job)
                     return
                 except Exception:  # noqa: BLE001 - a dead gateway falls back to the log
                     log.warning("could not deliver job %s to %s", job.id, channel, exc_info=True)
