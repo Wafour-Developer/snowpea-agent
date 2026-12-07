@@ -185,7 +185,10 @@ class QuestionQueue:
 
         ``private`` (M90 G3): a messenger asks it only in the bound person's
         private chat, never in a group routed to Jarvis.  Daemon-side only;
-        app surfaces show it as any other question.
+        app surfaces show it as any other question.  M90 P2 (WP1/WP2): Jarvis's
+        onboarding and proposal questions pass ``private=True``.  It only
+        changes where a chat routed to Jarvis shows the question, so other
+        sessions' questions (``personOnly`` ones included) behave as before.
         """
         if not questions:
             return []
