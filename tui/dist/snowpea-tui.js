@@ -33831,7 +33831,7 @@ import { basename as basename2, isAbsolute, join as join2, resolve } from "node:
 var import_react64 = __toESM(require_react(), 1);
 
 // ../sdk/dist/protocol.js
-var PROTOCOL_VERSION = "1.84.0";
+var PROTOCOL_VERSION = "1.85.0";
 var WS_PATH = "/ws";
 
 // ../sdk/dist/client.js
@@ -44841,7 +44841,7 @@ function FeedbackScreen({
 var import_react42 = __toESM(require_react(), 1);
 
 // src/version.ts
-var TUI_VERSION = "0.2.110";
+var TUI_VERSION = "0.2.111";
 
 // src/hooks/useFeedback.ts
 function useFeedback(deps) {

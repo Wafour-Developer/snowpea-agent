@@ -23,7 +23,7 @@ posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX ssh")
 
 
 def test_protocol_bump_and_capability() -> None:
-    assert PROTOCOL_VERSION == "1.84.0"
+    assert PROTOCOL_VERSION == "1.85.0"
     assert "machinePasswordAuth" in CAPABILITIES
     assert "machinePassword" in CAPABILITIES
 
