@@ -12,7 +12,7 @@ and is answered by the router without ever reaching the model.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
@@ -22,6 +22,10 @@ APPROVAL_CALLBACK_PREFIX = "apr"
 QUESTION_CALLBACK_PREFIX = "qst"
 #: The index reserved for the free-text row, so "Other" is a button too.
 QUESTION_OTHER = "other"
+#: The index of a multi-select question's "Done" button (M90 G4).
+QUESTION_DONE = "done"
+#: What a picked option of a multi-select question shows on its button.
+PICKED_MARK = "✓"
 #: Prefix of the ``callback_data`` a ``/sessions`` row carries.
 SESSION_CALLBACK_PREFIX = "ses"
 #: Prefix of the ``callback_data`` a ``/projects`` row carries.
@@ -79,6 +83,12 @@ class PlatformAdapter(Protocol):
         Show the "…is typing" hint for a few seconds.  See :class:`SupportsTyping`.
     ``async def edit(self, channel_id: str, message_id: str, text: str) -> None``
         Replace the text of a message this bot sent.  See :class:`SupportsEdit`.
+    ``async def update_buttons(self, press: InboundMessage, buttons: list[Button],
+    note: str = "") -> bool``
+        Replace the buttons of the message whose button was just pressed, and
+        answer the press (M90 G4, a multi-select question's toggles).  False
+        when it could not; the router then answers the press and posts the
+        buttons anew.  See :class:`SupportsButtonUpdate`.
     """
 
     platform: str
@@ -107,6 +117,16 @@ class SupportsEdit(Protocol):
 
     async def edit(self, channel_id: str, message_id: str, text: str) -> None:
         """Replace the text of ``message_id`` in ``channel_id``."""
+
+
+@runtime_checkable
+class SupportsButtonUpdate(Protocol):
+    """An adapter that can redraw the buttons of a message whose button was pressed."""
+
+    async def update_buttons(
+        self, press: InboundMessage, buttons: list[Button], note: str = ""
+    ) -> bool:
+        """Swap the pressed message's buttons for ``buttons`` and answer the press."""
 
 
 def session_callback(session_id: str) -> str:
@@ -192,27 +212,42 @@ def parse_question_callback(data: str | None) -> tuple[str, str] | None:
     request_id, choice = parts[1], parts[2]
     if not request_id or not choice:
         return None
-    if choice != QUESTION_OTHER and not choice.isdigit():
+    if choice not in (QUESTION_OTHER, QUESTION_DONE) and not choice.isdigit():
         return None
     return request_id, choice
 
 
 def question_buttons(
-    request_id: str, options: list[dict[str, Any]], allow_other: bool
+    request_id: str,
+    options: list[dict[str, Any]],
+    allow_other: bool,
+    *,
+    multi: bool = False,
+    picked: Collection[int] = (),
 ) -> list[Button]:
     """One numbered button per option, plus "Other" when free text is allowed.
 
     The button says the number and the label; the numbers also appear in the
     message body, so a platform that drops the keyboard still leaves the user
-    able to reply "2".
+    able to reply "2".  A ``multi`` question's buttons toggle (M90 G4): a
+    picked option (``picked``, 1-based) shows a ✓, and "Done" sends the picks.
     """
     buttons = [
         Button(
-            text=f"{index}. {str(option.get('label', ''))[:40]}",
+            text=(f"{PICKED_MARK} " if multi and index in picked else "")
+            + f"{index}. {str(option.get('label', ''))[:40]}",
             data=question_callback(request_id, str(index)),
         )
         for index, option in enumerate(options, start=1)
     ]
+    if multi and options:
+        count = f" ({len(picked)})" if picked else ""
+        buttons.append(
+            Button(
+                text=f"✅ 완료 / Done{count}",
+                data=question_callback(request_id, QUESTION_DONE),
+            )
+        )
     if allow_other:
         buttons.append(
             Button(
@@ -239,8 +274,15 @@ def question_text(item: dict[str, Any], index: int = 1, total: int = 1) -> str:
         description = str(option.get("description") or "").strip()
         lines.append(f"{position}. {label}" + (f" \u2014 {description}" if description else ""))
     if options:
-        hint = "번호로 답해 주세요 (예: 1,3)" if item.get("multi") else "번호로 답해 주세요"
-        lines.append(f"({hint} / reply with the number, or type your own answer)")
+        if item.get("multi"):
+            lines.append(
+                "(여러 개를 눌러 고른 뒤 완료, 또는 번호로 답해 주세요 (예: 1,3) / tap to pick "
+                "several, then Done, or reply with the numbers, or type your own answer)"
+            )
+        else:
+            lines.append(
+                "(번호로 답해 주세요 / reply with the number, or type your own answer)"
+            )
     else:
         lines.append("(답을 그대로 적어 주세요 / reply with your answer)")
     return "\n".join(line for line in lines if line)
@@ -286,8 +328,10 @@ def approval_text(tool: str, args: dict[str, Any], session_id: str) -> str:
 __all__ = [
     "APPROVAL_CALLBACK_PREFIX",
     "CALLBACK_DATA_BYTES",
+    "PICKED_MARK",
     "PROJECT_CALLBACK_PREFIX",
     "QUESTION_CALLBACK_PREFIX",
+    "QUESTION_DONE",
     "QUESTION_OTHER",
     "SESSION_CALLBACK_PREFIX",
     "SESSION_PAGE_CALLBACK_PREFIX",
@@ -296,6 +340,7 @@ __all__ = [
     "InboundMessage",
     "OnMessage",
     "PlatformAdapter",
+    "SupportsButtonUpdate",
     "SupportsEdit",
     "SupportsTyping",
     "approval_buttons",

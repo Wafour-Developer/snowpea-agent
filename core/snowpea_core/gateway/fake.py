@@ -46,6 +46,10 @@ class FakeAdapter:
         self.typing_calls: list[str] = []
         #: ``(channel_id, message_id, text)`` of every ``edit``.
         self.edits: list[tuple[str, str, str]] = []
+        #: ``(channel_id, message_id, note)`` of every ``update_buttons``.
+        self.button_updates: list[tuple[str, str, str]] = []
+        #: Set False to act as a platform that cannot redraw buttons.
+        self.can_update_buttons = True
         self.started = False
         self.stopped = False
         self._on_message: OnMessage | None = None
@@ -80,6 +84,19 @@ class FakeAdapter:
                 message.text = text
                 break
 
+    async def update_buttons(
+        self, press: InboundMessage, buttons: list[Button], note: str = ""
+    ) -> bool:
+        """Swap the buttons of the pressed message (``press.message_id``)."""
+        if not self.can_update_buttons:
+            return False
+        for message in self.sent:
+            if message.message_id == press.message_id and message.channel_id == press.channel_id:
+                message.buttons = list(buttons)
+                self.button_updates.append((press.channel_id, message.message_id, note))
+                return True
+        return False
+
     async def stop(self) -> None:
         self.stopped = True
         self._on_message = None
@@ -93,8 +110,13 @@ class FakeAdapter:
         user_id: str = "u1",
         callback_data: str | None = None,
         attachments: list[dict[str, Any]] | None = None,
+        message_id: str | None = None,
     ) -> None:
-        """Deliver one inbound message to the router."""
+        """Deliver one inbound message to the router.
+
+        ``message_id`` names the message a button press came from (the
+        platforms report the message whose button was pressed).
+        """
         if self._on_message is None:
             raise RuntimeError("adapter was never started")
         await self._on_message(
@@ -104,15 +126,24 @@ class FakeAdapter:
                 user_id=user_id,
                 text=text,
                 attachments=list(attachments or []),
-                message_id=f"in-{next(self._ids)}",
+                message_id=message_id or f"in-{next(self._ids)}",
                 callback_data=callback_data,
                 callback_id="cb-1" if callback_data else None,
             )
         )
 
-    async def press(self, data: str, *, channel_id: str = "c1", user_id: str = "u1") -> None:
-        """Press an inline button carrying ``data``."""
-        await self.push("", channel_id=channel_id, user_id=user_id, callback_data=data)
+    async def press(
+        self,
+        data: str,
+        *,
+        channel_id: str = "c1",
+        user_id: str = "u1",
+        message_id: str | None = None,
+    ) -> None:
+        """Press an inline button carrying ``data`` (on message ``message_id``)."""
+        await self.push(
+            "", channel_id=channel_id, user_id=user_id, callback_data=data, message_id=message_id
+        )
 
     async def wait_for_send(self, timeout: float = 5.0, count: int = 1) -> SentMessage:
         """Wait until at least ``count`` messages have gone out; return the last."""

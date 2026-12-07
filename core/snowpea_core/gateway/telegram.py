@@ -225,6 +225,31 @@ class TelegramAdapter:
         except GatewayError:
             return
 
+    async def update_buttons(
+        self, press: InboundMessage, buttons: list[Button], note: str = ""
+    ) -> bool:
+        """``editMessageReplyMarkup`` on the pressed message, then answer the press (M90 G4)."""
+        if not press.message_id:
+            return False
+        message_id: int | str = (
+            int(press.message_id) if press.message_id.isdigit() else press.message_id
+        )
+        try:
+            await self._api(
+                "editMessageReplyMarkup",
+                {
+                    "chat_id": press.channel_id,
+                    "message_id": message_id,
+                    "reply_markup": inline_keyboard(buttons),
+                },
+            )
+        except GatewayError as exc:
+            log.info("telegram could not redraw the buttons: %s", exc)
+            return False
+        if press.callback_id:
+            await self.acknowledge(press.callback_id, note)
+        return True
+
     async def acknowledge(self, callback_id: str, text: str = "") -> None:
         """Clear the spinner on a pressed inline button."""
         payload: dict[str, Any] = {"callback_query_id": callback_id}

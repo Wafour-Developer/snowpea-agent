@@ -13,16 +13,27 @@ private chat id is ``u1`` too); ``u2`` is another member of group ``grp``.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest_asyncio
 from _support import env_vars
 from _support import make_shared_daemon as make_daemon
 
-from snowpea_core.gateway.base import parse_question_callback, question_callback
-from snowpea_core.gateway.fake import FakeAdapter
+from snowpea_core.gateway.base import (
+    Button,
+    InboundMessage,
+    parse_question_callback,
+    question_buttons,
+    question_callback,
+)
+from snowpea_core.gateway.discord import DiscordAdapter, action_row
+from snowpea_core.gateway.fake import FakeAdapter, SentMessage
+from snowpea_core.gateway.slack import SlackAdapter, parse_envelope
+from snowpea_core.gateway.telegram import TelegramAdapter, inline_keyboard
 from snowpea_core.providers.base import ChatMessage, StreamEvent, Usage
 from snowpea_core.scheduler.jobs import Job
 from snowpea_core.server.protocol import QuestionItem, QuestionOption
@@ -288,3 +299,212 @@ async def test_g3_without_jarvis_a_group_member_may_still_answer(rig: Rig) -> No
     )
     [answer] = await asyncio.wait_for(task, TIMEOUT)
     assert answer.selected == ["b"]
+
+
+# -- G4: multi-select toggle buttons ---------------------------------------------------
+
+
+async def _multi_question(rig: Rig, *, jarvis: bool = False) -> tuple[Any, SentMessage]:
+    """A multi-select question asked in the person's chat: (answer task, its message)."""
+    if jarvis:
+        session = await rig.jarvis_on()
+    before = len(rig.adapter.sent)
+    await rig.adapter.push("hello", channel_id=PERSON, user_id=PERSON)
+    await rig.adapter.wait_for_send(TIMEOUT, count=before + 1)
+    conn = rig.core.gateway.connection(rig.core.gateway.list()[0].id, PERSON)
+    assert conn is not None and conn.routed == jarvis
+    if not jarvis:
+        session = rig.core.sessions.get(conn.session_id)
+    await _idle(session)
+    task = asyncio.ensure_future(
+        rig.core.questions.ask(session, _items("red", "green", "blue", multi=True))
+    )
+    await rig.wait_to(PERSON, "which one?")
+    [posted] = [m for m in rig.adapter.sent if m.channel_id == PERSON and m.buttons]
+    return task, posted
+
+
+def _labels(message: SentMessage) -> list[str]:
+    return [button.text for button in message.buttons]
+
+
+async def _press(rig: Rig, posted: SentMessage, choice: str) -> None:
+    await rig.adapter.press(
+        question_callback(_request_id(posted), choice),
+        channel_id=PERSON,
+        user_id=PERSON,
+        message_id=posted.message_id,
+    )
+
+
+async def test_g4_multi_select_buttons_toggle_with_a_mark_and_done_sends_them(rig: Rig) -> None:
+    task, posted = await _multi_question(rig)
+    assert _labels(posted) == [
+        "1. red", "2. green", "3. blue", "✅ 완료 / Done", "✏️ 기타 / Other",
+    ]
+    assert posted.button_data()[3] == question_callback(_request_id(posted), "done")
+    sent = len(rig.adapter.sent)
+
+    await _press(rig, posted, "3")
+    await _press(rig, posted, "1")
+    assert not task.done()  # a press toggles; it does not answer
+    assert _labels(posted)[:4] == ["✓ 1. red", "2. green", "✓ 3. blue",
+                                   "✅ 완료 / Done (2)"]
+    await _press(rig, posted, "1")  # untoggle
+    assert _labels(posted)[0] == "1. red"
+    await _press(rig, posted, "2")
+    assert len(rig.adapter.button_updates) == 4  # redrawn in place each time ...
+    assert len(rig.adapter.sent) == sent  # ... and no new message
+
+    await _press(rig, posted, "done")
+    [answer] = await asyncio.wait_for(task, TIMEOUT)
+    assert answer.selected == ["green", "blue"]  # in option order
+    assert answer.by == f"gateway:telegram:{PERSON}"
+
+
+async def test_g4_done_with_nothing_picked_does_not_answer(rig: Rig) -> None:
+    task, posted = await _multi_question(rig)
+    await _press(rig, posted, "done")
+    await asyncio.sleep(0.2)
+    assert not task.done()
+    await _press(rig, posted, "2")
+    await _press(rig, posted, "done")
+    [answer] = await asyncio.wait_for(task, TIMEOUT)
+    assert answer.selected == ["green"]
+
+
+async def test_g4_typed_numbers_still_answer_a_multi_select_question(rig: Rig) -> None:
+    task, _posted = await _multi_question(rig)
+    await rig.adapter.push("1,3", channel_id=PERSON, user_id=PERSON)
+    [answer] = await asyncio.wait_for(task, TIMEOUT)
+    assert answer.selected == ["red", "blue"]
+
+
+async def test_g4_toggles_work_on_jarvis_questions_too(rig: Rig) -> None:
+    task, posted = await _multi_question(rig, jarvis=True)
+    await _press(rig, posted, "2")
+    await _press(rig, posted, "done")
+    [answer] = await asyncio.wait_for(task, TIMEOUT)
+    assert answer.selected == ["green"]
+
+
+async def test_g4_a_platform_that_cannot_redraw_gets_the_buttons_again(rig: Rig) -> None:
+    rig.adapter.can_update_buttons = False
+    task, posted = await _multi_question(rig)
+    sent = len(rig.adapter.sent)
+    await _press(rig, posted, "2")
+    redrawn = await rig.adapter.wait_for_send(TIMEOUT, count=sent + 1)
+    assert "✓ green" in redrawn.text
+    assert _labels(redrawn)[1] == "✓ 2. green"
+    await _press(rig, redrawn, "done")
+    [answer] = await asyncio.wait_for(task, TIMEOUT)
+    assert answer.selected == ["green"]
+
+
+def test_g4_question_buttons_and_the_done_callback() -> None:
+    options = [{"label": "a"}, {"label": "b"}]
+    single = question_buttons("qu-1", options, False)
+    assert [b.data for b in single] == ["qst:qu-1:1", "qst:qu-1:2"]  # unchanged
+    multi = question_buttons("qu-1", options, False, multi=True, picked=[2])
+    assert [b.text for b in multi] == ["1. a", "✓ 2. b", "✅ 완료 / Done (1)"]
+    assert parse_question_callback("qst:qu-1:done") == ("qu-1", "done")
+    assert parse_question_callback("qst:qu-1:nope") is None
+
+
+# -- G4: the platform adapters ------------------------------------------------------------
+
+
+def _recorder(reply: dict[str, Any]) -> tuple[list[httpx.Request], httpx.AsyncClient]:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=reply)
+
+    return seen, httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+BUTTONS = [Button("✓ 1. red", "qst:qu-1:1"), Button("✅ Done (1)", "qst:qu-1:done")]
+
+
+async def test_g4_telegram_redraws_with_edit_message_reply_markup() -> None:
+    seen, client = _recorder({"ok": True, "result": True})
+    adapter = TelegramAdapter("123:ABC", client=client)
+    press = InboundMessage(platform="telegram", channel_id="-100", user_id="42",
+                           message_id="77", callback_data="qst:qu-1:1", callback_id="cbq-1")
+    assert await adapter.update_buttons(press, BUTTONS, "✓ red")
+    await adapter.stop()
+    assert [r.url.path for r in seen] == [
+        "/bot123:ABC/editMessageReplyMarkup", "/bot123:ABC/answerCallbackQuery",
+    ]
+    body = json.loads(seen[0].content)
+    assert body == {"chat_id": "-100", "message_id": 77, "reply_markup": inline_keyboard(BUTTONS)}
+    assert json.loads(seen[1].content) == {"callback_query_id": "cbq-1", "text": "✓ red"}
+
+
+async def test_g4_discord_redraws_by_answering_the_interaction_with_update_message() -> None:
+    seen, client = _recorder({})
+    adapter = DiscordAdapter("bot-token", client=client)
+    press = InboundMessage(platform="discord", channel_id="chan-1", user_id="42",
+                           callback_data="qst:qu-1:1", callback_id="int-9:tok-9")
+    assert await adapter.update_buttons(press, BUTTONS)
+    await adapter.stop()
+    [request] = seen
+    assert request.url.path == "/api/v10/interactions/int-9/tok-9/callback"
+    assert json.loads(request.content) == {"type": 7, "data": {"components": action_row(BUTTONS)}}
+
+
+def _slack_press(response_url: str) -> dict[str, Any]:
+    return {
+        "type": "interactive",
+        "envelope_id": "env-1",
+        "payload": {
+            "channel": {"id": "D1", "name": "directmessage"},
+            "user": {"id": "U1"},
+            "actions": [{"value": "qst:qu-1:1"}],
+            "response_url": response_url,
+            "message": {
+                "ts": "1700.01",
+                "text": "which one?",
+                "blocks": [
+                    {"type": "section", "text": {"type": "mrkdwn", "text": "which one?"}},
+                    {"type": "actions", "elements": []},
+                ],
+            },
+        },
+    }
+
+
+async def test_g4_slack_redraws_through_the_response_url_replacing_the_original() -> None:
+    seen, client = _recorder({"ok": True})
+    adapter = SlackAdapter("xoxb-1", client=client)
+    envelope = _slack_press("https://hooks.slack.test/actions/r1")
+    press = parse_envelope(envelope)
+    assert press is not None and press.message_id == "1700.01"
+    adapter.remember_press(envelope)
+    assert await adapter.update_buttons(press, BUTTONS)
+    await adapter.stop()
+    [request] = seen
+    assert str(request.url) == "https://hooks.slack.test/actions/r1"
+    body = json.loads(request.content)
+    assert body["replace_original"] is True and body["text"] == "which one?"
+    assert body["blocks"][0]["text"]["text"] == "which one?"
+    assert [e["value"] for e in body["blocks"][1]["elements"]] == [b.data for b in BUTTONS]
+    # One redraw per press: the same press is not replayed.
+    assert not await adapter.update_buttons(press, BUTTONS)
+
+
+async def test_g4_slack_without_a_response_url_uses_chat_update() -> None:
+    seen, client = _recorder({"ok": True})
+    adapter = SlackAdapter("xoxb-1", client=client)
+    envelope = _slack_press("")
+    press = parse_envelope(envelope)
+    assert press is not None
+    adapter.remember_press(envelope)
+    assert await adapter.update_buttons(press, BUTTONS)
+    await adapter.stop()
+    [request] = seen
+    assert request.url.path == "/api/chat.update"
+    body = json.loads(request.content)
+    assert body["channel"] == "D1" and body["ts"] == "1700.01"
+    assert body["blocks"][1]["type"] == "actions"

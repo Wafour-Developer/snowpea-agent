@@ -52,6 +52,8 @@ INTERACTION_APPLICATION_COMMAND = 2
 #: ``interaction callback type``: 5 is "deferred channel message with source",
 #: which buys the sixty-second window the answer actually needs.
 CALLBACK_DEFERRED = 5
+#: ``interaction callback type`` 7: update the message the component is on.
+CALLBACK_UPDATE_MESSAGE = 7
 #: ``application command type``: 1 is a chat-input (slash) command.
 COMMAND_CHAT_INPUT = 1
 #: ``application command option type``: 3 is a string.
@@ -420,6 +422,31 @@ class DiscordAdapter:
                 headers=self._headers,
             )
 
+    async def update_buttons(
+        self, press: InboundMessage, buttons: list[Button], note: str = ""
+    ) -> bool:
+        """Answer the button's interaction by updating its message's buttons (M90 G4).
+
+        Interaction callback ``UPDATE_MESSAGE`` with only ``components``: the
+        message text stays as it is.  It is the press's one answer, so the
+        router does not acknowledge it again.
+        """
+        interaction_id, _, token = (press.callback_id or "").partition(":")
+        if not interaction_id or not token:
+            return False
+        payload = {"type": CALLBACK_UPDATE_MESSAGE, "data": {"components": action_row(buttons)}}
+        try:
+            response = await self._http().post(
+                f"{self._api_base}/interactions/{interaction_id}/{token}/callback",
+                json=payload,
+                headers=self._headers,
+            )
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            log.info("discord could not redraw the buttons: %s", self._redact(exc))
+            return False
+        return True
+
     async def acknowledge(self, callback_id: str, text: str = "") -> None:
         """Answer an interaction so the client stops showing "thinking"."""
         interaction_id, _, token = callback_id.partition(":")
@@ -493,6 +520,7 @@ class DiscordAdapter:
 __all__ = [
     "API_BASE",
     "CALLBACK_DEFERRED",
+    "CALLBACK_UPDATE_MESSAGE",
     "GATEWAY_URL",
     "INTENTS",
     "INTERACTION_APPLICATION_COMMAND",

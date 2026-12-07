@@ -42,6 +42,10 @@ API_BASE = "https://slack.com/api"
 #: How long a slash command's ``response_url`` is kept for its channel.  Slack
 #: allows thirty minutes, but an answer that late belongs in the channel.
 RESPONSE_URL_TTL_SEC = 60.0
+#: How long a button press can still redraw its message, and how many presses
+#: are remembered for that (M90 G4; Slack's response_url lasts thirty minutes).
+PRESS_TTL_SEC = 600.0
+PRESSES_KEPT = 64
 
 #: First pause before reopening a dropped Socket Mode connection; it doubles
 #: on each failure in a row up to :data:`RECONNECT_MAX_SEC`.
@@ -106,11 +110,14 @@ def parse_envelope(envelope: dict[str, Any]) -> InboundMessage | None:
         user = (payload.get("user") or {}).get("id")
         if channel is None:
             return None
+        pressed_on = payload.get("message") if isinstance(payload.get("message"), dict) else {}
         return InboundMessage(
             platform="slack",
             channel_id=str(channel),
             user_id=str(user or ""),
             text="",
+            # The message whose button was pressed (M90 G4 redraws its buttons).
+            message_id=str(pressed_on.get("ts") or "") or None,
             callback_data=str(action.get("value", "")) or None,
             callback_id=str(envelope.get("envelope_id", "")) or None,
             metadata={"chat_type": _chat_type((payload.get("channel") or {}).get("name"))},
@@ -228,6 +235,9 @@ class SlackAdapter:
         self._stopping = False
         #: channel id -> (slash command response_url, deadline).
         self._pending: dict[str, tuple[str, float]] = {}
+        #: envelope id of a button press -> (response_url, message text, blocks,
+        #: deadline): what :meth:`update_buttons` needs to redraw that message.
+        self._presses: dict[str, tuple[str, str, list[Any], float]] = {}
 
     def _http(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -304,6 +314,7 @@ class SlackAdapter:
     async def stop(self) -> None:
         self._stopping = True
         self._pending.clear()
+        self._presses.clear()
         task, self._task = self._task, None
         if task is not None and not task.done():
             task.cancel()
@@ -333,6 +344,73 @@ class SlackAdapter:
     async def acknowledge(self, callback_id: str, text: str = "") -> None:
         """Socket Mode acks are sent on the socket; nothing to do over HTTP."""
         return None
+
+    def remember_press(self, envelope: dict[str, Any]) -> None:
+        """Keep what a button press's message needs to be redrawn (M90 G4)."""
+        envelope_id = str(envelope.get("envelope_id") or "")
+        payload = envelope.get("payload") or {}
+        if not envelope_id or not isinstance(payload, dict):
+            return
+        message = payload.get("message") if isinstance(payload.get("message"), dict) else {}
+        blocks = message.get("blocks") if isinstance(message.get("blocks"), list) else []
+        now = time.monotonic()
+        for key, entry in list(self._presses.items()):
+            if entry[3] <= now:
+                del self._presses[key]
+        while len(self._presses) >= PRESSES_KEPT:
+            self._presses.pop(next(iter(self._presses)))
+        self._presses[envelope_id] = (
+            str(payload.get("response_url") or ""),
+            str(message.get("text") or ""),
+            list(blocks),
+            now + PRESS_TTL_SEC,
+        )
+
+    async def update_buttons(
+        self, press: InboundMessage, buttons: list[Button], note: str = ""
+    ) -> bool:
+        """Redraw the pressed message with ``buttons`` (M90 G4, Q9).
+
+        The press's ``response_url`` with ``replace_original``, else
+        ``chat.update`` on the message's ``ts``.  The text blocks stay; only the
+        actions block is replaced.  Socket Mode already acked the press.
+        """
+        entry = self._presses.pop(press.callback_id or "", None)
+        if entry is None:
+            return False
+        response_url, text, blocks, deadline = entry
+        if deadline <= time.monotonic():
+            return False
+        kept = [block for block in blocks if isinstance(block, dict)
+                and block.get("type") != "actions"]
+        if not kept:
+            kept = action_blocks(text, buttons)[:1]
+        redrawn = [*kept, action_blocks(text, buttons)[1]]
+        if response_url:
+            try:
+                response = await self._http().post(
+                    response_url,
+                    json={"replace_original": True, "text": text, "blocks": redrawn},
+                )
+                response.raise_for_status()
+                return True
+            except httpx.HTTPError as exc:
+                # Not the exception text: it names the response_url, a capability.
+                log.info("slack could not redraw the buttons via response_url (%s)",
+                         type(exc).__name__)
+        if not press.message_id:
+            return False
+        try:
+            await self._api(
+                "chat.update",
+                {"channel": press.channel_id, "ts": press.message_id, "text": text,
+                 "blocks": redrawn},
+                self._token,
+            )
+        except GatewayError as exc:
+            log.info("slack could not redraw the buttons: %s", exc)
+            return False
+        return True
 
     # -- socket mode ----------------------------------------------------
     async def open_socket_url(self) -> str:
@@ -387,6 +465,8 @@ class SlackAdapter:
             inbound = parse_envelope(envelope)
             if inbound is None:
                 continue
+            if envelope.get("type") == "interactive":
+                self.remember_press(envelope)
             if envelope.get("type") == "slash_commands":
                 # The ack above carries no text on purpose: the router answers
                 # asynchronously, through the response_url remembered here.

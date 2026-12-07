@@ -41,6 +41,7 @@ from snowpea_core.config.paths import utc_now
 from snowpea_core.gateway.activity import TurnActivity
 from snowpea_core.gateway.base import (
     DEFAULT_MAX_MESSAGE_CHARS,
+    QUESTION_DONE,
     QUESTION_OTHER,
     Button,
     GatewayError,
@@ -286,6 +287,8 @@ class GatewayConnection:
         #: Index of the question now posted, and the answers collected so far.
         self.question_at: int = 0
         self.question_answers: list[dict[str, Any]] = []
+        #: Options (1-based) toggled on so far in a multi-select question (M90 G4).
+        self.question_picked: list[int] = []
         #: Typing hint and progress line for whatever turn is running.
         self.activity = TurnActivity(self)
         #: Set on a request shared from the owner's active session rather than
@@ -519,20 +522,33 @@ class GatewayConnection:
         if not 0 <= self.question_at < len(items):
             return
         item = items[self.question_at]
-        request_id = str(request.get("requestId", ""))
+        self.question_picked = []
         text = question_text(item, self.question_at + 1, len(items))
         if self.label:
             text = f"{self.label}\n{text}\n{SHARED_QUESTION_HINT}"
         await self.router.send(
-            self.binding,
-            self.channel_id,
-            text,
-            buttons=question_buttons(
-                request_id,
-                list(item.get("options") or []),
-                bool(item.get("allowOther", True)),
-            ),
+            self.binding, self.channel_id, text, buttons=self.question_buttons()
         )
+
+    def question_buttons(self) -> builtin_list[Button]:
+        """The buttons of the question the chat is on, with its toggles (M90 G4)."""
+        item = self.current_question()
+        return question_buttons(
+            str((self.question or {}).get("requestId", "")),
+            list(item.get("options") or []),
+            bool(item.get("allowOther", True)),
+            multi=bool(item.get("multi")),
+            picked=self.question_picked,
+        )
+
+    def picked_labels(self) -> builtin_list[str]:
+        """The labels toggled on so far, in option order."""
+        options = list(self.current_question().get("options") or [])
+        return [
+            str(options[index - 1].get("label", ""))
+            for index in sorted(self.question_picked)
+            if 1 <= index <= len(options)
+        ]
 
     def in_private_chat(self) -> bool:
         """This chat is the bound person's private chat (DM)."""
@@ -1196,8 +1212,24 @@ class GatewayRouter:
                 binding, message.channel_id, "답을 적어 주세요 / type your answer as a reply."
             )
             return
+        multi = bool(conn.current_question().get("multi"))
+        if choice == QUESTION_DONE:
+            if not multi:
+                return
+            picked = conn.picked_labels()
+            if not picked:
+                await self.acknowledge(
+                    binding, message, "하나 이상 고르세요 / pick at least one first"
+                )
+                return
+            await self.acknowledge(binding, message, ", ".join(picked)[:150])
+            await self._advance_question(binding, message, conn, picked, None)
+            return
         position = int(choice)
         if not 1 <= position <= len(options):
+            return
+        if multi:
+            await self._toggle(binding, message, conn, position)
             return
         label = str(options[position - 1].get("label", ""))
         if adapter is not None and message.callback_id:
@@ -1205,12 +1237,46 @@ class GatewayRouter:
                 await adapter.acknowledge(message.callback_id, label)  # type: ignore[attr-defined]
         await self._advance_question(binding, message, conn, [label], None)
 
+    async def _toggle(
+        self, binding: Binding, message: InboundMessage, conn: GatewayConnection, position: int
+    ) -> None:
+        """A multi-select option pressed: toggle its ✓ and redraw the buttons (M90 G4).
+
+        Telegram, Discord and Slack edit the pressed message's buttons in
+        place; a platform that cannot answers the press and posts the buttons
+        again, so the person always sees what is picked.
+        """
+        if position in conn.question_picked:
+            conn.question_picked.remove(position)
+        else:
+            conn.question_picked.append(position)
+        picked = conn.picked_labels()
+        note = ("✓ " + ", ".join(picked))[:150] if picked else "—"
+        buttons = conn.question_buttons()
+        adapter = self._adapters.get(binding.id)
+        update = getattr(adapter, "update_buttons", None)
+        if update is not None:
+            try:
+                if await update(message, buttons, note):
+                    return
+            except Exception as exc:  # noqa: BLE001 - fall back to a new message
+                log.info("gateway %s could not redraw buttons: %s", binding.id, exc)
+        await self.acknowledge(binding, message, note)
+        await self.send(
+            binding,
+            message.channel_id,
+            f"{note}\n(완료를 누르세요 / press Done when finished)",
+            buttons=buttons,
+        )
+
     async def _answer_open_question(self, binding: Binding, message: InboundMessage) -> bool:
         """Read a typed reply as the answer to the open question; True if it was one."""
         shared = self._awaiting_shared(binding, message.channel_id)
         if shared is not None and binding.user_id and message.user_id == binding.user_id:
             # "Other" was pressed on a shared question: this line is its answer.
-            await self._advance_question(binding, message, shared, [], message.text.strip())
+            await self._advance_question(
+                binding, message, shared, shared.picked_labels(), message.text.strip()
+            )
             return True
         conn = self._open_question(binding, message.channel_id)
         if conn is None:
@@ -1231,7 +1297,8 @@ class GatewayRouter:
                 f"번호로 답해 주세요 (1-{len(options)}) / reply with a number.",
             )
             return True
-        await self._advance_question(binding, message, conn, [], text)
+        # Options already toggled on (M90 G4) go along with the typed answer.
+        await self._advance_question(binding, message, conn, conn.picked_labels(), text)
         return True
 
     async def _advance_question(
