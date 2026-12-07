@@ -61,12 +61,14 @@ async def test_interrupt_stops_a_flood_in_a_shell(
                     while handled < len(frames):
                         frame = frames[handled]
                         handled += 1
-                        if frame["method"] == "terminal.data" and not frame["params"].get("repaint"):
+                        params = frame["params"]
+                        if frame["method"] == "terminal.data" and not params.get("repaint"):
                             unacked += len(base64.b64decode(frame["params"]["data"]))
                     if unacked:
                         await client.call("terminal.ack", {"terminalId": tid, "bytes": unacked})
                     # slow: a renderer that draws about 1 MB/s
-                    await asyncio.sleep(max(0.01, unacked / 1_000_000) if viewer == "slow" else 0.01)
+                    pause = max(0.01, unacked / 1_000_000) if viewer == "slow" else 0.01
+                    await asyncio.sleep(pause)
 
             acker = asyncio.create_task(ack_loop()) if viewer in ("acking", "slow") else None
             await asyncio.sleep(1.5)
