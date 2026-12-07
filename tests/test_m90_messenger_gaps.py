@@ -508,3 +508,90 @@ async def test_g4_slack_without_a_response_url_uses_chat_update() -> None:
     body = json.loads(request.content)
     assert body["channel"] == "D1" and body["ts"] == "1700.01"
     assert body["blocks"][1]["type"] == "actions"
+
+
+# -- G7: /jarvis setup, browser, login ------------------------------------------------
+
+
+async def _says(rig: Rig, text: str, *, user: str = PERSON) -> str:
+    before = len(rig.adapter.sent)
+    await rig.adapter.push(text, channel_id=PERSON if user == PERSON else GROUP, user_id=user)
+    return (await rig.adapter.wait_for_send(TIMEOUT, count=before + 1)).text
+
+
+async def test_g7_jarvis_setup_browser_and_login_answer_the_bound_person(rig: Rig) -> None:
+    await rig.jarvis_on()
+    assert "Jarvis setup from a chat is coming in a later update" in await _says(
+        rig, "/jarvis setup"
+    )
+    assert "logged-in sites are coming in a later update" in await _says(rig, "/jarvis browser")
+    reply = await _says(rig, "/jarvis login example.com")
+    assert reply.startswith("example.com:") and "coming in a later update" in reply
+    assert "usage: /jarvis login <site>" in await _says(rig, "/jarvis login")
+    help_text = await _says(rig, "/jarvis help")
+    for name in ("/jarvis setup", "/jarvis browser", "/jarvis login <site>"):
+        assert name in help_text
+    jarvis = rig.core.jarvis.session()
+    await _idle(jarvis)
+    # Commands, not prompts: none of them reached Jarvis as a message.
+    assert not any("/jarvis" in message_text(m) for m in jarvis.history.snapshot())
+
+
+async def test_g7_the_new_subcommands_are_the_bound_person_only(rig: Rig) -> None:
+    for line in ("/jarvis setup", "/jarvis browser", "/jarvis login example.com"):
+        assert "only the person bound to this chat" in await _says(rig, line, user=MEMBER)
+
+
+async def test_g7_the_menu_names_the_new_subcommands() -> None:
+    from snowpea_core.gateway.chat import MENU_COMMANDS
+
+    description = dict(MENU_COMMANDS)["jarvis"]
+    assert "setup" in description and "browser" in description and "login" in description
+    assert len(description) <= 100  # Discord's cap on a command description
+
+
+# -- G8: terminal sessions have no chat path ----------------------------------------------
+
+#: What a path from a terminal session to a chat would have to name.
+CHAT_PATH_MARKERS = (
+    r"\bgateway\b",
+    r"\brouter\b",
+    r"api\.telegram\.org",
+    r"discord(app)?\.com/api",
+    r"slack\.com/api",
+    r"hooks\.slack",
+    r"share_routine_notice",
+    r"routine_notice",
+    r"MessengerBridge",
+    r"jarvis\.messenger",
+)
+
+
+def _chat_paths(folder: Path) -> list[str]:
+    import re
+
+    pattern = re.compile("|".join(CHAT_PATH_MARKERS))
+    found = []
+    for path in sorted(folder.rglob("*")):
+        if not path.is_file() or "__pycache__" in path.parts:
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for number, line in enumerate(text.splitlines(), start=1):
+            if pattern.search(line):
+                found.append(f"{path.relative_to(folder)}:{number}: {line.strip()}")
+    return found
+
+
+def test_g8_terminal_sessions_have_no_chat_path(tmp_path: Path) -> None:
+    import snowpea_core.terminal as terminal
+
+    folder = Path(terminal.__file__).parent
+    assert _chat_paths(folder) == []
+    # The check bites: a planted chat call is found.
+    (tmp_path / "hooks.py").write_text(
+        "async def done(core):\n    await core.gateway.deliver('telegram:1', 'done')\n",
+        encoding="utf-8",
+    )
+    assert _chat_paths(tmp_path) == [
+        "hooks.py:2: await core.gateway.deliver('telegram:1', 'done')"
+    ]

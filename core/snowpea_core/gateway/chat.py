@@ -58,7 +58,7 @@ CHAT_COMMANDS: tuple[tuple[str, str], ...] = (
     ("projects", "List known projects and start a session in one"),
     ("status", "What this chat is attached to, and what it is doing"),
     ("stop", "Interrupt the running turn"),
-    ("jarvis", "Jarvis mode: overview, on/off, takeover, handback"),
+    ("jarvis", "Jarvis mode: overview, on/off, takeover, handback, setup, browser, login"),
     ("help", "Show these commands"),
 )
 #: Registry commands worth offering beside them on a phone, with the wording

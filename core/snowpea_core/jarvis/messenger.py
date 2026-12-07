@@ -123,7 +123,23 @@ ROUTING_OFF_TEXT = (
 )
 COMMANDS_HELP = (
     "/jarvis — overview · /jarvis on|off · /jarvis takeover <name> · /jarvis handback <name>"
+    " · /jarvis setup · /jarvis browser · /jarvis login <site>"
 )
+#: M90 G7: the commands exist now; what they drive arrives with later phases.
+SETUP_LATER_TEXT = (
+    "자비스 설정 대화는 다음 업데이트에서 이 채팅으로도 할 수 있습니다 — 지금은 앱의 자비스 "
+    "설정을 쓰세요 / Jarvis setup from a chat is coming in a later update; for now use the "
+    "Jarvis settings in the app."
+)
+BROWSER_LATER_TEXT = (
+    "자비스 브라우저 상태와 로그인된 사이트는 다음 업데이트에서 볼 수 있습니다 / Jarvis's "
+    "browser status and logged-in sites are coming in a later update."
+)
+LOGIN_LATER_TEXT = (
+    "{site}: 자비스 브라우저 로그인은 다음 업데이트에서 지원됩니다 / logging Jarvis's browser "
+    "in to {site} is coming in a later update."
+)
+LOGIN_USAGE_TEXT = "usage: /jarvis login <site>  (예 / e.g. /jarvis login example.com)"
 PERSON_ONLY_TEXT = (
     "이 채팅에 연결된 사람만 할 수 있습니다 / only the person bound to this chat can do that"
 )
@@ -697,6 +713,15 @@ class MessengerBridge:
             return await self._pause(service, binding, rest, handback=False)
         if word in ("handback", "back", "return", "반환"):
             return await self._pause(service, binding, rest, handback=True)
+        if word in ("setup", "설정"):
+            return SETUP_LATER_TEXT
+        if word in ("browser", "브라우저"):
+            return BROWSER_LATER_TEXT
+        if word in ("login", "로그인"):
+            site = rest.split()[0] if rest.split() else ""
+            if not site:
+                return LOGIN_USAGE_TEXT
+            return LOGIN_LATER_TEXT.format(site=clip(site, 80))
         return COMMANDS_HELP
 
     async def _switch(self, service: JarvisService, on: bool) -> str:
