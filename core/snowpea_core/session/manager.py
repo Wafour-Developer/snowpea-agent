@@ -614,6 +614,15 @@ class SessionManager:
         if self.store is not None:
             try:
                 await self.store.close_session(session_id, session.closed_at)
+                # Its subagents end with it: one whose own close never reached
+                # the store stayed "open" for good (field report 2026-12-08).
+                # A live one still running closes itself when its task ends.
+                live_children = [
+                    s.id for s in self._sessions.values() if s.parent_session_id == session_id
+                ]
+                await self.store.close_subagent_children(
+                    session_id, session.closed_at, keep=live_children
+                )
             except StoreClosed:
                 log.debug(
                     "skipping close_session write for %s: session store is closed", session_id

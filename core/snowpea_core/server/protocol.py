@@ -1504,6 +1504,15 @@ class SessionListParams(MachineScope):
             "which a browser shows in every profile."
         ),
     )
+    includeSubagents: bool = Field(
+        default=True,
+        description=(
+            "Capability sessionListSubagents: false leaves out kind 'subagent' rows "
+            "(a delegated task's child session). A thread list that hides them anyway "
+            "asks for false; on a long-used home they are most of the rows. Omitted: "
+            "every kind, as before."
+        ),
+    )
 
 
 class SessionDeleteParams(Payload):
@@ -15025,6 +15034,8 @@ CAPABILITIES: list[str] = [
     # JarvisProject.exposedBy/hiddenBy, JarvisOverviewResult.hiddenProjectCount;
     # $SNOWPEA_HOME/jarvis/exposure.json; new projects are hidden from Jarvis.
     "jarvisProjectExposure",
+    # session.list {includeSubagents: false} leaves out subagent rows.
+    "sessionListSubagents",
 ]
 
 #: M19 capabilities (1.53.0) declared with the contract but not advertised in

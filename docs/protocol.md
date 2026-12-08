@@ -135,6 +135,7 @@ Server capabilities advertised in the `system.hello` result:
 - `sessionContinue`
 - `sessionEffort`
 - `sessionEvents`
+- `sessionListSubagents`
 - `sessionOverrides`
 - `sessionPaths`
 - `sessionSetAgent`
@@ -4361,6 +4362,7 @@ List live or saved sessions.
 |---|---|---|---|
 | `hostToolsFrom` | `string \| null` | no | Only sessions owned by this client (a browser profile's clientId); omit for every session (addendum 8). |
 | `includeClosed` | `boolean` | no | Include persisted closed sessions. Since 1.55.0 their rows carry running false, status 'idle', title (the stored title; for a scheduled run without one, the job's title or the first line of its task), lastActivityAt (time of the last stored event), lastUserAt and seq, like live rows. |
+| `includeSubagents` | `boolean` | no | Capability sessionListSubagents: false leaves out kind 'subagent' rows (a delegated task's child session). A thread list that hides them anyway asks for false; on a long-used home they are most of the rows. Omitted: every kind, as before. |
 | `includeUnhosted` | `boolean` | no | With hostToolsFrom: also return sessions with no host (IDE, TUI, CLI), which a browser shows in every profile. |
 | `kinds` | `string[] \| null` | no | Only sessions of these kinds; omit for every kind. A surface that shows human threads asks for ["chat"] (CORE-session-kind). |
 | `machine` | `string \| null` | no | Registered remote machine id (1.76.0, remoteMachines); omit for this computer. |

@@ -1204,6 +1204,21 @@ class Daemon:
         # client that replays that history would show a turn running forever
         # (CORE-dangling-turns).
         if core.store is not None:
+            # Once per state.db, after the listener is up (a 3 M-event log
+            # takes seconds): what keeps session.list off a full scan.
+            try:
+                await core.store.ensure_indexes()
+            except Exception:  # noqa: BLE001 - lists are slower without it, not wrong
+                log.warning("could not index the event log", exc_info=True)
+            # No subagent outlives the daemon that ran it: one a restart or a
+            # crash cut off is closed now, before any session is live.
+            try:
+                stale = await core.store.close_stale_subagents(_utc_now())
+            except Exception:  # noqa: BLE001 - a bad row must not stop the daemon
+                log.warning("could not close subagent sessions left open", exc_info=True)
+            else:
+                if stale:
+                    log.info("closed %d subagent session(s) a previous run left open", stale)
             try:
                 repaired = await core.store.repair_dangling_turns()
             except Exception:  # noqa: BLE001 - a bad row must not stop the daemon

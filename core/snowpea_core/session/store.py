@@ -127,6 +127,23 @@ SESSION_COLUMNS: tuple[tuple[str, str], ...] = (
 #: Columns added to ``events`` after 1.43 (M17 2a).
 EVENT_COLUMNS: tuple[tuple[str, str], ...] = (("turn_id", "TEXT"), ("step", "INTEGER"))
 
+#: Indexes added after the first release, ``(name, table and columns)``.
+#: ``events (session_id, kind, seq)``: the newest ``message.user`` or
+#: ``turn.started`` of one session is a seek, not a scan of all its events.
+#: Without it ``session.list`` read every stored event to find them (44 s on a
+#: 2 GB state.db with 3 M events, field report 2026-12-08).  Built at once on a
+#: new or empty database; an existing one builds it in
+#: :meth:`Store.ensure_indexes` after the daemon listens, since it can take
+#: seconds on a large one.
+EVENT_INDEXES: tuple[tuple[str, str], ...] = (
+    ("events_session_kind_seq", "events (session_id, kind, seq)"),
+)
+
+#: Session ids per statement in :meth:`Store.session_digests`.
+DIGEST_CHUNK = 200
+#: Stored rows read per step when looking back for a typed prompt.
+FALLBACK_BATCH = 64
+
 SQLITE_RETRY_ATTEMPTS = 5
 SQLITE_RETRY_INITIAL_DELAY = 0.05
 SQLITE_RETRY_MAX_DELAY = 0.8
@@ -208,6 +225,46 @@ class Store:
         for name, decl in EVENT_COLUMNS:
             if name not in event_columns:
                 self._conn.execute(f"ALTER TABLE events ADD COLUMN {name} {decl}")
+        # Cheap on an empty log: built now.  A full one waits for ensure_indexes.
+        if self._conn.execute("SELECT 1 FROM events LIMIT 1").fetchone() is None:
+            self._create_indexes_locked()
+
+    def _missing_indexes_locked(self) -> list[tuple[str, str]]:
+        present = {
+            str(row["name"])
+            for row in self._conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
+        }
+        return [(name, spec) for name, spec in EVENT_INDEXES if name not in present]
+
+    def _create_indexes_locked(self) -> list[str]:
+        built = []
+        for name, spec in self._missing_indexes_locked():
+            try:
+                self._conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {spec}")
+            except sqlite3.OperationalError:
+                # Only an optimisation: a table it cannot cover is still read.
+                log.warning("could not build index %s", name, exc_info=True)
+                continue
+            built.append(name)
+        return built
+
+    def ensure_indexes_sync(self) -> list[str]:
+        """Build the indexes in :data:`EVENT_INDEXES` that are missing; their names."""
+        with self._lock:
+            if self._closed:
+                raise StoreClosed("session store is closed")
+            if not self._missing_indexes_locked():
+                return []
+            started = time.monotonic()
+            log.info("indexing the event log (once; a large state.db takes a while)")
+            built = self._create_indexes_locked()
+            self._conn.commit()
+        log.info("built %s in %.1f s", ", ".join(built), time.monotonic() - started)
+        return built
+
+    async def ensure_indexes(self) -> list[str]:
+        """:meth:`ensure_indexes_sync` on a worker thread (daemon start, after it listens)."""
+        return await asyncio.to_thread(self.ensure_indexes_sync)
 
     @classmethod
     def open(cls, paths: Paths) -> Store:
@@ -418,17 +475,201 @@ class Store:
 
         1.50.0; since 1.53.0 only an event whose ``origin.kind`` is ``human``
         (or that has no origin, from before 1.53.0) counts.
+
+        The newest by seq (events are appended in time order): one seek
+        backwards on ``(session_id, kind, seq)`` per session, where ``MAX(ts)``
+        read every ``message.user`` row of every session asked about.
         """
-        if not session_ids:
+        ids = [str(item) for item in dict.fromkeys(session_ids)]
+        if not ids:
             return {}
-        marks = ",".join("?" for _ in session_ids)
-        rows = await asyncio.to_thread(
-            self._query,
-            "SELECT session_id, MAX(ts) AS last FROM events WHERE kind = 'message.user' "
-            f"AND {_HUMAN_ORIGIN_SQL} AND session_id IN ({marks}) GROUP BY session_id",
-            tuple(session_ids),
-        )
-        return {str(row["session_id"]): str(row["last"]) for row in rows if row["last"]}
+
+        def read() -> dict[str, str]:
+            out: dict[str, str] = {}
+            for start in range(0, len(ids), DIGEST_CHUNK):
+                chunk = ids[start : start + DIGEST_CHUNK]
+                values = ",".join("(?)" for _ in chunk)
+                rows = self._query(
+                    f"WITH ids(sid) AS (VALUES {values}) SELECT sid,"
+                    " (SELECT ts FROM events WHERE session_id = sid AND kind = 'message.user'"
+                    f"  AND {_HUMAN_ORIGIN_SQL} ORDER BY seq DESC LIMIT 1) AS last FROM ids",
+                    tuple(chunk),
+                )
+                out.update({str(row["sid"]): str(row["last"]) for row in rows if row["last"]})
+            return out
+
+        return await asyncio.to_thread(read)
+
+    async def session_digests(
+        self,
+        session_ids: list[str],
+        typed_prompt: Callable[[dict[str, Any]], str | None],
+    ) -> dict[str, dict[str, Any]]:
+        """What ``session.list`` shows of each session's log, for all of them at once.
+
+        ``{sessionId: {seq, ts, lastUserAt, userText, hasUser, fallbackPrompt}}``:
+        the last event's seq and time; the latest human ``message.user`` time
+        and its text; whether any ``message.user`` exists; and, only for a
+        session with none (from before 1.53.0), the prompt found by looking
+        back through its stored user messages (``typed_prompt`` turns one
+        message's content into the person's words, or ``None`` to skip it)
+        and then its ``turn.started`` lines.
+
+        One statement per :data:`DIGEST_CHUNK` ids, each answered from the
+        ``(session_id, seq)`` key and the ``(session_id, kind, seq)`` index, so
+        no session's events are scanned; and everything, decoding included,
+        runs on a worker thread, never on the event loop.  Field report
+        2026-12-08: 1,444 sessions and 3 M events took 44 s as one query per
+        row plus a scan of every event.
+        """
+        ids = [str(item) for item in dict.fromkeys(session_ids)]
+        return await asyncio.to_thread(self._session_digests, ids, typed_prompt)
+
+    def _session_digests(
+        self, ids: list[str], typed_prompt: Callable[[dict[str, Any]], str | None]
+    ) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        for start in range(0, len(ids), DIGEST_CHUNK):
+            chunk = ids[start : start + DIGEST_CHUNK]
+            values = ",".join("(?)" for _ in chunk)
+            rows = self._query(
+                f"WITH ids(sid) AS (VALUES {values}) SELECT sid,"
+                " (SELECT seq FROM events WHERE session_id = sid ORDER BY seq DESC LIMIT 1)"
+                "  AS seq,"
+                " (SELECT ts FROM events WHERE session_id = sid ORDER BY seq DESC LIMIT 1)"
+                "  AS ts,"
+                # The newest by seq, as lastPrompt: events are appended in time
+                # order, and MAX(ts) read every message.user of the session.
+                " (SELECT ts FROM events WHERE session_id = sid AND kind = 'message.user'"
+                f"  AND {_HUMAN_ORIGIN_SQL} ORDER BY seq DESC LIMIT 1) AS last_user,"
+                " (SELECT payload_json FROM events WHERE session_id = sid"
+                f"  AND kind = 'message.user' AND {_HUMAN_ORIGIN_SQL}"
+                "  ORDER BY seq DESC LIMIT 1) AS user_json,"
+                " EXISTS (SELECT 1 FROM events WHERE session_id = sid"
+                "  AND kind = 'message.user') AS has_user"
+                " FROM ids",
+                tuple(chunk),
+            )
+            for row in rows:
+                text = None
+                if row["user_json"] is not None:
+                    try:
+                        payload = json.loads(row["user_json"])
+                    except (TypeError, ValueError):
+                        payload = None
+                    value = payload.get("text") if isinstance(payload, dict) else None
+                    text = value if isinstance(value, str) else None
+                out[str(row["sid"])] = {
+                    "seq": int(row["seq"]) if row["seq"] is not None else 0,
+                    "ts": str(row["ts"]) if row["ts"] is not None else None,
+                    "lastUserAt": str(row["last_user"]) if row["last_user"] else None,
+                    "userText": text,
+                    "hasUser": bool(row["has_user"]),
+                    "fallbackPrompt": None,
+                }
+        for session_id, digest in out.items():
+            if not digest["hasUser"]:
+                digest["fallbackPrompt"] = self._fallback_prompt(session_id, typed_prompt)
+        return out
+
+    def _fallback_prompt(
+        self, session_id: str, typed_prompt: Callable[[dict[str, Any]], str | None]
+    ) -> str | None:
+        """The newest typed user message, else the newest ``turn.started`` prompt.
+
+        Read newest first in small steps, so a long history is not loaded whole
+        and the store lock is let go between steps.
+        """
+        before: int | None = None
+        while True:
+            rows = self._query(
+                "SELECT idx, content_json FROM messages WHERE session_id = ? AND role = 'user'"
+                + (" AND idx < ?" if before is not None else "")
+                + " ORDER BY idx DESC LIMIT ?",
+                (session_id, *((before,) if before is not None else ()), FALLBACK_BATCH),
+            )
+            for row in rows:
+                try:
+                    content = json.loads(row["content_json"])
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(content, dict):
+                    continue
+                found = typed_prompt(content)
+                if found is not None:
+                    return found
+            if len(rows) < FALLBACK_BATCH:
+                break
+            before = int(rows[-1]["idx"])
+        before = None
+        while True:
+            rows = self._query(
+                "SELECT seq, payload_json FROM events WHERE session_id = ?"
+                " AND kind = 'turn.started'"
+                + (" AND seq < ?" if before is not None else "")
+                + " ORDER BY seq DESC LIMIT ?",
+                (session_id, *((before,) if before is not None else ()), FALLBACK_BATCH),
+            )
+            for row in rows:
+                try:
+                    payload = json.loads(row["payload_json"])
+                except (TypeError, ValueError):
+                    continue
+                prompt = payload.get("prompt") if isinstance(payload, dict) else None
+                if isinstance(prompt, str) and prompt.strip():
+                    return prompt
+            if len(rows) < FALLBACK_BATCH:
+                return None
+            before = int(rows[-1]["seq"])
+
+    async def close_stale_subagents(self, closed_at: str) -> int:
+        """Mark every subagent session still open as closed; how many (daemon start).
+
+        A subagent runs inside its parent's turn and never outlives the daemon
+        that ran it, but one cut off by a restart or a crash (or closed while
+        the store was already shut) kept ``closed_at`` NULL and read as open
+        forever (field report 2026-12-08: 48 such rows, some weeks old).
+        Called before any session is live, so nothing running is touched.
+        """
+
+        def close() -> int:
+            with self._lock:
+                if self._closed:
+                    raise StoreClosed("session store is closed")
+                cursor = self._conn.execute(
+                    "UPDATE sessions SET closed_at = ? WHERE kind = 'subagent'"
+                    " AND closed_at IS NULL",
+                    (closed_at,),
+                )
+                self._conn.commit()
+                return max(cursor.rowcount, 0)
+
+        return await asyncio.to_thread(close)
+
+    async def close_subagent_children(
+        self, parent_id: str, closed_at: str, *, keep: Iterable[str] = ()
+    ) -> int:
+        """Close the stored subagent sessions of ``parent_id`` left open; how many.
+
+        ``keep``: ids that are live and close themselves.
+        """
+        kept = [str(item) for item in keep]
+
+        def close() -> int:
+            with self._lock:
+                if self._closed:
+                    raise StoreClosed("session store is closed")
+                sql = (
+                    "UPDATE sessions SET closed_at = ? WHERE parent_session_id = ?"
+                    " AND kind = 'subagent' AND closed_at IS NULL"
+                )
+                if kept:
+                    sql += f" AND id NOT IN ({','.join('?' for _ in kept)})"
+                cursor = self._conn.execute(sql, (closed_at, parent_id, *kept))
+                self._conn.commit()
+                return max(cursor.rowcount, 0)
+
+        return await asyncio.to_thread(close)
 
     async def read_pending_notices(self, session_id: str) -> str | None:
         """JSON list of ``{text, queuedAt}`` rows for queued session notices."""
@@ -739,8 +980,17 @@ class Store:
         dropped prompts *while* the real turn is still running, so the last
         marker in the log is not always the running turn's.
 
-        Called with :attr:`_lock` held.
+        Called with :attr:`_lock` held.  For every session at once (daemon
+        start) with the ``(session_id, kind, seq)`` index in place, it reads
+        each stored session's markers through the index; without it, one scan
+        of the whole log (a 2 GB read on a long-used home).
         """
+        if session_id is None and not self._missing_indexes_locked():
+            found: dict[str, list[str]] = {}
+            ids = [str(row["id"]) for row in self._conn.execute("SELECT id FROM sessions")]
+            for sid in ids:
+                found.update(self._open_turns(sid))
+            return found
         sql = (
             "SELECT session_id, seq, kind, payload_json FROM events"
             " WHERE kind IN (?, ?)"
@@ -749,7 +999,10 @@ class Store:
         if session_id is not None:
             sql += " AND session_id = ?"
             params = (*params, session_id)
-        sql += " ORDER BY session_id, seq"
+        # ``+seq``: sorted after the read, so SQLite seeks the two kinds on the
+        # (session_id, kind, seq) index instead of walking the session's whole
+        # log in seq order.
+        sql += " ORDER BY session_id, +seq"
         open_turns: dict[str, list[str]] = {}
         for row in self._conn.execute(sql, params):
             try:
@@ -827,22 +1080,21 @@ class Store:
     async def last_events(self, session_ids: list[str]) -> dict[str, tuple[int, str]]:
         """``{sessionId: (last seq, its ts)}`` for many sessions at once (1.55.0).
 
-        ``session.list {includeClosed}`` for stored rows: one grouped query per
-        500 ids. ``MAX(seq)`` per session is answered from the
-        ``(session_id, seq)`` primary key, and the ``ts`` is read from that one
-        row, so no session's events are scanned.
+        One statement per 500 ids; each session's newest event is one seek
+        backwards on the ``(session_id, seq)`` key.  A ``GROUP BY session_id``
+        here walked every key of every session (10.7 s on a 3 M-event log,
+        field report 2026-12-08).
         """
         out: dict[str, tuple[int, str]] = {}
-        ids = [str(item) for item in session_ids]
+        ids = [str(item) for item in dict.fromkeys(session_ids)]
         for start in range(0, len(ids), 500):
             chunk = ids[start : start + 500]
-            marks = ",".join("?" for _ in chunk)
+            values = ",".join("(?)" for _ in chunk)
             rows = await asyncio.to_thread(
                 self._query,
-                "SELECT e.session_id AS sid, e.seq AS seq, e.ts AS ts FROM events e JOIN "
-                "(SELECT session_id, MAX(seq) AS m FROM events "
-                f"WHERE session_id IN ({marks}) GROUP BY session_id) last "
-                "ON e.session_id = last.session_id AND e.seq = last.m",
+                f"WITH ids(sid) AS (VALUES {values}) SELECT ids.sid AS sid, e.seq AS seq,"
+                " e.ts AS ts FROM ids JOIN events e ON e.session_id = ids.sid AND e.seq ="
+                " (SELECT seq FROM events WHERE session_id = ids.sid ORDER BY seq DESC LIMIT 1)",
                 tuple(chunk),
             )
             for row in rows:

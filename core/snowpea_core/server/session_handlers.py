@@ -489,16 +489,21 @@ async def session_resume_handler(
 async def session_list_handler(
     conn: RpcConnection, params: SessionListParams, core: Core
 ) -> SessionListResult:
-    from snowpea_core.server.person_gate import is_person, is_task_worker
+    from snowpea_core.jarvis.ports import TASK_WORKER_SURFACE
+    from snowpea_core.server.person_gate import is_person
 
     rows = await collect_sessions(core, params)
     # The origin as this caller may see it (whose it is, not other clients' ids).
     out = []
     person = is_person(conn)
     for row in rows:
-        if not person and await is_task_worker(core, row.sessionId):
-            continue  # a jarvis-task worker is the person's only (security review M6)
         live = core.sessions.get(row.sessionId)
+        # A jarvis-task worker is the person's only (security review M6). The
+        # same test as is_task_worker, from the row itself: one store read per
+        # row made the list slow (field report 2026-12-08).
+        surface = live.origin_surface if live is not None else row.originSurface
+        if not person and surface == TASK_WORKER_SURFACE:
+            continue
         origin = origin_of(live, conn) if live is not None else None
         out.append(row.model_copy(update={
             "origin": origin, "hostToolsFrom": shown_host(row.hostToolsFrom, conn)}))
@@ -516,36 +521,56 @@ async def collect_sessions(core: Core, params: SessionListParams) -> list[Sessio
     ``/sessions`` list is built from this rather than from a second query that
     would drift (CORE-gateway-chat).
     """
-    live = core.sessions.list()
-    if not params.includeClosed or core.store is None:
-        rows = live
-    else:
-        by_id = {row.sessionId: row for row in live}
+    rows = [
+        row for row in core.sessions.list()
+        if _listed(params, kind=row.kind, workdir=row.workdir, host=row.hostToolsFrom)
+    ]
+    live_ids = {row.sessionId for row in rows} | {s.id for s in core.sessions.all()}
+    closed: list[dict[str, Any]] = []
+    if params.includeClosed and core.store is not None:
+        # Filtered on the stored columns first: nothing is read for a row
+        # that will not be shown.
         closed = [
             stored for stored in await core.store.list_sessions(include_closed=True)
-            if str(stored["id"]) not in by_id
+            if str(stored["id"]) not in live_ids
+            and _listed(params, kind=stored.get("kind") or "chat",
+                        workdir=str(stored["workdir"]), host=stored.get("host_tools_from"))
         ]
-        # Stored rows get what live rows show (1.55.0), from grouped queries
-        # for all of them: the last event (seq and time) and the last human
-        # prompt time.  A stored row is never running: status "idle".
-        closed_ids = [str(stored["id"]) for stored in closed]
-        last_events = await core.store.last_events(closed_ids)
-        last_user: dict[str, str] = {}
-        for start in range(0, len(closed_ids), 500):
-            last_user.update(await core.store.last_user_times(closed_ids[start : start + 500]))
+    # What every row shows of its log, for all of them at once and off the
+    # event loop (field report 2026-12-08: one query per row, and a scan of
+    # every event, took 44 s on 1,444 sessions and 3 M events).
+    digests: dict[str, dict[str, Any]] = {}
+    if core.store is not None:
+        digests = await core.store.session_digests(
+            [row.sessionId for row in rows] + [str(stored["id"]) for stored in closed],
+            _typed_prompt,
+        )
+    rows = [
+        row.model_copy(update={
+            "lastPrompt": _prompt_of(digests.get(row.sessionId)),
+            "lastUserAt": row.lastUserAt or (digests.get(row.sessionId) or {}).get("lastUserAt"),
+        })
+        if core.store is not None else row
+        for row in rows
+    ]
+    if closed:
+        # Stored rows get what live rows show (1.55.0): the last event (seq and
+        # time) and the last human prompt time.  A stored row is never
+        # running: status "idle".
         job_titles = await _job_titles(core) if any(s.get("job_id") for s in closed) else {}
         for stored in closed:
             session_id = str(stored["id"])
-            seq, last_ts = last_events.get(session_id, (0, None))
+            digest = digests.get(session_id) or {}
             title = stored.get("title") or (
                 job_titles.get(str(stored.get("job_id"))) if stored.get("job_id") else None
             )
-            by_id[session_id] = SessionSummary(
+            rows.append(SessionSummary(
                 running=False,
                 status="idle",
                 title=title,
-                lastActivityAt=last_ts,
-                lastUserAt=last_user.get(session_id),
+                lastActivityAt=digest.get("ts"),
+                lastUserAt=digest.get("lastUserAt"),
+                lastPrompt=_prompt_of(digest),
                 sessionId=session_id,
                 workdir=str(stored["workdir"]),
                 mode=stored["mode"],
@@ -554,7 +579,7 @@ async def collect_sessions(core: Core, params: SessionListParams) -> list[Sessio
                 model=stored.get("model"),
                 originSurface=stored.get("origin_surface"),
                 createdAt=str(stored["created_at"]),
-                seq=seq,
+                seq=int(digest.get("seq") or 0),
                 kind=stored.get("kind") or "chat",
                 parentSessionId=stored.get("parent_session_id"),
                 jobId=stored.get("job_id"),
@@ -567,28 +592,7 @@ async def collect_sessions(core: Core, params: SessionListParams) -> list[Sessio
                     if stored.get("origin_surface") == "browser" or stored.get("host_tools_from")
                     else None
                 ),
-            )
-        rows = list(by_id.values())
-    if params.workdir:
-        rows = [row for row in rows if row.workdir == params.workdir]
-    if params.hostToolsFrom is not None:
-        owner = params.hostToolsFrom
-        rows = [
-            row
-            for row in rows
-            if row.hostToolsFrom == owner
-            or (params.includeUnhosted and row.hostToolsFrom is None)
-        ]
-    if params.kinds is not None:
-        wanted = set(params.kinds)
-        rows = [row for row in rows if row.kind in wanted]
-    if core.store is not None:
-        enriched = []
-        for row in rows:
-            enriched.append(
-                row.model_copy(update={"lastPrompt": await _last_prompt(core, row.sessionId)})
-            )
-        rows = enriched
+            ))
     machine = machine_of(core)
     rows = [_with_effort(core, _with_waits(core, row)).model_copy(update={"machine": machine})
             for row in rows]
@@ -649,28 +653,50 @@ def _with_waits(core: Core, row: SessionSummary) -> SessionSummary:
     return row.model_copy(update=update)
 
 
-async def _last_prompt(core: Core, session_id: str) -> str | None:
+def _listed(params: SessionListParams, *, kind: str, workdir: str, host: str | None) -> bool:
+    """Whether a session passes ``session.list``'s filters."""
+    if params.workdir and workdir != params.workdir:
+        return False
+    if params.hostToolsFrom is not None and not (
+        host == params.hostToolsFrom or (params.includeUnhosted and host is None)
+    ):
+        return False
+    if params.kinds is not None and kind not in params.kinds:
+        return False
+    return params.includeSubagents or kind != "subagent"
+
+
+def _prompt_of(digest: dict[str, Any] | None) -> str | None:
     """``SessionSummary.lastPrompt``: the newest prompt a person typed (1.53.0).
 
     Read from the human ``message.user`` events, so a goal round, a hand-back,
     a scheduled task or a delegation's brief never replaces it, and a session
     holding only those has none.  A session with no ``message.user`` at all
     (from before it existed) falls back to its stored history, and one used
-    only through slash commands to the newest command line.
+    only through slash commands to the newest command line: a slash command
+    such as ``/deepinit`` appends no user message, and the pickers, which drop
+    unprompted sessions as noise, hid it.  :meth:`Store.session_digests` reads
+    all three.
     """
-    text, has_events = await core.store.last_user_prompt(session_id)
-    if text is not None:
-        return host_context.user_words(text)
-    if has_events:
+    if not digest:
+        return None
+    if digest.get("userText") is not None:
+        return host_context.user_words(digest["userText"])
+    if digest.get("hasUser"):
         # Only scheduled, delegation or system prompts: nothing a person typed.
         return None
-    for item in reversed(await core.store.messages(session_id)):
-        if item["role"] != "user":
-            continue
-        message = message_from_json("user", item["content"])
-        if _typed_by_person(message):
-            return host_context.user_words(message_text(message))
-    return await _last_command_line(core, session_id)
+    return digest.get("fallbackPrompt")
+
+
+def _typed_prompt(content: dict[str, Any]) -> str | None:
+    """A stored user message's words when the person typed it, else ``None``.
+
+    Runs on the store's worker thread (:meth:`Store.session_digests`).
+    """
+    message = message_from_json("user", content)
+    if _typed_by_person(message):
+        return host_context.user_words(message_text(message))
+    return None
 
 
 def _typed_by_person(message: Any) -> bool:
@@ -685,25 +711,6 @@ def _typed_by_person(message: Any) -> bool:
     if not src:
         return True
     return src.get("form") == "steer" and src.get("producer") in ("user", "human")
-
-
-async def _last_command_line(core: Core, session_id: str) -> str | None:
-    """The newest ``/command`` typed into a session that holds no user message.
-
-    A slash command such as ``/deepinit`` runs without appending a user message
-    to the history, so a session used only that way had no prompt to show and
-    the pickers, which drop unprompted sessions as noise, hid it. The typed line
-    is on the ``turn.started`` events, so it is read from there.
-    """
-    if core.store is None:
-        return None
-    for event in reversed(await core.store.events_after(session_id)):
-        if event["kind"] != "turn.started":
-            continue
-        prompt = event["payload"].get("prompt")
-        if isinstance(prompt, str) and prompt.strip():
-            return prompt
-    return None
 
 
 async def session_delete_saved_handler(

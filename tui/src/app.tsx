@@ -2526,7 +2526,13 @@ export function App({
 
   const openResumePicker = useCallback(() => {
     showToast("loading saved sessions");
-    void client.call("session.list", { includeClosed: true }).then((result) => {
+    // The picker drops subagent rows (resumeRows); a daemon that can leave
+    // them out does, and on a long-used home they are most of the list.
+    const noSubagents = client.serverCapabilities?.().includes("sessionListSubagents") ?? false;
+    void client.call("session.list", {
+      includeClosed: true,
+      ...(noSubagents ? { includeSubagents: false } : {}),
+    }).then((result) => {
       const choices = (Array.isArray(result?.sessions) ? result.sessions : [])
         .filter((row: any) => row.sessionId !== activeSessionRef.current)
         .map(recordOfListRow);

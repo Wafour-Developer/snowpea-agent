@@ -401,6 +401,7 @@ PROXY_PARAM_CLASSIFICATION: dict[str, dict[str, str]] = {
     "session.list": {
         "hostToolsFrom": "harmless",
         "includeClosed": "harmless",
+        "includeSubagents": "harmless",
         "includeUnhosted": "harmless",
         "kinds": "harmless",
         "machine": "harmless",
