@@ -43,6 +43,7 @@ domains of the active credentials for the step's origin whose person turned
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import uuid
@@ -68,7 +69,10 @@ FILL_REFUSALS = frozenset({
     "not_agent_tab", "agent_scripted", "focus_moved",
 })
 #: ``host.credential.submit`` refusals ("and others": the fill ones too).
-SUBMIT_REFUSALS = FILL_REFUSALS | frozenset({"no_fill", "not_submit_control"})
+SUBMIT_REFUSALS = FILL_REFUSALS | frozenset({"no_fill", "not_submit_control",
+                                             "submit_failed"})
+#: The closing best-effort host.loginWall.check (:meth:`HostDriver.finish`).
+FINISH_CHECK_TIMEOUT = 5.0
 #: Refusals after which core reads the page again and tries once more: the
 #: refs went stale (a navigation, a re-render), or the page's own script
 #: touched the field (``agent_scripted``; a second one hands the login over).
@@ -202,6 +206,11 @@ class HostDriver:
     def __init__(self, conn: Any, session_id: str) -> None:
         self.conn = conn
         self.session_id = session_id
+        #: A fill or a submit was sent and no loginWall.check has answered since:
+        #: the host keeps the tab from model-visible reads until the next check
+        #: (browser team, B9 window), so :meth:`finish` always sends one.
+        self._window = False
+        self._target_id: str | None = None
 
     async def _call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         from snowpea_core.server.errors import RpcError
@@ -228,6 +237,8 @@ class HostDriver:
                                 {"targetId": target_id} if target_id else {})
 
     async def fill(self, fill_id: str, target: Target, value: str) -> dict[str, Any]:
+        self._window = True
+        self._target_id = target.target_id or self._target_id
         return await self._call("host.credential.fill", {
             "fillId": fill_id, "targetId": target.target_id, "frameId": target.frame_id,
             "fieldRef": target.field_ref, "kind": target.kind, "value": value,
@@ -235,18 +246,37 @@ class HostDriver:
 
     async def submit(self, fill_id: str, target_id: str | None, submit_ref: str | None
                      ) -> dict[str, Any]:
+        self._window = True
+        self._target_id = target_id or self._target_id
         return await self._call("host.credential.submit", {
             "fillId": fill_id, "targetId": target_id, "submitRef": submit_ref})
 
     async def check(self, target_id: str | None) -> dict[str, Any]:
-        return await self._call("host.loginWall.check",
-                                {"targetId": target_id} if target_id else {})
+        answer = await self._call("host.loginWall.check",
+                                  {"targetId": target_id} if target_id else {})
+        self._window = False
+        return answer
 
     async def begin(self) -> None:
         """The host keeps the login tab from model-visible reads itself (B9)."""
 
     async def finish(self) -> None:
-        return None
+        """Every fill and submit is followed by a loginWall.check before the tool
+        returns, on every path (refused, timed out, cancelled, an exception): a
+        best-effort one here when the flow ended without it, bounded by
+        :data:`FINISH_CHECK_TIMEOUT`, its answer and errors ignored."""
+        if not self._window:
+            return
+        self._window = False
+        params: dict[str, Any] = {"sessionId": self.session_id}
+        if self._target_id:
+            params["targetId"] = self._target_id
+        try:
+            await asyncio.wait_for(
+                self.conn.call("host.loginWall.check", params, timeout=FINISH_CHECK_TIMEOUT),
+                FINISH_CHECK_TIMEOUT)
+        except Exception:  # noqa: BLE001 - best effort only (a timeout too)
+            log.debug("the closing loginWall.check was not answered")
 
 
 #: ``submitAction``: where the form's default submit control sends it when it
@@ -703,6 +733,64 @@ def bind_grant(session: Any, ids: frozenset[str], *, person_turn: str | None,
         for cred in ids}
 
 
+def add_grant(session: Any, ids: frozenset[str], *, person_turn: str | None,
+              message_id: str | None) -> None:
+    """:func:`bind_grant` for more logins, keeping the ones already granted."""
+    kept = dict(getattr(session, "credential_grant", None) or {})
+    bind_grant(session, frozenset(ids), person_turn=person_turn, message_id=message_id)
+    session.credential_grant = {**kept, **session.credential_grant}
+    session.credential_allowance = frozenset(session.credential_grant)
+
+
+def person_words(session: Any) -> str:
+    """The person's own words of ``session``'s current turn (the prompt and its
+    steers), as ``agent.loop`` keeps them in ``session.user_turn``."""
+    turn = getattr(session, "user_turn", None)
+    if not isinstance(turn, dict):
+        return ""
+    parts = [str(turn.get("text") or "")]
+    parts += [str(s) for s in turn.get("steers") or [] if isinstance(s, str)]
+    return "\n".join(parts)
+
+
+def _site_names(origin: str) -> set[str]:
+    """``github.com`` and ``github`` for ``https://github.com``; ``nid.naver.com``,
+    ``naver.com`` and ``naver`` for ``https://nid.naver.com``."""
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(origin).hostname or "").rstrip(".").lower()
+    labels = [label for label in host.split(".") if label]
+    names = {host} if host else set()
+    if len(labels) >= 2:
+        names.add(".".join(labels[-2:]))
+        if len(labels[-2]) >= 3:
+            names.add(labels[-2])
+    if host.startswith("www."):
+        names.add(host[4:])
+    return names
+
+
+def named_in_words(words: str, row: dict[str, Any]) -> bool:
+    """The person's words name this login: its handle, its label or one of its
+    sites (host, registrable domain, or that domain's name: "github")."""
+    import re
+
+    text = words.lower()
+    if not text.strip():
+        return False
+    wanted = {str(row.get("handle") or "").lower()}
+    label = str(row.get("label") or "").strip().lower()
+    if label:
+        wanted.add(label)
+    for origin in row.get("origins") or []:
+        wanted |= _site_names(str(origin))
+    for name in wanted:
+        # ASCII boundaries only: a Korean particle may follow ("github에").
+        if name and re.search(rf"(?<![a-z0-9.-]){re.escape(name)}(?![a-z0-9-])", text):
+            return True
+    return False
+
+
 def _granted(session: Any, root: Any, cred_id: str) -> bool:
     for holder in (session, root):
         allowed = getattr(holder, "credential_allowance", ()) or ()
@@ -1096,8 +1184,11 @@ __all__ = [
     "ChromiumDriver",
     "HostDriver",
     "LoginRefused",
+    "add_grant",
     "allowance_refusal",
     "bind_grant",
+    "named_in_words",
+    "person_words",
     "bind_step_credential",
     "attach",
     "browser_login",

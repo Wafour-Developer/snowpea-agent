@@ -634,6 +634,8 @@ async def test_session_create_gives_the_browser_task_its_logins(
         jarvis.current_turn = "t-h"
         jarvis.turn_origins["t-h"] = "human"
         jarvis.turn_callers["t-h"] = CallerSnapshot(kind="person")
+        # The person's own words name the site (p3sec-vault: else a card asks).
+        jarvis.user_turn = {"messageId": "m-h", "text": "log in to example", "steers": []}
         made = await create(ctx, dict(args))
         assert made.ok, made.error
         worker = daemon.core.sessions.get(made.meta["sessionId"])
