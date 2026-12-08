@@ -57,6 +57,7 @@ Server capabilities advertised in the `system.hello` result:
 - `contextWindowControl`
 - `contextWindowSource`
 - `ephemeralImages`
+- `eventsBefore`
 - `exactApprovedEdits`
 - `extensions`
 - `externalListPending`
@@ -4283,7 +4284,9 @@ A session's saved events, read only (1.27.0): unlike session.resume it does not 
 | field | type | required | description |
 |---|---|---|---|
 | `afterSeq` | `number` | no | Only events with a greater seq. |
-| `limit` | `number` | no | At most this many events, oldest first. |
+| `beforeSeq` | `number \| null` | no | Capability eventsBefore: read backwards. Returns the newest limit events with afterSeq < seq < beforeSeq, in seq order; more is true when older ones remain (then page again with beforeSeq set to the result's firstSeq). The log is read backwards only as far as those events reach. |
+| `coalesce` | `boolean` | no | Capability eventsBefore, with beforeSeq: fold each run of streaming fragments into one event, as session.resume does. |
+| `limit` | `number` | no | At most this many events, oldest first; with beforeSeq, the newest this many (counted after coalesce), in seq order. |
 | `sessionId` | `string` | yes | Session whose saved events to read. |
 
 **Result**
@@ -4291,6 +4294,7 @@ A session's saved events, read only (1.27.0): unlike session.resume it does not 
 | field | type | required | description |
 |---|---|---|---|
 | `events` | `({ kind: string; payload?: Record<string, unknown>; seq: number; sessionId: string; step?: number \| null; ts: string; turnId?: string \| null; })[]` | no | Saved events after afterSeq, in seq order. |
+| `firstSeq` | `number \| null` | no | Capability eventsBefore, with beforeSeq: the lowest stored seq the page covers (a coalesced event covers the seqs of the run it folds); null when it is empty. The next older page ends below it. |
 | `lastSeq` | `number` | no | The session's newest saved seq when the call was answered; with more false, the events returned reach it. |
 | `more` | `boolean` | no | True when events past the last one returned exist. |
 | `sessionId` | `string` | yes | The session. |
@@ -4495,7 +4499,7 @@ Replay the events a disconnected client missed.
 |---|---|---|---|
 | `afterSeq` | `number \| null` | no | Replay only events with a greater seq. |
 | `coalesce` | `boolean` | no | Capability resumeCoalesce: each run of consecutive message.delta (or message.reasoning) events of one finished turn and step is replayed as one event of that kind whose text is the run's text joined (reasoning keeps the run's last chars) and whose seq and ts are the run's last. The running turn's events are replayed as stored. A long session's replay shrinks from hundreds of thousands of events to a few thousand. |
-| `limit` | `number \| null` | no | Capability resumeLimit: replay only the newest this many events after afterSeq (counted after coalesce). The result's more is true when older ones were left out; read them with session.events (afterSeq up to the result's firstSeq). Omitted replays every event after afterSeq. |
+| `limit` | `number \| null` | no | Capability resumeLimit: replay only the newest this many events after afterSeq (counted after coalesce). The result's more is true when older ones were left out; read them with session.events {beforeSeq: the result's firstSeq} (capability eventsBefore). Omitted replays every event after afterSeq. |
 | `locale` | `string \| null` | no | The client's UI language as a BCP 47 tag (1.7.0), as on session.create. Kept in memory only, so a client re-sends it after a daemon restart; omitted leaves the session's current locale. |
 | `machine` | `string \| null` | no | Registered remote machine id (1.76.0, remoteMachines); omit for this computer. |
 | `sessionId` | `string` | yes | Session to resume. |

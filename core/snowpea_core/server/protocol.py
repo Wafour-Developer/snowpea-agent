@@ -809,7 +809,30 @@ class SessionEventsParams(Payload):
     sessionId: str = Field(description="Session whose saved events to read.")
     afterSeq: int = Field(default=0, ge=0, description="Only events with a greater seq.")
     limit: int = Field(
-        default=500, ge=1, le=5000, description="At most this many events, oldest first."
+        default=500,
+        ge=1,
+        le=5000,
+        description=(
+            "At most this many events, oldest first; with beforeSeq, the newest this many "
+            "(counted after coalesce), in seq order."
+        ),
+    )
+    beforeSeq: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Capability eventsBefore: read backwards. Returns the newest limit events with "
+            "afterSeq < seq < beforeSeq, in seq order; more is true when older ones remain "
+            "(then page again with beforeSeq set to the result's firstSeq). The log is read "
+            "backwards only as far as those events reach."
+        ),
+    )
+    coalesce: bool = Field(
+        default=False,
+        description=(
+            "Capability eventsBefore, with beforeSeq: fold each run of streaming fragments "
+            "into one event, as session.resume does."
+        ),
     )
 
 
@@ -826,6 +849,14 @@ class SessionEventsResult(Payload):
         description=(
             "The session's newest saved seq when the call was answered; with more "
             "false, the events returned reach it."
+        ),
+    )
+    firstSeq: int | None = Field(
+        default=None,
+        description=(
+            "Capability eventsBefore, with beforeSeq: the lowest stored seq the page covers "
+            "(a coalesced event covers the seqs of the run it folds); null when it is empty. "
+            "The next older page ends below it."
         ),
     )
 
@@ -1171,8 +1202,9 @@ class SessionResumeParams(MachineScope):
         description=(
             "Capability resumeLimit: replay only the newest this many events after "
             "afterSeq (counted after coalesce). The result's more is true when older "
-            "ones were left out; read them with session.events (afterSeq up to the "
-            "result's firstSeq). Omitted replays every event after afterSeq."
+            "ones were left out; read them with session.events {beforeSeq: the "
+            "result's firstSeq} (capability eventsBefore). Omitted replays every "
+            "event after afterSeq."
         ),
     )
     locale: str | None = Field(
@@ -15185,6 +15217,9 @@ CAPABILITIES: list[str] = [
     # session.resume {limit} replays only the newest events; SessionResumeResult
     # more / firstSeq say what was left out (read it with session.events).
     "resumeLimit",
+    # session.events {beforeSeq, coalesce}: the newest events below a seq, so a
+    # client pages back from a bounded resume's firstSeq.
+    "eventsBefore",
     # storage.stats / storage.compact / storage.vacuum and settings storage.*
     # (state.db growth control, all off by default).
     "storageMaintenance",

@@ -1023,6 +1023,7 @@ class Store:
         coalesce: bool = False,
         open_turn: str | None = None,
         limit: int | None = None,
+        before_seq: int | None = None,
     ) -> tuple[list[dict[str, Any]], bool, int | None]:
         """What ``session.resume`` replays: the events after ``after_seq``.
 
@@ -1036,9 +1037,16 @@ class Store:
         after ``after_seq`` older than the replay were left out, and
         ``first_seq`` is the lowest stored seq the replay covers (``None`` when
         it is empty).  Synchronous: call it on a worker thread.
+
+        ``before_seq`` (needs ``limit``) ends the window below that seq: the
+        newest ``limit`` events with ``after_seq < seq < before_seq``, which is
+        how ``session.events {beforeSeq}`` pages back from a replay's
+        ``first_seq`` without reading anything newer.
         """
         from snowpea_core.session.replay import Coalescer
 
+        if before_seq is not None and limit is None:
+            raise ValueError("before_seq needs a limit")
         if limit is None:
             folder = Coalescer(open_turn=open_turn, fold=coalesce)
             folded: list[tuple[dict[str, Any], int]] = []
@@ -1049,7 +1057,7 @@ class Store:
             return [event for event, _ in folded], False, (folded[0][1] if folded else None)
         limit = max(1, int(limit))
         collected: list[dict[str, Any]] = []
-        before: int | None = None
+        before: int | None = None if before_seq is None else int(before_seq)
         step = max(2 * limit, 256)
         while True:
             rows = self._query(
@@ -1062,7 +1070,9 @@ class Store:
             reached_start = len(rows) < step
             folder = Coalescer(open_turn=open_turn, fold=coalesce)
             folded = folder.feed(collected)
-            folded.extend(folder.finish())
+            # A window that ends below ``before_seq`` ends between runs, not in
+            # the middle of one that may still be growing.
+            folded.extend(folder.finish(closed=before_seq is not None))
             # Only the oldest folded event can be part of a run that reaches
             # further back; with more than ``limit`` of them it is never kept.
             if len(folded) > limit or reached_start:

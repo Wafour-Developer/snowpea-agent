@@ -74,10 +74,14 @@ class Coalescer:
                 out.append((event, int(event.get("seq") or 0)))
         return out
 
-    def finish(self) -> list[tuple[dict[str, Any], int]]:
-        """The end of the stream: a run still open is left as stored."""
+    def finish(self, *, closed: bool = False) -> list[tuple[dict[str, Any], int]]:
+        """The end of the stream: a run still open is left as stored.
+
+        ``closed`` says the stream stops here because a window ended, not
+        because the log did: the last run is complete and is folded too.
+        """
         out: list[tuple[dict[str, Any], int]] = []
-        self._flush(out, last=True)
+        self._flush(out, last=not closed)
         return out
 
 

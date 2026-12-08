@@ -6995,7 +6995,11 @@ export interface SessionDeleteSavedResult {
 export interface SessionEventsParams {
   /** Only events with a greater seq. */
   afterSeq?: number;
-  /** At most this many events, oldest first. */
+  /** Capability eventsBefore: read backwards. Returns the newest limit events with afterSeq < seq < beforeSeq, in seq order; more is true when older ones remain (then page again with beforeSeq set to the result's firstSeq). The log is read backwards only as far as those events reach. */
+  beforeSeq?: number | null;
+  /** Capability eventsBefore, with beforeSeq: fold each run of streaming fragments into one event, as session.resume does. */
+  coalesce?: boolean;
+  /** At most this many events, oldest first; with beforeSeq, the newest this many (counted after coalesce), in seq order. */
   limit?: number;
   /** Session whose saved events to read. */
   sessionId: string;
@@ -7020,6 +7024,8 @@ export interface SessionEventsResult {
     /** Turn the event happened in (1.44.0); null outside a turn and before 1.44. */
     turnId?: string | null;
   })[];
+  /** Capability eventsBefore, with beforeSeq: the lowest stored seq the page covers (a coalesced event covers the seqs of the run it folds); null when it is empty. The next older page ends below it. */
+  firstSeq?: number | null;
   /** The session's newest saved seq when the call was answered; with more false, the events returned reach it. */
   lastSeq?: number;
   /** True when events past the last one returned exist. */
@@ -7526,7 +7532,7 @@ export interface SessionResumeParams {
   afterSeq?: number | null;
   /** Capability resumeCoalesce: each run of consecutive message.delta (or message.reasoning) events of one finished turn and step is replayed as one event of that kind whose text is the run's text joined (reasoning keeps the run's last chars) and whose seq and ts are the run's last. The running turn's events are replayed as stored. A long session's replay shrinks from hundreds of thousands of events to a few thousand. */
   coalesce?: boolean;
-  /** Capability resumeLimit: replay only the newest this many events after afterSeq (counted after coalesce). The result's more is true when older ones were left out; read them with session.events (afterSeq up to the result's firstSeq). Omitted replays every event after afterSeq. */
+  /** Capability resumeLimit: replay only the newest this many events after afterSeq (counted after coalesce). The result's more is true when older ones were left out; read them with session.events {beforeSeq: the result's firstSeq} (capability eventsBefore). Omitted replays every event after afterSeq. */
   limit?: number | null;
   /** The client's UI language as a BCP 47 tag (1.7.0), as on session.create. Kept in memory only, so a client re-sends it after a daemon restart; omitted leaves the session's current locale. */
   locale?: string | null;

@@ -740,6 +740,26 @@ async def session_events_handler(
     # The newest seq first, and the page capped at it: an event written in
     # between is then "more", never a lastSeq the page claims to have reached.
     last_seq = await core.store.max_seq(params.sessionId)
+    if params.beforeSeq is not None:
+        # Backwards from beforeSeq, on a worker thread: the log is read only as
+        # far as the newest `limit` (folded) events reach.
+        store = core.store
+        found, older, first_seq = await asyncio.to_thread(
+            lambda: store.replay_sync(
+                params.sessionId,
+                params.afterSeq,
+                coalesce=params.coalesce,
+                limit=params.limit,
+                before_seq=params.beforeSeq,
+            )
+        )
+        return SessionEventsResult(
+            sessionId=params.sessionId,
+            events=[SessionEvent.model_validate(event) for event in found],
+            more=older,
+            lastSeq=last_seq,
+            firstSeq=first_seq,
+        )
     events, more = await core.store.events_page(
         params.sessionId, params.afterSeq, params.limit, up_to=last_seq
     )
