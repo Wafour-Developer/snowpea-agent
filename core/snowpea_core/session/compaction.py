@@ -721,12 +721,22 @@ async def compact_session(
     """
     reason = reason or ("auto" if auto else "manual")
     keep_last = _keep_last(core)
+    if getattr(session, "role", None) == "jarvis":
+        # M90 review H2: the running turn's untrusted messages are tagged first, so
+        # the summary below is made from placeholders for them, never their text.
+        from snowpea_core.jarvis import taint
+
+        taint.seal(session)
     messages = session.history.snapshot()
     before = estimate_messages(messages)
     boundary = split_index(messages, keep_last)
     head, tail = messages[:boundary], messages[boundary:]
     if not head:
         return CompactionResult(before=before, after=before, kept=len(tail))
+    if any(getattr(m, "untrusted", None) for m in head):
+        from snowpea_core.jarvis import taint
+
+        head = taint.redact_all(head)
     # A skill_view body the model is still acting on stays whole; an older one
     # becomes a pointer, so the model knows to reload rather than believing it
     # still has instructions it cannot see (M15 §B3).

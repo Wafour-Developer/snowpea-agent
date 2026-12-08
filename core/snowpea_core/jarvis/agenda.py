@@ -89,6 +89,38 @@ CREATE TABLE IF NOT EXISTS agenda_state (
 """
 
 
+def watch_key(watch: dict[str, Any] | None) -> str:
+    """A watch's condition without what checking it learned (``state``)."""
+    spec = {k: v for k, v in (watch or {}).items() if k != "state"}
+    return json.dumps(spec, sort_keys=True, ensure_ascii=False)
+
+
+def probe_refusal(watch: dict[str, Any] | None, actionable: bool, profile: str) -> str | None:
+    """Why Jarvis's item may not carry this read probe (M90 review §6), or ``None``.
+
+    A probe is an authenticated call out of the daemon: it needs an item that may
+    act (never one made after reading untrusted content) and a tool profile that
+    reads exactly that server (``read:<server>``, the profile of an ``mcp`` item).
+    """
+    try:
+        cond = watch_spec.parse(watch)
+    except watch_spec.WatchError:
+        return None  # _normalize reports a malformed watch
+    if not isinstance(cond, watch_spec.ProbeWatch):
+        return None
+    if not actionable:
+        return ("an item made after reading untrusted content cannot call out: no read "
+                "probe on it (ask the person to set one up)")
+    try:
+        kind, names = tool_profiles.parse(profile)
+    except tool_profiles.ProfileError:
+        kind, names = "none", []
+    if kind != "read" or cond.server not in names:
+        return (f"a read probe of {cond.server} needs an item whose tools read that server "
+                f"(kind mcp gives read:{cond.server}); this one has {profile}")
+    return None
+
+
 @dataclass
 class SyncOutcome:
     """What a server write to the agenda did (§18.11)."""
@@ -255,11 +287,14 @@ class AgendaStore:
     @staticmethod
     def _save(
         db: sqlite3.Connection, item: AgendaItem, operation: AgendaOperation,
-        note: str | None, ledger_ids: list[str],
+        note: str | None, ledger_ids: list[str], untrusted: bool = False,
     ) -> None:
         entry = AgendaHistoryEntry(
             at=item.editedAt, by=item.editedBy, operation=operation, status=item.status,
             note=note[:2000] if note is not None else None, ledgerIds=ledger_ids,
+            # M90 review H3: a note written in a turn that read untrusted content keeps
+            # that provenance; the item is shown as untrusted content from then on.
+            untrusted=True if untrusted and note else None,
         )
         columns = item.model_dump(exclude={"paused", "history"})
         if item.watch is not None:
@@ -314,6 +349,12 @@ class AgendaStore:
                 profile = tool_profiles.narrow(profile, tools)
             except tool_profiles.ProfileError as exc:
                 raise AgendaError(str(exc)) from exc
+        if actor == "jarvis":
+            # M90 review §6: Jarvis's probe needs an item that may act and a profile
+            # that reads that very server.
+            why = probe_refusal(fields.get("watch"), bool(fields["actionable"]), profile)
+            if why is not None:
+                raise AgendaError(why)
         with self._transaction(write=True) as db:
             now = self.clock.now()
             self._normalize(fields, now, actor)
@@ -339,10 +380,31 @@ class AgendaStore:
                     raise AgendaError(
                         f"Jarvis may create at most {DAILY_LIMIT} agenda items per UTC day"
                     )
-            self._save(db, item, "create", params.note, params.ledgerIds)
+            self._save(db, item, "create", params.note, params.ledgerIds,
+                       untrusted=actor == "jarvis" and tainted)
             if ref is not None:
                 db.execute("UPDATE agenda_items SET ref = ? WHERE id = ?", (ref, item.id))
+            if actor == "person" and item.watch is not None:
+                self._consent(db, item.id, item.watch)
             return item
+
+    # -- probe consent (M90 review §6) -------------------------------------------------
+
+    @staticmethod
+    def _consent(db: sqlite3.Connection, item_id: str, watch: dict[str, Any]) -> None:
+        """The person set this watch themselves: their consent to exactly this probe."""
+        db.execute(
+            "INSERT INTO agenda_state (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (f"watch.person.{item_id}", json.dumps(watch_key(watch))),
+        )
+
+    def person_set_watch(self, item: AgendaItem) -> bool:
+        """The item's current watch is one the person set (not one Jarvis made)."""
+        if item.watch is None:
+            return False
+        stored = self.state_get(f"watch.person.{item.id}")
+        return stored is not None and stored == watch_key(item.watch)
 
     # -- server writes: derived items, mirrors, the todo import (§18.11) ---------
 
@@ -361,12 +423,16 @@ class AgendaStore:
 
     def watch_touch(
         self, item_id: str, *, watch: dict[str, Any], note: str | None = None, due: bool = False,
+        expect: dict[str, Any] | None = None,
     ) -> AgendaItem | None:
         """Record what a watch learned; with ``due`` the item is due now.
 
         Only the ``watch`` column and ``nextCheckAt`` change.  ``editedAt`` and
         ``editedBy`` stay, so a person's edit is still the latest edit and still wins.
-        The history gets a line only when there is a ``note``.
+        The history gets a line only when there is a ``note``.  ``expect`` (M90
+        review §6): the watch the result was learned for; when the stored condition
+        is no longer that one (the person replaced or removed it meanwhile), nothing
+        is written.
         """
         if len(json.dumps(watch, ensure_ascii=False)) > WATCH_LIMIT:
             raise AgendaError(f"watch is longer than {WATCH_LIMIT} characters")
@@ -374,6 +440,10 @@ class AgendaStore:
             row = db.execute("SELECT * FROM agenda_items WHERE id = ?", (item_id,)).fetchone()
             if row is None or row["status"] in CLOSED:
                 return None
+            if expect is not None:
+                stored = json.loads(row["watch"]) if row["watch"] is not None else None
+                if stored is None or watch_key(stored) != watch_key(expect):
+                    return None
             now = iso(self.clock.now())
             db.execute(
                 "UPDATE agenda_items SET watch = ?, nextCheckAt = ? WHERE id = ?",
@@ -552,8 +622,9 @@ class AgendaStore:
             self._save(db, after, "close", note, [])
             return after
 
-    def update(self, params: JarvisAgendaUpdateParams, *, actor: AgendaActor) -> AgendaItem:
-        return self._edit(params, actor, "update")
+    def update(self, params: JarvisAgendaUpdateParams, *, actor: AgendaActor,
+               untrusted: bool = False) -> AgendaItem:
+        return self._edit(params, actor, "update", untrusted=untrusted)
 
     def narrow_tools(self, item_id: str, tools: str, *, actor: AgendaActor) -> AgendaItem:
         """M90 §18.11.2: a narrower tool profile for an item (never a wider one)."""
@@ -572,12 +643,14 @@ class AgendaStore:
             self._save(db, after, "update", f"tools narrowed to {profile}", [])
             return after
 
-    def close(self, params: JarvisAgendaCloseParams, *, actor: AgendaActor) -> AgendaItem:
+    def close(self, params: JarvisAgendaCloseParams, *, actor: AgendaActor,
+              untrusted: bool = False) -> AgendaItem:
         patch = JarvisAgendaUpdateParams(id=params.id, status="done", note=params.outcome)
-        return self._edit(patch, actor, "close")
+        return self._edit(patch, actor, "close", untrusted=untrusted)
 
     def _edit(
         self, params: JarvisAgendaUpdateParams, actor: AgendaActor, operation: AgendaOperation,
+        *, untrusted: bool = False,
     ) -> AgendaItem:
         changes = params.model_dump(exclude_unset=True, exclude={"id", "note", "ledgerIds"})
         if not changes and params.note is None and not params.ledgerIds:
@@ -616,5 +689,12 @@ class AgendaStore:
             # The caps bound Jarvis; a person reopening an item wins over them.
             if actor == "jarvis" and before.createdBy == "jarvis" and reopening:
                 self._check_open_caps(db, after)
-            self._save(db, after, operation, params.note, params.ledgerIds)
+            self._save(db, after, operation, params.note, params.ledgerIds,
+                       untrusted=actor == "jarvis" and untrusted)
+            if actor == "person" and "watch" in changes:
+                if after.watch is None:
+                    db.execute("DELETE FROM agenda_state WHERE key = ?",
+                               (f"watch.person.{after.id}",))
+                else:
+                    self._consent(db, after.id, after.watch)
             return after

@@ -661,10 +661,14 @@ def build_messages(
     # Local import: ``session/compaction.py`` imports this function.
     from snowpea_core.session import compaction
 
+    raw = session.history.snapshot()
+    if getattr(session, "role", None) == "jarvis":
+        # M90 review H2: what earlier turns read from untrusted sources is withheld.
+        from snowpea_core.jarvis import taint
+
+        raw = taint.request_view(session, raw)
     # The turn context rejoins the user's words here, and only here.
-    history = compaction.pair_tool_results(
-        [with_turn_context(m) for m in session.history.snapshot()]
-    )
+    history = compaction.pair_tool_results([with_turn_context(m) for m in raw])
     history = compaction.cap_single_results(
         history, compaction.window_for(core, session) or session.context_window
     )

@@ -2915,6 +2915,8 @@ export interface JarvisAgendaCloseResult {
     operation: "create" | "update" | "close";
     /** The status after the change. */
     status: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+    /** M90: Jarvis wrote this note after reading untrusted content (mail, MCP results, agent output); it is shown to Jarvis as untrusted from then on. */
+    untrusted?: boolean | null;
   })[];
   id: string;
   jobId?: string | null;
@@ -2974,6 +2976,8 @@ export interface JarvisAgendaCreateResult {
     operation: "create" | "update" | "close";
     /** The status after the change. */
     status: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+    /** M90: Jarvis wrote this note after reading untrusted content (mail, MCP results, agent output); it is shown to Jarvis as untrusted from then on. */
+    untrusted?: boolean | null;
   })[];
   id: string;
   jobId?: string | null;
@@ -3018,6 +3022,8 @@ export interface JarvisAgendaGetResult {
     operation: "create" | "update" | "close";
     /** The status after the change. */
     status: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+    /** M90: Jarvis wrote this note after reading untrusted content (mail, MCP results, agent output); it is shown to Jarvis as untrusted from then on. */
+    untrusted?: boolean | null;
   })[];
   id: string;
   jobId?: string | null;
@@ -3066,6 +3072,8 @@ export interface JarvisAgendaListResult {
       operation: "create" | "update" | "close";
       /** The status after the change. */
       status: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+      /** M90: Jarvis wrote this note after reading untrusted content (mail, MCP results, agent output); it is shown to Jarvis as untrusted from then on. */
+      untrusted?: boolean | null;
     })[];
     id: string;
     jobId?: string | null;
@@ -3125,6 +3133,8 @@ export interface JarvisAgendaUpdateResult {
     operation: "create" | "update" | "close";
     /** The status after the change. */
     status: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+    /** M90: Jarvis wrote this note after reading untrusted content (mail, MCP results, agent output); it is shown to Jarvis as untrusted from then on. */
+    untrusted?: boolean | null;
   })[];
   id: string;
   jobId?: string | null;

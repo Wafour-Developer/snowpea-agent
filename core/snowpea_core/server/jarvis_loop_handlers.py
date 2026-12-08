@@ -30,9 +30,12 @@ async def loop_status_handler(
 
 
 async def loop_run_handler(
-    _conn: RpcConnection, _params: JarvisLoopRunParams, core: Core,
+    conn: RpcConnection, _params: JarvisLoopRunParams, core: Core,
 ) -> JarvisLoopRunResult:
-    started, reason = service_of(core).loop.request_run()
+    from snowpea_core.server import person_gate
+
+    # M90 review §9: the review runs for the person who asked, under their ceiling.
+    started, reason = service_of(core).loop.request_run(who=person_gate.snapshot(conn))
     return JarvisLoopRunResult(started=started, reason=reason)
 
 

@@ -771,14 +771,16 @@ class JarvisService:
             return None
         task = getattr(session, "turn_task", None)
         busy = task is not None and not task.done()
-        if busy and not own and not self._own_wake(session, text,
-                                                   asks=listener is not None):
+        # M90 review §9: a wake caused by someone (a "run now", a scheduled job's
+        # creator) never joins a running turn: it would run under that turn's caller.
+        if busy and not own and who is None and not self._own_wake(
+                session, text, asks=listener is not None):
             session.pending_notices.append(text)
             from snowpea_core.session.notices import schedule_persist
 
             schedule_persist(self.core, session)
             return False
-        if busy and listener is None and self._fold_wake(session, text):
+        if busy and listener is None and who is None and self._fold_wake(session, text):
             return True
         if listener is not None:
             self.core.hub.subscribe(listener, session.id)

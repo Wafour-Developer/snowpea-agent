@@ -151,6 +151,8 @@ def message_to_json(message: ChatMessage) -> dict[str, Any]:
         data["turn_context"] = message.turn_context
     if message.source:
         data["source"] = dict(message.source)
+    if message.untrusted:
+        data["untrusted"] = str(message.untrusted)
     return data
 
 
@@ -203,6 +205,7 @@ def message_from_json(role: str, data: dict[str, Any]) -> ChatMessage:
         snapshot_tab=str(data["snapshot_tab"]) if data.get("snapshot_tab") else None,
         turn_context=turn_context,
         source=_source_from(data.get("source")),
+        untrusted=str(data["untrusted"])[:200] if data.get("untrusted") else None,
     )
 
 

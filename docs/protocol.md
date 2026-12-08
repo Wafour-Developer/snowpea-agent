@@ -1937,7 +1937,7 @@ Mark an agenda item done with an optional outcome. Local person only (jarvisAgen
 | `dueAt` | `string \| null` | no |  |
 | `editedAt` | `string` | yes |  |
 | `editedBy` | `"person" \| "jarvis"` | yes |  |
-| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; })[]` | no |  |
+| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; untrusted?: boolean \| null; })[]` | no |  |
 | `id` | `string` | yes |  |
 | `jobId` | `string \| null` | no |  |
 | `kind` | `"project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other"` | no |  |
@@ -1987,7 +1987,7 @@ Create a person-owned agenda item. Local person only (jarvisAgenda).
 | `dueAt` | `string \| null` | no |  |
 | `editedAt` | `string` | yes |  |
 | `editedBy` | `"person" \| "jarvis"` | yes |  |
-| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; })[]` | no |  |
+| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; untrusted?: boolean \| null; })[]` | no |  |
 | `id` | `string` | yes |  |
 | `jobId` | `string \| null` | no |  |
 | `kind` | `"project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other"` | no |  |
@@ -2025,7 +2025,7 @@ Get one agenda item and its history. People only, a remote web login too (jarvis
 | `dueAt` | `string \| null` | no |  |
 | `editedAt` | `string` | yes |  |
 | `editedBy` | `"person" \| "jarvis"` | yes |  |
-| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; })[]` | no |  |
+| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; untrusted?: boolean \| null; })[]` | no |  |
 | `id` | `string` | yes |  |
 | `jobId` | `string \| null` | no |  |
 | `kind` | `"project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other"` | no |  |
@@ -2057,7 +2057,7 @@ List agenda items, including paused items. People only, a remote web login too (
 
 | field | type | required | description |
 |---|---|---|---|
-| `items` | `({ action?: "follow_up" \| "ask_agent" \| "ask_person" \| "watch" \| "report" \| "digest" \| "remind" \| "prepare" \| "person_task" \| "run" \| "propose"; actionable?: boolean; createdAt: string; createdBy: "person" \| "jarvis"; detail?: string; dueAt?: string \| null; editedAt: string; editedBy: "person" \| "jarvis"; history?: ({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; })[]; id: string; jobId?: string \| null; kind?: "project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other"; nextCheckAt?: string \| null; paused?: boolean; project?: string \| null; sessionId?: string \| null; source: "person" \| "jarvis" \| "loop" \| "request" \| "briefing" \| "schedule" \| "calendar" \| "mail" \| "news" \| "mcp"; status?: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; title: string; tools?: string; watch?: Record<string, unknown> \| null; })[]` | yes |  |
+| `items` | `({ action?: "follow_up" \| "ask_agent" \| "ask_person" \| "watch" \| "report" \| "digest" \| "remind" \| "prepare" \| "person_task" \| "run" \| "propose"; actionable?: boolean; createdAt: string; createdBy: "person" \| "jarvis"; detail?: string; dueAt?: string \| null; editedAt: string; editedBy: "person" \| "jarvis"; history?: ({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; untrusted?: boolean \| null; })[]; id: string; jobId?: string \| null; kind?: "project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other"; nextCheckAt?: string \| null; paused?: boolean; project?: string \| null; sessionId?: string \| null; source: "person" \| "jarvis" \| "loop" \| "request" \| "briefing" \| "schedule" \| "calendar" \| "mail" \| "news" \| "mcp"; status?: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; title: string; tools?: string; watch?: Record<string, unknown> \| null; })[]` | yes |  |
 
 ### `jarvis.agenda.update`
 
@@ -2097,7 +2097,7 @@ Edit an agenda item or append a note. Local person only (jarvisAgenda).
 | `dueAt` | `string \| null` | no |  |
 | `editedAt` | `string` | yes |  |
 | `editedBy` | `"person" \| "jarvis"` | yes |  |
-| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; })[]` | no |  |
+| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; untrusted?: boolean \| null; })[]` | no |  |
 | `id` | `string` | yes |  |
 | `jobId` | `string \| null` | no |  |
 | `kind` | `"project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other"` | no |  |

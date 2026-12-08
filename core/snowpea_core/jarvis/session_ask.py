@@ -274,6 +274,7 @@ def _busy(session: Any) -> bool:
 
 def _start_status(service: JarvisService, session: Any, question: str, who: Any) -> str:
     from snowpea_core.agent import loop as agent_loop
+    from snowpea_core.jarvis import tools as jt
 
     text = STATUS_PREFIX + question
     return agent_loop.start_turn(
@@ -287,6 +288,8 @@ def _start_status(service: JarvisService, session: Any, question: str, who: Any)
         surface="jarvis",
         who=who if getattr(who, "kind", "none") != "none" else None,
         no_tools=True,
+        # M90 review §7: a queued status turn is checked again when it starts.
+        precheck=jt.queued_precheck(service, session.id, who, status=True, via=None),
     )
 
 
@@ -305,16 +308,16 @@ async def _answer_of(service: JarvisService, session: Any, start: Any) -> tuple[
     return str(listener.turn_id), listener.reply, listener.done.is_set()
 
 
-async def _revalidate(service: JarvisService, session_id: str) -> Any:
+async def _revalidate(service: JarvisService, session_id: str, who: Any = None) -> Any:
     """The target again, right before a waiting ask starts (the person may have
-    taken the session over, hidden its project or switched Jarvis off there)."""
+    taken the session over, hidden its project or switched Jarvis off there, or the
+    caller's ceiling may not allow it any more — review §7)."""
     from snowpea_core.jarvis import tools as jt
 
-    target = await jt._target(service, session_id, read=True)
-    jt._not_paused(service, target.session_id)
-    if service.budget_exhausted() or service.loop.share_spent():
-        raise jt.Refused("budget spent")
-    return target
+    why = await jt.queued_precheck(service, session_id, who, status=True, via=None)()
+    if why is not None:
+        raise jt.Refused(why)
+    return await jt._target(service, session_id, read=True)
 
 
 async def _wait_idle_then_ask(
@@ -334,7 +337,7 @@ async def _wait_idle_then_ask(
         if _busy(session):
             continue
         try:
-            await _revalidate(service, session_id)
+            await _revalidate(service, session_id, who)
         except jt.Refused as exc:
             log.info("dropped Jarvis's waiting status question to %s: %s", session_id, exc)
             return
@@ -444,7 +447,7 @@ async def _external_send(service: JarvisService, key: str, question: str) -> str
 
 
 async def _external_wait(service: JarvisService, ctx: Any, key: str, question: str,
-                         wait_sec: float) -> None:
+                         wait_sec: float, via: str = "delegation") -> None:
     from snowpea_core.jarvis import external
     from snowpea_core.jarvis import tools as jt
 
@@ -457,6 +460,12 @@ async def _external_wait(service: JarvisService, ctx: Any, key: str, question: s
             found, row = await external.target(service, key)
             jt._not_paused(service, found.session_id)
             _external_checks(service, ctx, found, row, authorize=False)
+            if via == "delegation":
+                # M90 review §7: an ask allowed through delegation is sent only while
+                # that delegation still stands (the CLI keeps its tools).
+                effective = service.engine.effective(found.session_id, found.project)
+                if effective.grant is None and effective.level != "full":
+                    raise jt.Refused("the delegation it was asked under has ended")
             if service.budget_exhausted() or service.loop.share_spent():
                 raise jt.Refused("budget spent")
             if row.get("status") == "running":
@@ -488,7 +497,8 @@ async def _external_ask(
         turn_id = await _external_send(service, target.session_id, question)
     if turn_id is None:
         task = asyncio.ensure_future(
-            _external_wait(service, ctx, target.session_id, question, wait_sec)
+            _external_wait(service, ctx, target.session_id, question, wait_sec,
+                           via="person" if jt.human_turn(ctx.session) else "delegation")
         )
         service.asks.waiting(target.session_id, task)
         return jt._result(

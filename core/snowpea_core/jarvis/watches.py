@@ -105,9 +105,32 @@ def confirmed_servers(service: Any) -> set[str]:
     return {str(name) for name in value} if isinstance(value, list) else set()
 
 
-def needs_confirmation(item: AgendaItem) -> bool:
-    """Jarvis made the probe and no person has touched the item since."""
-    return item.createdBy == "jarvis" and not any(entry.by == "person" for entry in item.history)
+def needs_confirmation(item: AgendaItem, store: Any = None) -> bool:
+    """The probe is not the person's own: it needs the server's one-press confirmation.
+
+    M90 review §6: consent is explicit — the person set this very watch (made the
+    item with it, or put it there in an edit; ``AgendaStore.person_set_watch``).
+    An unrelated person edit of a Jarvis item (a note, a new due time) is not.
+    """
+    if store is not None and getattr(store, "person_set_watch", None) is not None:
+        return not store.person_set_watch(item)
+    return item.createdBy != "person"
+
+
+def probe_eligible(item: AgendaItem) -> str | None:
+    """Why ``item``'s probe may not run (or be proposed), or ``None`` (§6).
+
+    Checked when the probe is about to be proposed and again right before every
+    call: the item may act, and its effective tool profile reads that server — a
+    person's own watch excepted, since the person set it.
+    """
+    from snowpea_core.jarvis.agenda import probe_refusal
+
+    if item.status in ("done", "dropped") or item.paused:
+        return "the item is closed or hidden"
+    if item.createdBy == "person":
+        return None if item.actionable else "the item cannot act"
+    return probe_refusal(item.watch, item.actionable, item.tools)
 
 
 def _prepare(service: JarvisService, args: dict[str, Any]) -> Draft:
@@ -245,7 +268,7 @@ class Watches:
             state["met"] = met
             state["checkedAt"] = iso(now)
             store.watch_touch(item.id, watch={**watch, "state": state},
-                              note=what if met else None, due=met)
+                              note=what if met else None, due=met, expect=watch)
             if met:
                 report.changed.append(item.id)
         return report
@@ -275,7 +298,9 @@ class Watches:
                 continue
             if not isinstance(cond, watch_spec.ProbeWatch):
                 continue
-            if needs_confirmation(item) and cond.server not in confirmed:
+            if probe_eligible(item) is not None:
+                continue  # never called, never proposed (§6)
+            if needs_confirmation(item, service.agenda) and cond.server not in confirmed:
                 report.unconfirmed += 1
                 waiting.setdefault(cond.server, (item, cond))
                 continue
@@ -294,6 +319,10 @@ class Watches:
 
         async def run(pair: tuple[AgendaItem, watch_spec.ProbeWatch]) -> tuple[str, str | None]:
             async with gate:
+                # Re-read right before the call: the person may have changed or
+                # removed the watch, or closed the item, while others ran (§6).
+                if not self._still_eligible(pair[0]):
+                    return ("skipped", None)
                 return await self._probe(pair[1])
 
         results = await asyncio.gather(*(run(pair) for pair in batch), return_exceptions=True)
@@ -302,9 +331,29 @@ class Watches:
                 if isinstance(result, asyncio.CancelledError):
                     raise result
                 result = ("failed", "error")
+            if result[0] == "skipped":
+                continue
             report.probed += 1
             self._record(item, result, now, report)
         return report
+
+    def _still_eligible(self, item: AgendaItem) -> bool:
+        from snowpea_core.jarvis.agenda import watch_key
+
+        try:
+            fresh = self.service.agenda.get(item.id, actor="jarvis")
+        except AgendaNotFound:
+            return False
+        if watch_key(fresh.watch) != watch_key(item.watch) or probe_eligible(fresh) is not None:
+            return False
+        try:
+            cond = watch_spec.parse(fresh.watch)
+        except watch_spec.WatchError:
+            return False
+        if not isinstance(cond, watch_spec.ProbeWatch):
+            return False
+        return not needs_confirmation(fresh, self.service.agenda) or (
+            cond.server in confirmed_servers(self.service))
 
     async def _probe(self, cond: watch_spec.ProbeWatch) -> tuple[str, str | None]:
         """``("ok", hash)`` or ``("failed", why)`` where why is one of a few fixed words."""
@@ -349,7 +398,11 @@ class Watches:
             if state.get("failed") is not True:
                 note, due = f"watch: the probe failed ({result[1]})", True
             state["failed"] = True
-        store.watch_touch(item.id, watch={**watch, "state": state}, note=note, due=due)
+        # Written back only onto the same watch: one the person replaced or removed
+        # during the call stays as the person left it (§6).
+        if store.watch_touch(item.id, watch={**watch, "state": state}, note=note, due=due,
+                             expect=watch) is None:
+            return
         if due:
             report.changed.append(item.id)
 
@@ -361,8 +414,8 @@ class Watches:
         if before is not None and mono - before < ASK_GAP_SEC:
             return
         session = service.session()
-        if session is None:
-            return
+        if session is None or probe_eligible(item) is not None:
+            return  # a tainted or narrowed item never raises the consent card (§6)
         self._asked[server] = mono
         desk = proposals.desk_of(service)
         with contextlib.suppress(ProposalRefused):

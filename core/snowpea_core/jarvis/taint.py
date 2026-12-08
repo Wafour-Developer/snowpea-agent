@@ -109,10 +109,16 @@ def classify(source: str) -> tuple[str, str] | None:
     """``("content", source)``, ``("agent", session id)`` or ``None`` (does not taint)."""
     text = str(source or "").strip()
     low = text.lower()
+    if low.startswith("agents:"):
+        # Several sessions' text in one block (a project's commits): all of them,
+        # space-separated (a fence source keeps no commas).
+        idents = ",".join(i for i in re.split(r"[\s,]+", text[7:]) if i)
+        return ("agent", idents) if idents else ("content", "agent output (unattributed)")
     for prefix in AGENT_PREFIXES:
         if low.startswith(prefix):
             ident = text[len(prefix):].strip()
-            return ("agent", ident) if ident else None
+            # Agent text of no known session is attributed to nobody: it restricts.
+            return ("agent", ident) if ident else ("content", "agent output (unattributed)")
     if low.startswith(CONTENT_PREFIXES):
         return ("content", text[:80])
     return None
@@ -125,22 +131,28 @@ def _nonce() -> str:
 
 
 def scan(text: Any) -> Taint:
-    """The tainting fences in ``text`` (only fences with the daemon's own nonce count)."""
+    """The tainting fences in ``text``.
+
+    A fence with this daemon's nonce is classified by its source.  A fence with
+    any other nonce — a report or a notice an earlier daemon stored (review H2)
+    — is *content*, whatever it says it is: such a fence can only restrict,
+    never attribute text to a session and so permit acting toward it.
+    """
     found = Taint()
     body = str(text or "")
     if "<untrusted" not in body:
         return found
     nonce = _nonce()
     for match in _FENCE_OPEN.finditer(body):
-        if match.group(2) != nonce:
-            continue
         kind = classify(match.group(1))
         if kind is None:
             continue
-        if kind[0] == "content":
+        if match.group(2) != nonce:
+            found.content.add("stored untrusted content")
+        elif kind[0] == "content":
             found.content.add(kind[1])
         else:
-            found.agents.add(kind[1])
+            found.agents.update(i for i in kind[1].split(",") if i)
     return found
 
 
@@ -228,6 +240,120 @@ def tainted(session: Any, turn_id: str | None = None) -> bool:
     return bool(turn) and turn in (getattr(session, "tainted_turns", None) or ())
 
 
+# ---------------------------------------------------------------------------
+# provenance in the history (review H2)
+# ---------------------------------------------------------------------------
+#
+# A tainted turn's own messages — the wake that carried a digest, the tool
+# results, the notices and Jarvis's own words written after reading — are
+# tagged ``ChatMessage.untrusted`` (persisted with the message).  Later turns
+# never see their text: :func:`request_view` puts a placeholder in their place,
+# and compaction summarises them only as placeholders (:func:`redact_all`).
+# So untrusted text reaches the model only in the turn that read it, and that
+# turn is the one the action gate refuses.  The person's own words in a turn
+# stay visible: they are not untrusted.
+
+#: What a withheld message says instead of its text.
+WITHHELD = ("[withheld: this earlier message held untrusted content ({label}); it is not "
+            "shown again. Read the source again if you need it — that read marks the turn "
+            "that does it.]")
+
+
+def begin_turn(session: Any, turn_id: str | None) -> None:
+    """The Jarvis session starts ``turn_id``: remember what its history held before."""
+    history = getattr(session, "history", None)
+    messages = getattr(history, "messages", None)
+    if not turn_id or messages is None:
+        return
+    with contextlib.suppress(AttributeError, TypeError):
+        session.turn_history_base = (str(turn_id), {id(m) for m in messages})
+
+
+def _base(session: Any) -> tuple[str | None, set[int] | None]:
+    base = getattr(session, "turn_history_base", None)
+    if not isinstance(base, tuple) or len(base) != 2:
+        return None, None
+    return base[0], base[1]
+
+
+def _persons_words(session: Any, turn: str, message: Any) -> bool:
+    """A message the person typed (their prompt or steer in their own turn)."""
+    if getattr(message, "role", None) != "user":
+        return False
+    src = getattr(message, "source", None) or {}
+    if src.get("form") == "steer":
+        return src.get("producer") == "user"
+    if src:
+        return False
+    return (getattr(session, "turn_origins", None) or {}).get(turn) == "human"
+
+
+def seal(session: Any) -> int:
+    """Tag the running turn's new messages when the turn is tainted; returns how
+    many were tagged.  Called before every history write (``persist_history``)."""
+    turn, base = _base(session)
+    if not turn or base is None or not tainted(session, turn):
+        return 0
+    history = getattr(session, "history", None)
+    messages = list(getattr(history, "messages", None) or [])
+    label = of_turn(session, turn).describe()[:160] or "untrusted content"
+    tagged = 0
+    rewrite = False
+    persisted = int(getattr(session, "history_persisted_len", 0) or 0)
+    for index, message in enumerate(messages):
+        if id(message) in base or getattr(message, "untrusted", None):
+            continue
+        if _persons_words(session, turn, message):
+            continue
+        if (getattr(message, "source", None) or {}).get("form") == "summary":
+            continue  # made from withheld text only (compaction seals first)
+        message.untrusted = label
+        tagged += 1
+        if index < persisted:
+            rewrite = True
+    if rewrite:
+        mark = getattr(history, "mark_rewritten", None)
+        if callable(mark):
+            mark()  # rows already written get their tag too
+    return tagged
+
+
+def _withheld(message: Any) -> Any:
+    from dataclasses import replace
+
+    from snowpea_core.providers.base import ToolCall
+
+    text = WITHHELD.format(label=str(getattr(message, "untrusted", "") or "untrusted"))
+    calls = getattr(message, "tool_calls", None)
+    return replace(
+        message, content=text, turn_context=None, reasoning=None,
+        tool_calls=[ToolCall(id=c.id, name=c.name, arguments={}) for c in calls] if calls
+        else calls,
+    )
+
+
+def request_view(session: Any, messages: list[Any]) -> list[Any]:
+    """``messages`` as a request of ``session`` may show them: untrusted ones from
+    earlier turns withheld.  The running turn's own messages stay whole."""
+    if not any(getattr(m, "untrusted", None) for m in messages):
+        return messages
+    turn, base = _base(session)
+    current = getattr(session, "current_turn", None)
+    older = base if (turn and turn == current and base is not None) else None
+    out = []
+    for message in messages:
+        if getattr(message, "untrusted", None) and (older is None or id(message) in older):
+            out.append(_withheld(message))
+        else:
+            out.append(message)
+    return out
+
+
+def redact_all(messages: list[Any]) -> list[Any]:
+    """Every untrusted message withheld (what a compaction may summarise)."""
+    return [_withheld(m) if getattr(m, "untrusted", None) else m for m in messages]
+
+
 #: Agenda sources whose titles and details come from other people's content.
 DERIVED_AGENDA_SOURCES = frozenset({"mail", "calendar", "news", "mcp"})
 
@@ -241,6 +367,13 @@ def agenda_source(items: Iterable[Any]) -> str:
                       else getattr(item, "actionable", True))
         if source in DERIVED_AGENDA_SOURCES or actionable is False:
             return "agenda:content"
+        history = (item.get("history") if isinstance(item, dict)
+                   else getattr(item, "history", None)) or []
+        for entry in history:
+            flag = entry.get("untrusted") if isinstance(entry, dict) else getattr(
+                entry, "untrusted", None)
+            if flag:
+                return "agenda:content"  # a note written after reading untrusted content
     return "agenda"
 
 
@@ -271,10 +404,11 @@ def refusal(session: Any, action: str, targets: Iterable[str] = ()) -> str | Non
                 "Tell the person instead")
     if action in AGENT_ACTIONS:
         wanted = {str(t) for t in targets if t}
-        # Decision B: after reading agent output, only the SAME session(s) whose
-        # output this turn read may be answered, prompted or asked — never another.
+        # Decision B: after reading agent output, only the SAME session whose output
+        # this turn read may be answered, prompted or asked — never another, and not
+        # even that one once another session's words were read too (review H1).
         if (not taint.content and AGENT_READ_ALLOWS_SAME_SESSION and wanted
-                and wanted <= taint.agents):
+                and taint.agents <= wanted):
             return None
         return (f"{why} answering or instructing an agent. The request goes to the person; "
                 "answer agents in a turn that read nothing else (you are woken separately "

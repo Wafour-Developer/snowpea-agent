@@ -10779,6 +10779,13 @@ class AgendaHistoryEntry(Payload):
     status: AgendaStatus = Field(description="The status after the change.")
     note: str | None = Field(default=None, description="A check, note or outcome.")
     ledgerIds: list[str] = Field(default_factory=list, description="Related ledger records.")
+    untrusted: bool | None = Field(
+        default=None,
+        description=(
+            "M90: Jarvis wrote this note after reading untrusted content (mail, MCP "
+            "results, agent output); it is shown to Jarvis as untrusted from then on."
+        ),
+    )
 
 
 class AgendaItem(Payload):

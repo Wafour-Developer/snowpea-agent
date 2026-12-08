@@ -110,14 +110,17 @@ async def agenda_update(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     rest = JarvisAgendaUpdateParams.model_validate(params.model_dump(exclude={"tools"},
                                                                      exclude_unset=True))
     if rest.model_dump(exclude_unset=True, exclude={"id"}) or item is None:
-        item = service.agenda.update(rest, actor="jarvis")
+        # M90 review H3: a note written after reading untrusted content keeps that mark.
+        item = service.agenda.update(rest, actor="jarvis",
+                                     untrusted=taint.tainted(ctx.session))
     await service.agenda_changed(item)
     return _item_result(item)
 
 
 async def agenda_close(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     service = jt._service(ctx)
-    item = service.agenda.close(JarvisAgendaCloseParams.model_validate(args), actor="jarvis")
+    item = service.agenda.close(JarvisAgendaCloseParams.model_validate(args), actor="jarvis",
+                                untrusted=taint.tainted(ctx.session))
     await service.agenda_changed(item)
     return _item_result(item)
 

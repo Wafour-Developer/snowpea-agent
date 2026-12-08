@@ -628,7 +628,8 @@ async def session_list(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         return _result("no supervised sessions match", count=0)
     from snowpea_core.jarvis.overview import external_flags, row_ident
 
-    lines = ["session | project | title | status | waiting | level | last activity | digest"]
+    lines = ["session | project | title | status | waiting | level | last activity"]
+    digests: list[str] = []
     for row in rows:
         level = row.level or "-"
         if row.takenOver:
@@ -649,11 +650,15 @@ async def session_list(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
                     str(row.pendingApprovals + row.pendingQuestions),
                     level,
                     row.lastActivityAt or "-",
-                    row.digest or "-",
                 ]
             )
         )
-    return _result(fence("session-list", "\n".join(lines)), count=len(rows))
+        if row.digest:
+            # M90 review H1: each digest is that session's words, attributed to it.
+            digests.append(fence(f"agent:{row.sessionId or ident}",
+                                 f"{ident} digest: {row.digest}"))
+    return _result("\n".join([fence("session-list", "\n".join(lines)), *digests]),
+                   count=len(rows))
 
 
 def _terminal_id(args: dict[str, Any]) -> str | None:
@@ -830,10 +835,45 @@ async def project_list(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
 # ---------------------------------------------------------------------------
 
 
+def queued_precheck(service: JarvisService, session_id: str, who: Any, *, status: bool,
+                    via: str | None) -> Any:
+    """M90 review §7: what is checked again when Jarvis's queued turn in
+    ``session_id`` is about to start — exposure and the per-session switch, the
+    person's pause or takeover, the budget, the ceiling of whoever caused it and,
+    for work Jarvis was allowed through delegation, that delegation."""
+
+    async def check() -> str | None:
+        from snowpea_core.session import mode_guard
+
+        if not service.running:
+            return "Jarvis mode is off"
+        try:
+            target = await _target(service, session_id, read=status)
+            _not_paused(service, target.session_id)
+            if service.budget_exhausted() or (status and service.loop.share_spent()):
+                raise Refused("Jarvis's budget is spent")
+            session = service.core.sessions.get(target.session_id)
+            if session is not None:
+                refuse_for_cause(who, mode_guard.effective_mode(session),
+                                 getattr(service.core, "settings", None),
+                                 "starting Jarvis's queued turn")
+            if via == "delegation":
+                effective = service.engine.effective(target.session_id, target.project)
+                if effective.grant is None and effective.level != "full":
+                    raise Refused("the delegation it was sent under has ended")
+        except Refused as exc:
+            return str(exc)
+        return None
+
+    return check
+
+
 def _start(service: JarvisService, session: Any, text: str, when_busy: str | None,
-           who: Any = None) -> str:
+           who: Any = None, via: str | None = None) -> str:
     """Start (or queue) Jarvis's words in ``session``; ``who``: the cause of the
-    Jarvis turn (:func:`cause`), which the new turn carries (review 8, M-2)."""
+    Jarvis turn (:func:`cause`), which the new turn carries (review 8, M-2).
+    ``via``: how it was allowed (``person`` or ``delegation``), rechecked at the
+    start of a queued turn (review §7)."""
     from snowpea_core.agent import loop as agent_loop
 
     return agent_loop.start_turn(
@@ -846,6 +886,7 @@ def _start(service: JarvisService, session: Any, text: str, when_busy: str | Non
         origin="jarvis",
         surface="jarvis",
         who=who if getattr(who, "kind", "none") != "none" else None,
+        precheck=queued_precheck(service, session.id, who, status=False, via=via),
     )
 
 
@@ -881,7 +922,8 @@ async def session_prompt(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     from snowpea_core.session import mode_guard
 
     who = _cause_for(ctx, service, mode_guard.effective_mode(session), "prompting a session")
-    turn_id = _start(service, session, text, when_busy, who)
+    turn_id = _start(service, session, text, when_busy, who,
+                     via="person" if human_turn(ctx.session) else "delegation")
     await service.core.sessions.announce_sessions_changed("prompt", session.id)
     summary = f"asked {target.title or target.session_id}: {text}"
     service.record_decision(
@@ -1574,8 +1616,18 @@ def _next_due(item: dict[str, Any]) -> str | None:
 
 
 def _todo_actor(ctx: ToolContext) -> Any:
-    """The person's own request makes a person's to-do; anything else is Jarvis's item."""
-    return "person" if human_turn(ctx.session) else "jarvis"
+    """The person's own request makes a person's to-do; anything else is Jarvis's item.
+
+    M90 review H3: "the person's own request" is verified (a person's connection or
+    the bound chat person, no notice folded in), and never a turn that read
+    untrusted content — such a turn's to-do is Jarvis's, under its taint rules.
+    """
+    from snowpea_core.jarvis import taint
+    from snowpea_core.jarvis.proposal_tools import person_request
+
+    if taint.tainted(ctx.session):
+        return "jarvis"
+    return "person" if person_request(ctx) is not None else "jarvis"
 
 
 async def todo_add(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
@@ -1607,8 +1659,13 @@ async def todo_add(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         watch={"repeat": repeat} if repeat else None,
     )
     actor = _todo_actor(ctx)
+    from snowpea_core.jarvis import taint
+
     try:
-        item = service.agenda.create(params, actor=actor, source=actor)
+        # The same taint-aware path as agenda_add: after reading untrusted content
+        # a to-do (an acting person_task) is refused.
+        item = service.agenda.create(params, actor=actor, source=actor,
+                                     tainted=taint.tainted(ctx.session))
     except AgendaError as exc:
         raise Refused(str(exc)) from exc
     await service.agenda_changed(item)
