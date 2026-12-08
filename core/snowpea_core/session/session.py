@@ -175,6 +175,10 @@ class Session:
     #: else's words joined (security review of 1.68.0, L3): only these run with
     #: the job's grants and its mode (``scheduler.grants.scheduler_turn``).
     scheduler_turns: set[str] = field(default_factory=set)
+    #: M90 review #4: ``turn id -> job id`` of the scheduler turns running now,
+    #: so a routine run inside a named agent's session browses on the routine's
+    #: own profile (``job-<id>``), never the agent's interactive one.
+    scheduler_job_ids: dict[str, str] = field(default_factory=dict)
     #: The browser clientId whose owned job this run serves, set when the run's
     #: session is made and inherited by its children: such a session takes no
     #: outside input, and only that browser answers its approvals (1.23.0).

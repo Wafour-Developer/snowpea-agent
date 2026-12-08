@@ -224,7 +224,10 @@ PLAIN: dict[str, str] = {
         "stt.language stt.model stt.provider tts.autoSpeak tts.enabled tts.model tts.provider "
         "tts.speakAck tts.voice tts.voices.*"
     ),
-    "browser": "defaultAgent fastModel headless provider siteMemory",
+    "browser": (
+        "agents.maxSessions agents.sessionIdleMinutes defaultAgent fastModel headless "
+        "provider providerChosenBy siteMemory"
+    ),
     "checkpoints": "enabled maxBytes maxTurns scanShellWrites",
     "context": "autoCompact autoCompactPercent keepLastMessages",
     "daemon": "idleTimeoutSec keepAwake",
@@ -234,6 +237,7 @@ PLAIN: dict[str, str] = {
         "briefings.projects.[].project briefings.projects.[].schedule "
         "briefings.projects.[].sections briefings.projects.[].timezone "
         "budget.dailyTokens budget.wakesPerHour delegation.default "
+        "browser.idleMinutes browser.maxDownloadMB "
         "delegation.projectTtlHours enabled exposeBrowser external.clis.*.defaultMode "
         "external.clis.*.enabled external.enabled external.idleSec external.maxProcesses "
         "external.view "

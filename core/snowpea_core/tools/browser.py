@@ -36,10 +36,12 @@ def _policed(provider: Any) -> bool:
     return getattr(getattr(provider, "meta", None), "id", None) == "local_chromium"
 
 
-async def _url_refusal(ctx: ToolContext, url: str) -> str | None:
-    return await asyncio.to_thread(
-        url_policy.refusal, url, getattr(ctx, "session", None), getattr(ctx, "core", None)
-    )
+async def _url_refusal(ctx: ToolContext, url: str, role: str | None = None) -> str | None:
+    session, core = getattr(ctx, "session", None), getattr(ctx, "core", None)
+    if role is not None:
+        # The snowpea provider's fallback: the agent browser's policy (review #1).
+        return await asyncio.to_thread(url_policy.agent_refusal, url, session, core, role)
+    return await asyncio.to_thread(url_policy.refusal, url, session, core)
 
 
 def _can_see_images(ctx: ToolContext) -> bool:
@@ -106,16 +108,59 @@ async def _act(
         )
     provider = browser_providers.resolve_for_session(settings, session)
     notice: str | None = None
+    role: str | None = None
     if provider.meta.id == "snowpea" and forward is not None:
         # M90 §7.8: the session's headless snowpea browser, else Chromium.
         route = await provider.route(ctx)
+        if route.error:
+            return ToolResult(ok=False, error=f"{BROWSER_UNAVAILABLE}: {route.error}")
         if route.surface is not None:
+            if url:
+                # Review #11: core's own floor before the call leaves core.
+                refused = await asyncio.to_thread(
+                    url_policy.agent_refusal, url, session, ctx.core, "jarvis"
+                    if route.role == "jarvis" else "module")
+                if refused and (route.role == "jarvis" or "private" not in refused):
+                    return ToolResult(ok=False, error=refused,
+                                      meta={"code": url_policy.URL_BLOCKED})
             return await provider.forward(ctx, route, forward[0], forward[1])
-        provider, notice = route.fallback, route.notice
+        provider, notice, role = route.fallback, route.notice, route.role or "agents"
+        if role == "jarvis" and forward[0] in MUTATING_TOOLS:
+            # Without the module's action classes nothing tells a submit from a
+            # click, and every send-like step of Jarvis's is the person's (§7.4,
+            # Q8): read only on Chromium until WP7's action policy.
+            return with_notice(ToolResult(ok=False, error=(
+                f"{forward[0]} is not available to Jarvis's work on Playwright Chromium (no "
+                "action check there yet); read the page, and ask the person to act")), notice)
+        refused = await _guard_fallback(ctx, provider, role)
+        if refused:
+            return with_notice(ToolResult(ok=False, error=refused), notice)
     elif provider.meta.id == "local_chromium":
         notice = switch_notice(ctx)
-    result = await _act_on(ctx, provider, action, url=url, render=render)
+    result = await _act_on(ctx, provider, action, url=url, render=render, role=role)
     return with_notice(result, notice)
+
+
+#: Built-ins that change a page (no fallback for Jarvis's work without an action check).
+MUTATING_TOOLS = frozenset({"browser_click", "browser_type", "browser_press"})
+
+
+async def _guard_fallback(ctx: ToolContext, provider: Any, role: str) -> str | None:
+    """Review #1: Chromium as the snowpea provider's fallback follows the agent
+    browser's url policy on EVERY request of the session's context."""
+    session = ctx.session
+    core = ctx.core
+    set_guard = getattr(provider, "set_guard", None)
+    if set_guard is None:
+        return None
+    if getattr(provider, "unguarded_page", lambda _sid: False)(session.id):
+        await provider.close_session(session.id)
+
+    def guard(url: str) -> str | None:
+        return url_policy.agent_refusal(url, session, core, role)
+
+    set_guard(session.id, guard)
+    return None
 
 
 async def _act_on(
@@ -125,7 +170,10 @@ async def _act_on(
     *,
     url: str | None,
     render: Callable[[PageState], ToolResult] | None,
+    role: str | None = None,
 ) -> ToolResult:
+    """``role``: Chromium as the snowpea provider's fallback for that role's
+    session (the agent browser's policy, review #1); ``None``: the old rules."""
     settings = getattr(ctx.core, "settings", None)
     if not provider.available(settings):
         return ToolResult(
@@ -134,7 +182,7 @@ async def _act_on(
         )
     policed = _policed(provider)
     if policed and url:
-        refused = await _url_refusal(ctx, url)
+        refused = await _url_refusal(ctx, url, role)
         if refused:
             return ToolResult(ok=False, error=refused, meta={"code": url_policy.URL_BLOCKED})
     try:
@@ -152,7 +200,7 @@ async def _act_on(
     except Exception as exc:  # noqa: BLE001 - playwright raises its own Error type
         return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
     if policed and state.url and state.url != url:
-        refused = await _url_refusal(ctx, state.url)
+        refused = await _url_refusal(ctx, state.url, role)
         if refused:
             return ToolResult(
                 ok=False,
@@ -196,7 +244,15 @@ def switch_notice(ctx: ToolContext) -> str | None:
         return None
     if getattr(browser_settings, "providerChosenBy", None) == "person":
         return None
-    if browser_providers.is_browser_session(getattr(ctx, "session", None)):
+    session = getattr(ctx, "session", None)
+    if browser_providers.is_browser_session(session):
+        return None
+    # Review #12: only where a person reads it (not a routine, a worker or a
+    # session nobody is attached to), so the one offer is not used up unseen.
+    from snowpea_core.server.person_gate import is_person
+
+    conn = getattr(session, "origin_conn", None)
+    if getattr(session, "unattended", False) or conn is None or not is_person(conn):
         return None
     folder = Path(paths.home) / "browser"
     marker = folder / SWITCH_NOTICE_FILE

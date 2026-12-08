@@ -57,6 +57,14 @@ class Route:
     key: str | None = None
     fallback: Any = None
     notice: str | None = None
+    #: The call fails with this (no fallback): Jarvis's browser is off, or a
+    #: session already on the module lost it (its pages must not move).
+    error: str | None = None
+
+
+def _jarvis_browser_off(core: Any) -> bool:
+    browser = getattr(getattr(core.settings, "jarvis", None), "browser", None)
+    return getattr(browser, "provider", "auto") == "off"
 
 
 def notice_for(exc: Any, cap: int) -> str:
@@ -98,20 +106,28 @@ class SnowpeaBrowserProvider:
         session = getattr(ctx, "session", None)
         core = getattr(ctx, "core", None)
         if session is None or core is None or getattr(core, "paths", None) is None:
-            return Route(fallback=self._chromium())
-        if getattr(session, "agent_browser", None) == "chromium":
-            return Route(fallback=self._chromium())
+            return Route(fallback=self._chromium(), role="agents")
         if browser_agents.jarvis_worker(core, session):
             role, key = "jarvis", None
         else:
-            role, key = "agents", browser_agents.profile_key_for(core, session)
+            role, key = "agents", await browser_agents.profile_key_for(core, session)
+        if role == "jarvis" and _jarvis_browser_off(core):
+            # Review #1: off means no browser for Jarvis's work, not Chromium.
+            return Route(role=role, error="the Jarvis browser is off (jarvis.browser.provider)")
+        if getattr(session, "agent_browser", None) == "chromium":
+            return Route(fallback=self._chromium(), role=role)
         service = browser_agents.service_of(core)
         try:
             surface = await service.ensure(role, key, session_id=session.id)
         except browser_agents.BrowserUnavailable as exc:
+            if getattr(session, "agent_browser", None) == "module":
+                # Review #9: sticky; its tabs and refs live in that browser.
+                return Route(role=role, error=(
+                    f"the snowpea browser of this session is not available now ({exc}); "
+                    "try again shortly"))
             session.agent_browser = "chromium"
             cap = int(getattr(getattr(core.settings.browser, "agents", None), "maxSessions", 8))
-            return Route(fallback=self._chromium(), notice=notice_for(exc, cap))
+            return Route(fallback=self._chromium(), notice=notice_for(exc, cap), role=role)
         session.agent_browser = "module"
         return Route(surface=surface, role=role, key=key)
 
@@ -129,11 +145,9 @@ class SnowpeaBrowserProvider:
                 ok=False, error=f"{name}: the snowpea browser does not provide it in this build"
             )
         service = browser_agents.service_of(ctx.core)
-        service.touch(str(route.role), route.key)
-        try:
+        # Review #9: a lease for the whole call, approvals it waits on included.
+        with service.lease(str(route.role), route.key):
             return await tool.run(ctx, dict(args))
-        finally:
-            service.touch(str(route.role), route.key)
 
     # The provider interface without a session context (nothing in core calls
     # these for ``snowpea``: ``tools/browser`` routes first).  Core's own

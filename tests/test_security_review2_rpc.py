@@ -176,6 +176,7 @@ async def _params(daemon: Daemon, ide: RpcClient, tmp_path: Path) -> dict[str, d
         "jarvis.project.expose": {"root": str(project), "exposed": True},
         "jarvis.escalations.list": {}, "jarvis.escalations.dismiss": {"all": True},
         "jarvis.ledger": {}, "jarvis.delegation.list": {}, "jarvis.proposal.list": {},
+        "jarvis.browser.status": {}, "jarvis.browser.start": {}, "jarvis.browser.stop": {},
         "jarvis.onboarding.get": {}, "jarvis.onboarding.restart": {},
         "jarvis.onboarding.set": {"step": "notify", "state": "later"},
         "jarvis.delegation.set": {"scope": "session", "target": sid, "level": "staged",

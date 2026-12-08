@@ -764,6 +764,7 @@ async def session_delete_saved_handler(
     await purge_sessions_files(
         core, {sid: created.get(sid) for sid in ids}, workspace=params.deleteWorkspace
     )
+    await clear_browser_profiles(core, ids)
     if deleted:
         if params.sessionId:
             for session_id in ids:
@@ -771,6 +772,25 @@ async def session_delete_saved_handler(
         else:
             await core.sessions.announce_sessions_changed("deleted", "")
     return SessionDeleteResult(deleted=deleted)
+
+
+async def clear_browser_profiles(core: Core, keys: list[str]) -> None:
+    """M90 §7.8.9 (review #7): deleted sessions' (or a deleted routine's) browser
+    profiles go with them: the process first, then exactly browser/sessions/<key>.
+    One that cannot go now (its browser still runs) is kept in
+    browser/pending-clears.json and retried until it can."""
+    from snowpea_core import browser_agents
+
+    service = browser_agents.service_of(core)
+    for key in keys:
+        if not browser_agents.valid_key(key):
+            continue
+        try:
+            await service.clear_profile(key)
+        except browser_agents.BrowserUnavailable as exc:
+            log.warning("browser profile %s not deleted yet: %s", key, exc)
+        except Exception:  # noqa: BLE001 - the session is deleted either way
+            log.warning("could not clear the browser profile of %s", key, exc_info=True)
 
 
 async def session_delete_handler(
@@ -787,17 +807,6 @@ async def session_delete_handler(
     result = await session_delete_saved_handler(
         conn, SessionDeleteParams(sessionId=params.sessionId), core
     )
-    if result.deleted:
-        # M90 §7.8.9: a deleted root session's browser profile goes with it
-        # (its process first, then exactly browser/sessions/<id>).
-        from snowpea_core import browser_agents
-
-        if browser_agents.valid_key(params.sessionId):
-            try:
-                await browser_agents.service_of(core).clear_profile(params.sessionId)
-            except Exception:  # noqa: BLE001 - the session is deleted either way
-                log.warning("could not clear the browser profile of %s", params.sessionId,
-                            exc_info=True)
     return SessionDeleteOutcome(deleted=result.deleted)
 
 

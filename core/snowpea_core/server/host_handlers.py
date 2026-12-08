@@ -157,6 +157,7 @@ def adopt_hello(core: Core, conn: RpcConnection, params: Any) -> None:
     # else is a plain person browser.  The nonce is valid for that process's
     # whole life: every reconnect, host restart and core restart.
     conn.browser_profile_key = None
+    conn.launch_pid = None
     if params.clientKind == "browser":
         claimed = getattr(params, "hostRole", None) or "person"
         nonce = getattr(params, "launchNonce", None)
@@ -172,8 +173,20 @@ def adopt_hello(core: Core, conn: RpcConnection, params: Any) -> None:
                 log.warning("could not check a browser launch nonce", exc_info=True)
                 granted = None
             if granted is not None and granted.role == claimed:
+                # Review #3: the socket must belong to that process (or a child
+                # of it) where the OS lets core see it (Linux); a nonce read
+                # by another process of the same user grants nothing there.
+                peer = browser_nonce.peer_in_tree(
+                    granted.pid, getattr(conn, "peer_addr", None),
+                    getattr(conn, "sock_addr", None))
+                if peer is False:
+                    log.warning("browser host %s: the launch nonce came from a process "
+                                "core did not launch", params.clientId)
+                    granted = None
+            if granted is not None and granted.role == claimed:
                 conn.host_role = granted.role
                 conn.browser_profile_key = granted.profile_key
+                conn.launch_pid = granted.pid
             else:
                 log.info("browser host %s claimed role %s without a valid launch nonce",
                          params.clientId, claimed)
@@ -268,6 +281,11 @@ async def approval_evaluate_handler(
         raise RpcError(
             errors.UNAUTHORIZED, "only a host that registered tools may evaluate approvals"
         )
+    if core_role(conn) is not None and (
+        (params.risk or "").strip().lower() == PAYMENT_RISK or _MONEY_ASK.search(params.tool)
+    ):
+        # Review #6: payments are denied to a core-launched browser on both APIs.
+        return ApprovalEvaluateResult(decision="deny", by="mode")
     matrix = MODE_MATRIX.get(params.mode, {}).get(params.permission, "ask")
     if matrix == "deny":
         return ApprovalEvaluateResult(decision="deny", by="mode")
@@ -303,7 +321,7 @@ async def approval_ask_handler(
     the answer carries the scope the person picked, for the host to keep.
     """
     session = _session(core, params.sessionId)
-    if not HOST_TOOLS.serves(session, conn.surface_id):
+    if not HOST_TOOLS.serves(session, conn.surface_id, params.tool):
         # M90 §7.8: the session's own host, or the core-launched browser that
         # serves its built-in browser_* calls.
         raise RpcError(

@@ -554,6 +554,37 @@ HOST_TOOL_NAMES = ("repl", "browser_navigate", "browser_click", "browser_type",
                    "browser_press", "use_tab", "payment", "subscription")
 
 
+def _track_jarvis(core: Any, conn: _Browser) -> Any:
+    """Make ``conn`` the host of a Jarvis browser launch the service tracks (M90
+    review #3/#9: only a tracked launch's host is reachable).  The "process" is
+    a sleeping child this test starts in its own session and ends by its handle."""
+    import subprocess
+    import sys
+
+    from snowpea_core import browser_agents
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+                             start_new_session=True)
+    inst = browser_agents.Instance(
+        role="jarvis", key=None, client_id=conn.client_id, profile=Path("."),
+        exe=browser_agents.Executable(Path("."), "test"),
+        proc=SimpleNamespace(pid=child.pid, returncode=None), state="ready")
+    conn.launch_pid = child.pid
+    browser_agents.service_of(core).instances[("jarvis", None)] = inst
+    conn.tracked_child = child
+    return child
+
+
+def _untrack(core: Any, conn: _Browser) -> None:
+    from snowpea_core import browser_agents
+
+    browser_agents.service_of(core).instances.pop(("jarvis", None), None)
+    child = getattr(conn, "tracked_child", None)
+    if child is not None:
+        child.kill()  # by its own Popen handle: the child this test started
+        child.wait(timeout=10)
+
+
 def _register_browser(core: Any, role: str = "jarvis") -> _Browser:
     conn = _Browser(role)
     HOST_TOOLS.register(core, conn, [
@@ -561,6 +592,8 @@ def _register_browser(core: Any, role: str = "jarvis") -> _Browser:
          "inputSchema": {"type": "object", "properties": {}}}
         for name in HOST_TOOL_NAMES
     ])
+    if role == "jarvis":
+        _track_jarvis(core, conn)
     return conn
 
 
@@ -586,6 +619,7 @@ async def test_browser_session_never_uses_the_persons_browser(tmp_path: Path) ->
     finally:
         HOST_TOOLS.drop_connection(conn)
         HOST_TOOLS._gone.clear()
+        _untrack(daemon.core, conn)
         await daemon.stop()
 
 
@@ -631,6 +665,7 @@ async def test_browser_session_is_created_on_the_alias_and_runs_repl(tmp_path: P
     finally:
         HOST_TOOLS.drop_connection(conn)
         HOST_TOOLS._gone.clear()
+        _untrack(daemon.core, conn)
         await daemon.stop()
 
 
@@ -658,6 +693,7 @@ async def test_one_browser_session_at_a_time_and_end_on_disconnect(tmp_path: Pat
     finally:
         HOST_TOOLS.drop_connection(conn)
         HOST_TOOLS._gone.clear()
+        _untrack(daemon.core, conn)
         await daemon.stop()
 
 
@@ -670,6 +706,7 @@ async def test_browser_session_refused_with_expose_browser_off(tmp_path: Path) -
     finally:
         HOST_TOOLS.drop_connection(conn)
         HOST_TOOLS._gone.clear()
+        _untrack(daemon.core, conn)
         await daemon.stop()
 
 
@@ -767,6 +804,7 @@ async def test_host_asks_follow_the_engine(tmp_path: Path, level: str) -> None:
     finally:
         HOST_TOOLS.drop_connection(conn)
         HOST_TOOLS._gone.clear()
+        _untrack(daemon.core, conn)
         await daemon.stop()
 
 
@@ -798,4 +836,5 @@ async def test_jarvis_answers_a_host_ask_once_only(tmp_path: Path) -> None:
     finally:
         HOST_TOOLS.drop_connection(conn)
         HOST_TOOLS._gone.clear()
+        _untrack(daemon.core, conn)
         await daemon.stop()

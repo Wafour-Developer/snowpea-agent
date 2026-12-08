@@ -579,6 +579,9 @@ async def test_local_chromium_navigates_and_snapshots(
     """Skips itself when the Chromium binaries have not been downloaded."""
     page = workdir / "page.html"
     page.write_text("<html><body><h1>Snowpea test page</h1></body></html>")
+    # Core's own Chromium by choice (M90: the snowpea provider's fallback opens
+    # no file:// page).
+    ctx.core.settings.browser.provider = "local_chromium"
     try:
         result = await run(ctx, "browser_navigate", url=page.as_uri())
         if not result.ok and browser.BROWSER_NOT_INSTALLED in (result.error or ""):

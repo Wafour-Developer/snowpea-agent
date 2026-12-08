@@ -253,6 +253,92 @@ def verify(home: Path, nonce: str | None, *, client_id: str | None = None,
                         client_id=expected, pid=pid)
 
 
+# ---------------------------------------------------------------------------
+# which process holds a socket (review #3)
+# ---------------------------------------------------------------------------
+
+
+def _addr_port(text: str) -> int | None:
+    try:
+        return int(text.rsplit(":", 1)[1], 16)
+    except (IndexError, ValueError):
+        return None
+
+
+def _socket_inodes(client_port: int, server_port: int) -> set[str]:
+    """Inodes of established TCP sockets from ``client_port`` to ``server_port``."""
+    found: set[str] = set()
+    for name in ("tcp", "tcp6"):
+        try:
+            lines = Path(f"/proc/net/{name}").read_text().splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            parts = line.split()
+            if len(parts) < 10 or parts[3] != "01":  # 01 = ESTABLISHED
+                continue
+            if _addr_port(parts[1]) == client_port and _addr_port(parts[2]) == server_port:
+                found.add(parts[9])
+    return found
+
+
+def _tree(root: int) -> set[int]:
+    """``root`` and every process below it (``/proc/*/stat`` parent links)."""
+    children: dict[int, list[int]] = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            raw = (entry / "stat").read_text()
+        except OSError:
+            continue
+        tail = raw[raw.rfind(")") + 2:].split()
+        if len(tail) > 1 and tail[1].isdigit():
+            children.setdefault(int(tail[1]), []).append(int(entry.name))
+    seen = {root}
+    todo = [root]
+    while todo:
+        for child in children.get(todo.pop(), []):
+            if child not in seen:
+                seen.add(child)
+                todo.append(child)
+    return seen
+
+
+def peer_in_tree(root_pid: int, peer: Any, sock: Any) -> bool | None:
+    """Whether the TCP connection ``peer`` -> ``sock`` (as the server sees it)
+    is held by ``root_pid`` or a process below it.
+
+    ``None`` when this cannot be told: not Linux (macOS and Windows are a
+    documented limit: there the nonce alone binds the role), or an
+    in-process connection with no socket.  Linux: ``/proc/net/tcp*`` gives
+    the socket's inode, ``/proc/<pid>/fd`` who holds it.  Only reads.
+    """
+    if not sys.platform.startswith("linux") or not Path("/proc/net").is_dir():
+        return None
+    if not (isinstance(peer, tuple | list) and isinstance(sock, tuple | list)):
+        return None
+    try:
+        client_port, server_port = int(peer[1]), int(sock[1])
+    except (IndexError, TypeError, ValueError):
+        return None
+    inodes = _socket_inodes(client_port, server_port)
+    if not inodes:
+        return False
+    wanted = {f"socket:[{inode}]" for inode in inodes}
+    for pid in _tree(root_pid):
+        fd_dir = Path(f"/proc/{pid}/fd")
+        try:
+            names = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for name in names:
+            with contextlib.suppress(OSError):
+                if os.readlink(fd_dir / name) in wanted:
+                    return True
+    return False
+
+
 def revoke(home: Path, *, nonce: str | None = None, pid: int | None = None) -> int:
     """Forget a nonce (or every nonce of ``pid``): core stopped that process."""
     with _LOCK:
@@ -281,6 +367,7 @@ __all__ = [
     "LaunchRecord",
     "new_nonce",
     "nonce_file",
+    "peer_in_tree",
     "process_start",
     "prune",
     "record",

@@ -82,10 +82,20 @@ CORE_HOST_ROLES: frozenset[str] = frozenset({"jarvis", "agents"})
 JARVIS_BROWSER_ALIAS = "jarvis-browser"
 
 
+#: The role of a core-launched host whose launch ended (review #3): it is
+#: neither a core host nor a person's browser, and its socket is closed.
+REVOKED_ROLE = "revoked"
+
+
 def core_role(conn: Any) -> str | None:
     """``"jarvis"`` / ``"agents"`` for a core-launched browser host, else ``None``."""
     role = getattr(conn, "host_role", None)
     return role if role in CORE_HOST_ROLES else None
+
+
+def plain_client(conn: Any) -> bool:
+    """A person's browser or any other client: not core-launched, not revoked."""
+    return getattr(conn, "host_role", None) in (None, "person")
 
 
 def content_store(core: Any) -> ToolContentStore | None:
@@ -265,6 +275,11 @@ class HostTools:
         #: ``snowpea`` provider's sticky choice).  That host may ask approvals
         #: in the session (:meth:`serves`), as the session's own host does.
         self.servers: list[Callable[[Any], str | None]] = []
+        #: M90 review #3/#9: ``check(conn) -> True | False | None``: is this
+        #: core-launched host the one of a launch that still runs?  ``False``
+        #: from any check (an orphan of an earlier run, an ended generation)
+        #: keeps it unreachable; ``None`` is "not mine".
+        self.role_checks: list[Callable[[Any], bool | None]] = []
 
     # -- registration --------------------------------------------------
     def register(
@@ -436,7 +451,7 @@ class HostTools:
             host.conn for host in self._hosts.values()
             if not getattr(host.conn, "closed", False)
             and getattr(host.conn, "client_kind", None) == "browser"
-            and core_role(host.conn) is None
+            and plain_client(host.conn)
         ]
 
     def role_hosts(self, role: str, client_id: str | None = None) -> list[tuple[str, Any]]:
@@ -458,14 +473,27 @@ class HostTools:
             return None
         return host.tools.get(name)
 
-    def serves(self, session: Any, surface_id: str | None) -> bool:
+    def serves(self, session: Any, surface_id: str | None, tool: str | None = None) -> bool:
         """``surface_id`` is the host of ``session``'s tools: its own host
         (:meth:`owner_of`), or the core-launched host that serves its built-in
-        ``browser_*`` calls (M90 §7.8, :attr:`servers`)."""
+        ``browser_*`` calls (M90 §7.8, :attr:`servers`).
+
+        Review #6: the second only WHILE a call of that session runs on that
+        host, and (with ``tool``) only for that call's tool or one of its
+        actions (``browser_click`` or ``browser_click.submit``).
+        """
         if not surface_id or session is None:
             return False
         if self.owner_of(session) == surface_id:
             return True
+        sid = getattr(session, "id", None)
+        calls = [c for c in self._inflight.values()
+                 if c.session_id == sid and c.owner == surface_id]
+        if tool is not None:
+            base = str(tool).split(".", 1)[0]
+            calls = [c for c in calls if c.name == base]
+        if not calls:
+            return False
         for server in list(self.servers):
             try:
                 if server(session) == surface_id:
@@ -473,6 +501,19 @@ class HostTools:
             except Exception:  # noqa: BLE001 - a broken hook grants nothing
                 log.debug("host server hook failed", exc_info=True)
         return False
+
+    def current(self, conn: Any) -> bool:
+        """A core-launched host of a launch that still runs (review #3/#9)."""
+        verdicts = []
+        for check in list(self.role_checks):
+            try:
+                verdicts.append(check(conn))
+            except Exception:  # noqa: BLE001 - a broken check grants nothing
+                log.debug("host role check failed", exc_info=True)
+                verdicts.append(False)
+        if any(v is False for v in verdicts) and not any(v is True for v in verdicts):
+            return False
+        return True
 
     def _reachable(self, session: Any, host: _Host, explicit: str) -> bool:
         """Whether ``hostToolsFrom: explicit`` may reach ``host`` (M90 §7.3).
@@ -485,9 +526,39 @@ class HostTools:
         """
         role = core_role(host.conn)
         if role is None:
-            return explicit != JARVIS_BROWSER_ALIAS
+            return plain_client(host.conn) and explicit != JARVIS_BROWSER_ALIAS
         return (role == "jarvis" and explicit == JARVIS_BROWSER_ALIAS
-                and getattr(session, "origin_surface", None) == "jarvis")
+                and getattr(session, "origin_surface", None) == "jarvis"
+                and self.current(host.conn))
+
+    def _browser_alias(self, session: Any) -> str | None:
+        """Review #5: the person's browser the legacy alias ``"browser"`` means
+        for ``session``, or ``None``.
+
+        Bound to the browser that opened the session (its recorded clientId)
+        or, for a routine a browser owns, to its owner; it never moves to
+        another browser that connects later.  A session a person pointed at
+        "whichever browser" (no browser recorded) resolves only while exactly
+        one browser is connected.
+        """
+        bound = None
+        if getattr(session, "origin_surface", None) == "browser":
+            bound = getattr(session, "origin_client_id", None)
+        bound = bound or getattr(session, "owned_by", None)
+        candidates = [
+            (surface_id, host) for surface_id, host in reversed(self._hosts.items())
+            if not getattr(host.conn, "closed", False) and host.tools
+            and getattr(host.conn, "client_kind", None) == "browser"
+            and plain_client(host.conn)
+        ]
+        if bound:
+            for surface_id, host in candidates:
+                if getattr(host.conn, "client_id", None) == bound:
+                    return surface_id
+            return None
+        ids = {getattr(host.conn, "client_id", None) or surface_id
+               for surface_id, host in candidates}
+        return candidates[0][0] if len(ids) == 1 else None
 
     def owner_of(self, session: Any) -> str | None:
         """The surface id whose host tools ``session`` sees, if any."""
@@ -511,11 +582,17 @@ class HostTools:
             # wins, since a reconnect's hello can land before the old socket's
             # close has been handled.  Core-launched hosts are never "browser"
             # and never reached by their clientId (M90 §7.3).
+            if explicit == "browser":
+                found = self._browser_alias(session)
+                if found is not None:
+                    return found
+                fallback = self._live_browser_origin(session)
+                return fallback if fallback is not None else explicit
             for field_name in ("client_id", "client_kind"):
                 for surface_id, host in reversed(self._hosts.items()):
                     if getattr(host.conn, "closed", False):
                         continue
-                    if core_role(host.conn) is not None:
+                    if not plain_client(host.conn):
                         continue
                     if host.tools and getattr(host.conn, field_name, None) == explicit:
                         return surface_id
@@ -525,7 +602,7 @@ class HostTools:
             fallback = self._live_browser_origin(session)
             return fallback if fallback is not None else explicit
         conn = getattr(session, "origin_conn", None)
-        if conn is None or core_role(conn) is not None:
+        if conn is None or not plain_client(conn):
             # A core-launched browser is nobody's origin host.
             return None
         return getattr(conn, "surface_id", None)
@@ -534,7 +611,7 @@ class HostTools:
         conn = getattr(session, "origin_conn", None)
         if conn is None or getattr(conn, "closed", False):
             return None
-        if getattr(conn, "client_kind", None) != "browser" or core_role(conn) is not None:
+        if getattr(conn, "client_kind", None) != "browser" or not plain_client(conn):
             return None
         surface_id = getattr(conn, "surface_id", None)
         host = self._hosts.get(surface_id) if surface_id else None
@@ -546,7 +623,7 @@ class HostTools:
         for conn in pool:
             if conn is None or getattr(conn, "closed", False):
                 continue
-            if getattr(conn, "client_kind", None) != "browser" or core_role(conn) is not None:
+            if getattr(conn, "client_kind", None) != "browser" or not plain_client(conn):
                 continue
             if client_id in (getattr(conn, "client_id", None), getattr(conn, "surface_id", None)):
                 return conn

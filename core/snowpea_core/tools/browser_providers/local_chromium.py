@@ -48,6 +48,23 @@ def _console_line(kind: str, text: str) -> str:
     return f"[{kind}] {line}"
 
 
+def _guarded_route(guard: Any) -> Any:
+    """A Playwright route handler that aborts what ``guard(url)`` refuses."""
+
+    async def handle(route: Any) -> None:
+        url = str(route.request.url)
+        try:
+            refused = await asyncio.to_thread(guard, url)
+        except Exception:  # noqa: BLE001 - an unjudgeable request is not made
+            refused = "the address could not be checked"
+        if refused:
+            await route.abort("blockedbyclient")
+        else:
+            await route.continue_()
+
+    return handle
+
+
 class LocalChromiumProvider:
     """Navigate, click, type, press, scroll, snapshot and screenshot a real headless Chromium."""
 
@@ -69,6 +86,10 @@ class LocalChromiumProvider:
         self._pages: dict[str, tuple[Any, Any]] = {}
         #: session id -> console errors/warnings not yet reported
         self._console: dict[str, deque[str]] = {}
+        #: M90 review #1: session id -> ``guard(url) -> refusal | None``, checked on
+        #: every request of that session's context (navigations, frames,
+        #: subresources, fetches), so a refused address is never connected to.
+        self._guards: dict[str, Any] = {}
 
     # -- availability --------------------------------------------------
     def available(self, settings: Any = None) -> bool:
@@ -107,11 +128,23 @@ class LocalChromiumProvider:
                 return existing[1]
             browser = await self._ensure_browser()
             context = await browser.new_context(viewport=dict(VIEWPORT))
+            guard = self._guards.get(session_id)
+            if guard is not None:
+                await context.route("**/*", _guarded_route(guard))
             page = await context.new_page()
             page.set_default_timeout(NAV_TIMEOUT_MS)
             self._watch_console(session_id, page)
             self._pages[session_id] = (context, page)
             return page
+
+    def set_guard(self, session_id: str, guard: Any) -> None:
+        """Every request of this session's context passes ``guard`` (set before its
+        first page; a context made without one is closed by the caller)."""
+        self._guards[session_id] = guard
+
+    def unguarded_page(self, session_id: str) -> bool:
+        """This session has a context that was made without a guard."""
+        return session_id in self._pages and session_id not in self._guards
 
     def _watch_console(self, session_id: str, page: Any) -> None:
         """Buffer the page's console errors/warnings and uncaught exceptions."""
@@ -143,6 +176,7 @@ class LocalChromiumProvider:
         async with self._lock:
             entry = self._pages.pop(session_id, None)
             self._console.pop(session_id, None)
+            self._guards.pop(session_id, None)
         if entry is None:
             return
         context, _page = entry

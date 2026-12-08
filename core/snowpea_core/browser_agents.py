@@ -91,13 +91,9 @@ READY_TOOL = {"jarvis": "repl", "agents": "browser_navigate"}
 FORWARDED_TOOLS: frozenset[str] = frozenset({
     "browser_navigate", "browser_click", "browser_type", "browser_press",
     "browser_scroll", "browser_snapshot", "browser_screenshot", "browser_console",
+    # No built-in yet: reachable once WP26 adds core's browser_fill (§19 R7).
     "browser_fill",
 })
-
-#: Environment a launched browser gets besides :func:`browser_module.probe_env`:
-#: what a GUI process needs to start (mac windowless, a headed Linux run).
-DISPLAY_ENV_KEYS = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
-                    "XDG_SESSION_TYPE")
 
 #: Why a role cannot be used now; the ``snowpea`` provider falls back to
 #: Chromium with a notice for each.
@@ -174,25 +170,32 @@ def ensure_profile(home: Path, role: str, key: str | None) -> Path:
     return _make_private_dirs(home, ("browser", "sessions", str(key), "profile"))
 
 
-def profile_lock_holder(profile: Path) -> int | None:
-    """The live local pid holding Chromium's ``SingletonLock`` in ``profile``.
+def profile_lock_holder(profile: Path) -> str | None:
+    """Who holds Chromium's ``SingletonLock`` in ``profile``, or ``None`` when free.
 
     Read only (the link's text ``<host>-<pid>``); the lock is never removed,
-    and nothing is signalled: a live holder makes the profile busy.
+    and nothing is signalled.  Free means no lock, or the lock of a local
+    process that is gone (a crashed or killed browser).  A lock core cannot
+    read, or one written on another host (a synced home), counts as held.
     """
     lock = profile / "SingletonLock"
     try:
+        os.lstat(lock)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "an unreadable profile lock"
+    try:
         target = os.readlink(lock)
     except OSError:
-        return None
+        return "an unreadable profile lock"
     host, _, pid_text = target.rpartition("-")
-    if host and host != socket.gethostname():
-        return None
-    try:
-        pid = int(pid_text)
-    except ValueError:
-        return None
-    return pid if browser_nonce.process_start(pid) is not None else None
+    if not host or not pid_text.isdigit():
+        return "an unreadable profile lock"
+    if host != socket.gethostname():
+        return f"a browser on another computer ({host})"
+    pid = int(pid_text)
+    return f"process {pid}" if browser_nonce.process_start(pid) is not None else None
 
 
 def _size_mb(path: Path, cap_files: int = 200_000) -> float:
@@ -223,9 +226,23 @@ class Executable:
     roles: tuple[str, ...] = ("jarvis",)
 
 
+def _writable_by_others(info: os.stat_result) -> bool:
+    """Another user could replace what is in (or at) this path."""
+    if info.st_uid not in (0, os.getuid()):
+        return True
+    if info.st_mode & stat.S_IWOTH:
+        # A sticky, root-owned folder (/tmp) lets nobody replace another's entry.
+        return not (stat.S_ISDIR(info.st_mode) and info.st_mode & stat.S_ISVTX
+                    and info.st_uid == 0)
+    return bool(info.st_mode & stat.S_IWGRP) and info.st_gid != os.getgid()
+
+
 def check_executable(raw: str | Path) -> Path:
-    """A launchable file: absolute, regular, not world- or group-writable,
-    executable, owned by this user or root.  Its real path is returned."""
+    """A launchable file: absolute, regular, executable, and neither it nor any
+    folder above it writable by another user (review #10).  Its real path is
+    returned.  Checked at discovery and again right before the launch; the gap
+    between that check and the exec remains (POSIX has no exec-by-handle here).
+    Windows: a regular file only (its ACLs are not read; documented limit)."""
     path = Path(str(raw)).expanduser()
     if not path.is_absolute():
         raise BrowserUnavailable("bad_path", f"{raw} is not an absolute path")
@@ -237,12 +254,18 @@ def check_executable(raw: str | Path) -> Path:
     if not stat.S_ISREG(info.st_mode):
         raise BrowserUnavailable("bad_path", f"{raw} is not a regular file")
     if os.name != "nt":
-        if info.st_mode & (stat.S_IWOTH | stat.S_IWGRP):
-            raise BrowserUnavailable("bad_path", f"{raw} is writable by others")
-        if info.st_uid not in (0, os.getuid()):
-            raise BrowserUnavailable("bad_path", f"{raw} belongs to another user")
+        if _writable_by_others(info):
+            raise BrowserUnavailable("bad_path", f"{raw} is writable by another user")
         if not os.access(real, os.X_OK):
             raise BrowserUnavailable("bad_path", f"{raw} is not executable")
+        for folder in real.parents:
+            try:
+                above = os.stat(folder)
+            except OSError as exc:
+                raise BrowserUnavailable("bad_path", f"{folder} cannot be read") from exc
+            if _writable_by_others(above):
+                raise BrowserUnavailable(
+                    "bad_path", f"{folder} (above {raw}) is writable by another user")
     return real
 
 
@@ -287,7 +310,10 @@ def discover(core: Any, role: str) -> Executable:
     if record is not None:
         roles = _roles(record.get("roles"))
         if role in roles:
-            return Executable(Path(record["path"]), "module", str(record.get("version")), roles)
+            # Install-time checks hold the files; the same launch-time check as
+            # the other sources holds the path (review #10).
+            exe = check_executable(record["path"])
+            return Executable(exe, "module", str(record.get("version")), roles)
         reason, message = ("no_agents_role",
                            "the installed browser module serves Jarvis only (update it)")
     elif found.get("installed"):
@@ -320,13 +346,20 @@ def launch_argv(exe: Path, role: str, profile: Path, client_id: str,
     return argv
 
 
-def launch_env(home: Path, nonce: str, token: str | None) -> dict[str, str]:
+def launch_env(home: Path, nonce: str) -> dict[str, str]:
+    """What the browser starts with: a minimal environment, the home and the nonce.
+
+    Review #3: the daemon token is not put in the environment (the host
+    finds the daemon through ``$SNOWPEA_HOME/daemon.json``, as every local
+    client does).  Limit, documented: a process of the same OS user can read
+    that file, so the browser holds the same token as any local app; what it
+    cannot get is a ROLE without being the process core launched (the nonce
+    plus the peer check of ``browser_nonce.peer_in_tree``).  No desktop
+    session variables: a headless (or windowless) process needs none.
+    """
     env = browser_module.probe_env()
-    env.update({k: v for k, v in os.environ.items() if k in DISPLAY_ENV_KEYS})
     env["SNOWPEA_HOME"] = str(home)
     env["SNOWPEA_LAUNCH_NONCE"] = nonce
-    if token:
-        env["SNOWPEA_CORE_TOKEN"] = token
     return env
 
 
@@ -351,6 +384,9 @@ class Instance:
     stop_requested: bool = False
     sessions: set[str] = field(default_factory=set)
     watcher: asyncio.Task[None] | None = None
+    #: Calls forwarded to it that have not returned (one lease each, held
+    #: through approvals): an instance with one is never idle (review #9).
+    active: int = 0
 
     @property
     def pid(self) -> int | None:
@@ -393,6 +429,8 @@ class AgentBrowserService:
 
         browser_module.service_of(self.core).busy_probe = self.module_busy
         HOST_TOOLS.servers.append(self.serving_surface)
+        HOST_TOOLS.role_checks.append(self.tracked_conn)
+        self._retry_clears_soon()
         sessions = getattr(self.core, "sessions", None)
         if sessions is not None:
             sessions.on_close.append(self._session_closed)
@@ -415,6 +453,8 @@ class AgentBrowserService:
 
         with contextlib.suppress(ValueError):
             HOST_TOOLS.servers.remove(self.serving_surface)
+        with contextlib.suppress(ValueError):
+            HOST_TOOLS.role_checks.remove(self.tracked_conn)
         sessions = getattr(self.core, "sessions", None)
         if sessions is not None:
             with contextlib.suppress(ValueError):
@@ -440,12 +480,21 @@ class AgentBrowserService:
         if sessions is None or sid is None or sessions.get(sid) is not session:
             return None
         slot = self._served.get(sid)
-        if slot is None:
+        inst = self.instances.get(slot) if slot is not None else None
+        if inst is None or not inst.alive:
             return None
-        inst = self.instances.get(slot)
-        if inst is None:
-            return self._adoptable(*slot)
-        return self._live_surface(inst) if inst.alive else None
+        return self._live_surface(inst)
+
+    def tracked_conn(self, conn: Any) -> bool | None:
+        """``HOST_TOOLS.role_checks``: is ``conn`` the host of a process this
+        service launched and still runs (its launch generation, review #3/#9)?
+        ``None``: not a connection of this daemon's (another core in a test)."""
+        role = getattr(conn, "host_role", None)
+        pid = getattr(conn, "launch_pid", None)
+        for inst in self.instances.values():
+            if inst.alive and inst.role == role and inst.pid == pid and pid is not None:
+                return True
+        return False
 
     def instances_info(self) -> list[dict[str, Any]]:
         """``browser.module.status.instances`` (§16.7)."""
@@ -462,16 +511,13 @@ class AgentBrowserService:
         for surface_id, conn in HOST_TOOLS.role_hosts(inst.role, inst.client_id):
             if inst.role == "agents" and getattr(conn, "browser_profile_key", None) != inst.key:
                 continue
+            if inst.pid is None or getattr(conn, "launch_pid", None) != inst.pid:
+                # Another launch's host (an older generation, an orphan): never.
+                continue
             if HOST_TOOLS.tool_on(surface_id, READY_TOOL[inst.role]) is None:
                 continue
             return surface_id
         return None
-
-    def _adoptable(self, role: str, key: str | None) -> str | None:
-        """The surface of a granted host of ``role``/``key`` this service has no handle for."""
-        probe = Instance(role=role, key=key, client_id=client_id_for(role, key),
-                         profile=Path("."), exe=Executable(Path("."), "adopted"))
-        return self._live_surface(probe)
 
     # -- launch --------------------------------------------------------------------
     def _lock(self, slot: tuple[str, str | None]) -> asyncio.Lock:
@@ -505,6 +551,8 @@ class AgentBrowserService:
             raise BrowserUnavailable("unavailable", "the daemon is stopping")
         slot = (role, key)
         async with self._lock(slot):
+            # Review #1: "off" holds for a running instance too.
+            self._check_role_enabled(role)
             inst = self.instances.get(slot)
             if inst is not None and inst.alive and inst.state == "ready":
                 surface = self._live_surface(inst) or await self._wait_ready(inst)
@@ -520,19 +568,11 @@ class AgentBrowserService:
             elif inst is not None and inst.alive:
                 # Still starting or stopping (not through this lock): finish the stop.
                 await self.stop_instance(inst, reason=inst.reason or "replaced")
-            if inst is None:
-                adopted = self._adoptable(role, key)
-                if adopted is not None:
-                    # A process an earlier run of this daemon launched still runs
-                    # and its host came back with its valid nonce: use it (it
-                    # cannot be stopped from here: no handle; it ends with its
-                    # own idle rule or the person's restart of the browser).
-                    if session_id:
-                        self._served[session_id] = slot
-                    return adopted
+            # Review #9: a process an earlier run of this daemon left behind is
+            # never adopted (it is not counted, idled or stopped by this run);
+            # its profile lock makes this launch profile_busy instead.
             if slot in self.failed:
                 raise BrowserUnavailable("failed", self.failed[slot])
-            self._check_role_enabled(role)
             reserved = False
             if role == "agents":
                 cap = int(self.core.settings.browser.agents.maxSessions)
@@ -564,9 +604,10 @@ class AgentBrowserService:
             raise BrowserUnavailable(
                 "profile_busy", f"another process ({holder}) holds this browser profile")
         client_id = client_id_for(role, key)
+        exe = Executable(check_executable(exe.path), exe.source, exe.version, exe.roles)
         nonce = browser_nonce.new_nonce()
         argv = launch_argv(exe.path, role, profile, client_id)
-        env = launch_env(home, nonce, getattr(self.core, "token", None))
+        env = launch_env(home, nonce)
         kwargs: dict[str, Any] = {}
         if os.name != "nt":
             kwargs["start_new_session"] = True
@@ -645,6 +686,7 @@ class AgentBrowserService:
         self._sweep_group(proc)
         with contextlib.suppress(Exception):
             browser_nonce.revoke(Path(self.core.paths.home), pid=proc.pid)
+        self._revoke_connections(proc.pid)
         slot = (inst.role, inst.key)
         if self.instances.get(slot) is inst:
             del self.instances[slot]
@@ -672,6 +714,25 @@ class AgentBrowserService:
         if inst.exe.source == "module" and not self.module_busy():
             await self._module_stopped()
 
+    def _revoke_connections(self, pid: int) -> None:
+        """The launch generation ended: its hosts lose the role and are closed."""
+        from snowpea_core.tools.host_tools import HOST_TOOLS, REVOKED_ROLE
+
+        conns = [c for role in ROLES for _s, c in HOST_TOOLS.role_hosts(role)]
+        clients = getattr(getattr(self.core, "hub", None), "clients", None)
+        with contextlib.suppress(Exception):
+            conns += list(clients()) if callable(clients) else []
+        for conn in conns:
+            if getattr(conn, "launch_pid", None) != pid:
+                continue
+            if getattr(conn, "host_role", None) not in ROLES:
+                continue
+            conn.host_role = REVOKED_ROLE
+            close = getattr(conn, "close", None)
+            if close is not None and not getattr(conn, "closed", False):
+                task = asyncio.ensure_future(close())
+                task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+
     async def _module_stopped(self) -> None:
         """The last module process is gone: a staged update may switch now (§16.5)."""
         try:
@@ -681,11 +742,20 @@ class AgentBrowserService:
 
     @staticmethod
     def _sweep_group(proc: Any) -> None:
-        """Nothing the stopped child started may outlive it (its own group)."""
-        if os.name == "nt" or proc is None:  # pragma: no cover - Windows: job/tree kill
+        """Nothing the stopped child started may outlive it (its own group).
+
+        Review #8: after the leader was reaped its number may be reused, so
+        the group is signalled only while a member of it is seen (Linux
+        ``/proc``: a process group id is not handed out while a member
+        lives).  Where that cannot be seen (macOS), nothing is sent after
+        the leader's exit; the stop itself signals the group while the
+        leader still runs.  Windows: ``taskkill /T`` while the leader runs.
+        """
+        if os.name == "nt" or proc is None:  # pragma: no cover - Windows: taskkill /T
             return
-        with contextlib.suppress(OSError):
-            os.killpg(proc.pid, signal.SIGKILL)
+        if group_members(proc.pid):
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
 
     async def _kill(self, inst: Instance) -> None:
         proc = inst.proc
@@ -716,8 +786,13 @@ class AgentBrowserService:
         inst.reason = reason
         inst.state = "stopping"
         if os.name == "nt":  # pragma: no cover - Windows
+            # Review #8: the whole tree while the leader still runs (taskkill
+            # walks it by the leader's pid); no Job Object yet (documented).
             with contextlib.suppress(Exception):
-                proc.terminate()
+                await asyncio.to_thread(
+                    __import__("subprocess").run,
+                    ["taskkill", "/T", "/PID", str(proc.pid)],
+                    capture_output=True, timeout=10, check=False)
         else:
             with contextlib.suppress(OSError):
                 os.killpg(proc.pid, signal.SIGTERM)
@@ -728,6 +803,18 @@ class AgentBrowserService:
         if inst.watcher is not None:
             with contextlib.suppress(BaseException):
                 await asyncio.wait_for(asyncio.shield(inst.watcher), timeout=10)
+        await self._wait_group_gone(proc.pid)
+
+    async def _wait_group_gone(self, pgid: int, timeout: float = 5.0) -> bool:
+        """Review #8: success only once no member of the group is left (Linux)."""
+        if os.name == "nt":  # pragma: no cover - Windows
+            return True
+        for _ in range(int(timeout / 0.05)):
+            if not group_members(pgid):
+                return True
+            await asyncio.sleep(0.05)
+        log.warning("browser process group %s still has members after the stop", pgid)
+        return False
 
     async def stop(self, role: str, key: str | None = None, *, reason: str = "stopped") -> bool:
         inst = self.instances.get((role, None if role == "jarvis" else key))
@@ -760,7 +847,7 @@ class AgentBrowserService:
         now = self.clock()
         stopped: list[Instance] = []
         for inst in list(self.instances.values()):
-            if not inst.alive or inst.state != "ready":
+            if not inst.alive or inst.state != "ready" or inst.active:
                 continue
             if inst.role == "jarvis":
                 if self._jarvis_sessions_open():
@@ -773,7 +860,7 @@ class AgentBrowserService:
                 continue
             async with self._lock((inst.role, inst.key)):
                 # A call may have used it while this waited for the lock.
-                if inst.alive and self.clock() - inst.last_used >= limit:
+                if inst.alive and not inst.active and self.clock() - inst.last_used >= limit:
                     await self.stop_instance(inst, reason="idle")
                     stopped.append(inst)
         return stopped
@@ -783,6 +870,7 @@ class AgentBrowserService:
             await asyncio.sleep(self.reap_interval)
             try:
                 await self.reap_idle()
+                await self.retry_clears()
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - the reaper keeps going
@@ -793,6 +881,20 @@ class AgentBrowserService:
         if inst is not None:
             inst.last_used = self.clock()
 
+    @contextlib.contextmanager
+    def lease(self, role: str, key: str | None) -> Any:
+        """Held through one forwarded call (and any approval it waits on)."""
+        inst = self.instances.get((role, None if role == "jarvis" else key))
+        if inst is not None:
+            inst.active += 1
+            inst.last_used = self.clock()
+        try:
+            yield inst
+        finally:
+            if inst is not None:
+                inst.active = max(0, inst.active - 1)
+                inst.last_used = self.clock()
+
     # -- sessions ---------------------------------------------------------------------
     async def _session_closed(self, session_id: str) -> None:
         """``host.session.end {sessionId}`` to the agents process that served it (B10)."""
@@ -800,11 +902,10 @@ class AgentBrowserService:
         if slot is None or slot[0] != "agents":
             return
         inst = self.instances.get(slot)
-        if inst is not None:
-            inst.sessions.discard(session_id)
-            surface = self._live_surface(inst) if inst.alive else None
-        else:
-            surface = self._adoptable(*slot)
+        if inst is None:
+            return
+        inst.sessions.discard(session_id)
+        surface = self._live_surface(inst) if inst.alive else None
         await self.end_session(surface, session_id)
 
     async def end_session(self, surface: str | None, session_id: str) -> None:
@@ -827,16 +928,52 @@ class AgentBrowserService:
         """
         if not valid_key(key):
             raise BrowserUnavailable("bad_path", f"not a profile key: {key!r}")
+        home = Path(self.core.paths.home)
         async with self._lock(("agents", key)):
             inst = self.instances.get(("agents", key))
             if inst is not None:
                 await self.stop_instance(inst, reason="profile_cleared")
-            parent = sessions_dir(Path(self.core.paths.home))
+                if inst.alive or (inst.pid is not None and group_members(inst.pid)):
+                    _add_pending(home, key)
+                    raise BrowserUnavailable(
+                        "profile_busy", "the browser of this profile did not stop; "
+                        "the profile is deleted once it has")
+            # Review #7: a process this run does not track (an orphan of a
+            # crashed run) may still hold it: never delete under it.
+            holder = profile_lock_holder(sessions_dir(home) / key / "profile")
+            if holder is not None:
+                _add_pending(home, key)
+                raise BrowserUnavailable(
+                    "profile_busy", f"{holder} holds this browser profile; it is deleted "
+                    "once that ends")
+            parent = sessions_dir(home)
             try:
-                return await asyncio.to_thread(
+                done = await asyncio.to_thread(
                     browser_module._guarded_rmtree, parent, key, KEY_RE)
             except browser_module.ModuleError as exc:
                 raise BrowserUnavailable("bad_path", str(exc)) from exc
+            except OSError as exc:
+                _add_pending(home, key)
+                raise BrowserUnavailable("bad_path", f"could not delete the profile: {exc}") \
+                    from exc
+            _drop_pending(home, key)
+            return done
+
+    def _retry_clears_soon(self) -> None:
+        with contextlib.suppress(RuntimeError):
+            task = asyncio.get_running_loop().create_task(self.retry_clears())
+            task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+
+    async def retry_clears(self) -> list[str]:
+        """Clears that could not finish (``browser/pending-clears.json``): again."""
+        done: list[str] = []
+        for key in _pending(Path(self.core.paths.home)):
+            try:
+                await self.clear_profile(key)
+            except BrowserUnavailable:
+                continue
+            done.append(key)
+        return done
 
     # -- status, events, records ----------------------------------------------------------
     def jarvis_status(self, *, with_size: bool = True) -> dict[str, Any]:
@@ -856,10 +993,6 @@ class AgentBrowserService:
             return out
         if ("jarvis", None) in self.failed:
             out.update(state="failed", reason=self.failed[("jarvis", None)])
-            return out
-        if self._adoptable("jarvis", None) is not None:
-            out.update(provider="snowpea", state="ready",
-                       reason="started by an earlier run of this daemon")
             return out
         try:
             self._check_role_enabled("jarvis")
@@ -940,15 +1073,123 @@ def jarvis_worker(core: Any, session: Any) -> bool:
         return False
 
 
-def profile_key_for(core: Any, session: Any) -> str:
-    """The session's profile key: its root session id, or ``job-<id>`` for a routine."""
-    from snowpea_core.tools.host_tools import root_session
+def _turn_job(root: Any) -> str | None:
+    """The job a scheduler turn of ``root`` runs now (a routine inside a named
+    agent's live session, review #4)."""
+    turn = getattr(root, "current_turn", None)
+    jobs = getattr(root, "scheduler_job_ids", None) or {}
+    return str(jobs[turn]) if turn and turn in jobs else None
 
-    root = root_session(core, session) or session
-    job = getattr(root, "job_id", None)
-    if getattr(root, "kind", None) == "scheduled" and job:
-        return key_of(f"job-{job}")
-    return key_of(str(getattr(root, "id", "") or getattr(session, "id", "")))
+
+async def profile_key_for(core: Any, session: Any) -> str:
+    """The session's profile key (§7.8.9, review #4).
+
+    A routine's run: ``job-<id>``, also when the routine runs inside a named
+    agent's session (so it never shares the agent's interactive profile).
+    Otherwise the ROOT session's id; a parent no longer in memory is read
+    from the store, so a restored child keeps its root's key.
+    """
+    sessions = getattr(core, "sessions", None)
+    store = getattr(core, "store", None)
+    current: Any = session
+    seen: set[str] = set()
+    while True:
+        job = _turn_job(current)
+        if job:
+            return key_of(f"job-{job}")
+        kind = current.get("kind") if isinstance(current, dict) else getattr(current, "kind", None)
+        job_id = (current.get("job_id") if isinstance(current, dict)
+                  else getattr(current, "job_id", None))
+        if kind == "scheduled" and job_id:
+            return key_of(f"job-{job_id}")
+        ident = str(current.get("id") if isinstance(current, dict) else getattr(current, "id", ""))
+        parent = (current.get("parent_session_id") if isinstance(current, dict)
+                  else getattr(current, "parent_session_id", None))
+        if not parent or parent in seen or len(seen) > 32:
+            return key_of(ident)
+        seen.add(str(parent))
+        found = sessions.get(str(parent)) if sessions is not None else None
+        if found is None and store is not None:
+            try:
+                row = await store.session(str(parent))
+            except Exception:  # noqa: BLE001 - an unreadable parent ends the walk
+                row = None
+            found = dict(row, id=str(parent)) if row else None
+        if found is None:
+            # The root is gone (deleted): the key stays the child's parent id,
+            # never the child's own, so the child does not move to a new profile.
+            return key_of(str(parent))
+        current = found
+
+
+# ---------------------------------------------------------------------------
+# pending clears, process groups
+# ---------------------------------------------------------------------------
+
+PENDING_FILE = "pending-clears.json"
+
+
+def _pending_path(home: Path) -> Path:
+    return Path(home) / "browser" / PENDING_FILE
+
+
+def _pending(home: Path) -> list[str]:
+    path = _pending_path(home)
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 256 * 1024:
+            return []
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    keys = data.get("keys") if isinstance(data, dict) else None
+    return [k for k in keys if valid_key(k)] if isinstance(keys, list) else []
+
+
+def _write_pending(home: Path, keys: list[str]) -> None:
+    path = _pending_path(home)
+    folder = path.parent
+    if folder.is_symlink():
+        return
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = folder / f".{PENDING_FILE}.{os.getpid()}.tmp"
+    with contextlib.suppress(FileNotFoundError):
+        if os.path.islink(tmp):
+            return
+    tmp.write_text(json.dumps({"keys": sorted(set(keys))}), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _add_pending(home: Path, key: str) -> None:
+    with contextlib.suppress(OSError):
+        _write_pending(home, [*_pending(home), key])
+
+
+def _drop_pending(home: Path, key: str) -> None:
+    keys = _pending(home)
+    if key in keys:
+        with contextlib.suppress(OSError):
+            _write_pending(home, [k for k in keys if k != key])
+
+
+def group_members(pgid: int) -> list[int]:
+    """Live processes in process group ``pgid`` (Linux ``/proc``; elsewhere ``[]``)."""
+    proc = Path("/proc")
+    if not sys.platform.startswith("linux") or not proc.is_dir():
+        return []
+    found: list[int] = []
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            raw = (entry / "stat").read_text()
+        except OSError:
+            continue
+        tail = raw[raw.rfind(")") + 2:].split()
+        # state, ppid, pgrp: a zombie (Z) is gone already.
+        if len(tail) > 2 and tail[2] == str(pgid) and tail[0] != "Z":
+            found.append(int(entry.name))
+    return found
 
 
 __all__ = [
@@ -966,6 +1207,7 @@ __all__ = [
     "ensure_profile",
     "jarvis_worker",
     "launch_argv",
+    "group_members",
     "launch_env",
     "profile_dir",
     "profile_key_for",

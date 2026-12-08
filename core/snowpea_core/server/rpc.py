@@ -109,6 +109,12 @@ class RpcConnection:
         self.host_role: str | None = None
         #: The profile key a verified ``agents`` host serves (``browser_nonce``).
         self.browser_profile_key: str | None = None
+        #: The pid of the launch a verified host belongs to (its generation).
+        self.launch_pid: int | None = None
+        #: The socket's two ends (``(host, port)``), for the peer check of a
+        #: core-launched browser's hello (review #3); ``None`` in-process.
+        self.peer_addr: Any = None
+        self.sock_addr: Any = None
         #: The person's language from ``system.hello {locale}`` (1.65.0), normalised
         #: (``ko-KR``); ``None`` means English.  See :mod:`snowpea_core.util.i18n`.
         self.locale: str | None = None

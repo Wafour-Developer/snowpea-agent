@@ -267,6 +267,10 @@ async def websocket_handler(
             await ws.send_json(obj)
 
     conn = RpcConnection(send, peer=str(request.remote or "local"))
+    if request.transport is not None:
+        # Review #3: which local process this socket is (browser_nonce.peer_in_tree).
+        conn.peer_addr = request.transport.get_extra_info("peername")
+        conn.sock_addr = request.transport.get_extra_info("sockname")
     conn.remote_login = track is not None  # only the remote listener passes ``track``
     conn.remote_capability = capability if conn.remote_login else None
     # 1.56.0: the remote password checked again for this login (jarvis/remote_grant.py).

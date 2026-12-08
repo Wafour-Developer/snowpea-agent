@@ -1045,6 +1045,19 @@ BROWSER_OPEN_METHODS: frozenset[str] = frozenset({
 })
 
 
+#: What a browser process core launched (``hostRole`` jarvis / agents) may call
+#: (review #6): its hello, its tools, asks about the call it runs, the fast model
+#: and its site memory.  Plus the ``host.*`` notifications of the browser protocol.
+CORE_HOST_ALLOWED: frozenset[str] = frozenset({
+    "system.hello", "system.info", "system.health",
+    "tool.register", "tool.unregister", "tool.progress", "tool.list",
+    "approval.ask", "approval.evaluate", "llm.sample", "web.search",
+    "site.get", "site.list", "site.stats", "site.put", "site.mark", "site.markPart",
+    "site.playbook.get", "site.playbook.put", "site.playbook.edit", "site.playbook.mark",
+    "session.toolContent", "turn.outcome",
+})
+
+
 def browser_allowed(method: str) -> bool:
     """``method`` is in one of the browser tables (else a browser may not call it)."""
     return (
@@ -1088,7 +1101,14 @@ def kind_method_refusal(method: str, params: dict[str, Any], conn: Any, core: An
             refuse_local_only(conn, core, f"call {method}", method=method, detail=method)
         allowed = method in REMOTE_LOGIN_ALLOWED
     elif kind == "browser":
-        allowed = browser_allowed(method)
+        from snowpea_core.tools.host_tools import plain_client
+
+        if plain_client(conn):
+            allowed = browser_allowed(method)
+        else:
+            # Review #6: a core-launched browser (or a revoked one) is a tool
+            # host, nothing more: no session, settings, job or file calls.
+            allowed = method in CORE_HOST_ALLOWED or method.startswith("host.")
     elif kind == "closed":
         allowed = False  # nobody: never an in-process caller (security review 7, H-1)
     else:

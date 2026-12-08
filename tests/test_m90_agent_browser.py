@@ -111,11 +111,18 @@ async def main():
                     p = frame["params"]
                     note(event="invoke", name=p["name"], args=p["args"], sessionId=p["sessionId"],
                          downloadDir=p.get("downloadDir"))
-                    args = json.dumps(p["args"], sort_keys=True)
-                    answer = {"ok": True, "output": f"fake:{role}:{p['name']}:{args}"}
-                    await ws.send_json({"jsonrpc": "2.0", "id": frame["id"], "result": answer})
+                    asyncio.ensure_future(answer_later(frame))
                 elif frame.get("id") is None:
                     note(event="notify", method=frame["method"], params=frame.get("params"))
+
+        async def answer_later(frame):
+            p = frame["params"]
+            live = json.loads(mode_file.read_text()) if mode_file.exists() else {}
+            delay = live.get("answerDelay", 0)
+            await asyncio.sleep(float(delay))
+            args = json.dumps(p["args"], sort_keys=True)
+            answer = {"ok": True, "output": f"fake:{role}:{p['name']}:{args}"}
+            await ws.send_json({"jsonrpc": "2.0", "id": frame["id"], "result": answer})
 
         reader = asyncio.ensure_future(read())
         hello = {"token": advert["token"], "clientVersion": "fake-module",
@@ -266,14 +273,22 @@ def test_the_switch_notice_shows_once_and_never_for_a_persons_choice(tmp_path: P
     home = tmp_path / "home"
     home.mkdir()
     session = Session(id="s1", workdir=tmp_path)
+    person = SimpleNamespace(client_kind="ide", authenticated=True, closed=False,
+                             remote_login=False)
+    # Review #12: an unattended run never uses the one offer up.
+    unattended = Session(id="s0", workdir=tmp_path)
+    unattended.unattended = True
 
-    def ctx(chosen_by: str | None) -> Any:
+    def ctx(chosen_by: str | None, target: Session = session) -> Any:
         settings = SimpleNamespace(browser=SimpleNamespace(provider="local_chromium",
                                                            providerChosenBy=chosen_by))
-        return SimpleNamespace(session=session,
+        return SimpleNamespace(session=target,
                                core=SimpleNamespace(settings=settings,
                                                     paths=SimpleNamespace(home=home)))
 
+    assert browser.switch_notice(ctx("setup", unattended)) is None
+    assert browser.switch_notice(ctx("setup")) is None  # nobody attached
+    session.origin_conn = person
     assert browser.switch_notice(ctx("person")) is None
     assert browser.switch_notice(ctx("setup")) == browser.SWITCH_NOTICE
     assert browser.switch_notice(ctx("setup")) is None
@@ -314,9 +329,12 @@ def test_launch_argv_has_the_b1_flags_and_never_the_nonce_or_token(tmp_path: Pat
     mac = browser_agents.launch_argv(exe, "jarvis", tmp_path / "p", "snowpea-browser-jarvis",
                                      platform="darwin")
     assert "--headless=new" not in mac
-    env = browser_agents.launch_env(tmp_path, "N" * 43, "tok")
+    env = browser_agents.launch_env(tmp_path, "N" * 43)
     assert env["SNOWPEA_LAUNCH_NONCE"] == "N" * 43
     assert env["SNOWPEA_HOME"] == str(tmp_path)
+    # Review #3: no daemon token and no desktop session in the environment.
+    assert "SNOWPEA_CORE_TOKEN" not in env
+    assert not {"DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"} & set(env)
     assert not any("N" * 43 in part or "tok" == part for part in argv + mac)
 
 
@@ -402,9 +420,14 @@ def test_profile_key_is_the_root_session_or_the_routine_job(tmp_path: Path) -> N
     run.job_id = "j42"
     sessions = {s.id: s for s in (root, child, run)}
     core = SimpleNamespace(sessions=SimpleNamespace(get=sessions.get))
-    assert browser_agents.profile_key_for(core, root) == "root-1"
-    assert browser_agents.profile_key_for(core, child) == "root-1"
-    assert browser_agents.profile_key_for(core, run) == "job-j42"
+    import asyncio as _asyncio
+
+    def key(session: Any) -> str:
+        return _asyncio.run(browser_agents.profile_key_for(core, session))
+
+    assert key(root) == "root-1"
+    assert key(child) == "root-1"
+    assert key(run) == "job-j42"
 
 
 # ---------------------------------------------------------------------------
@@ -524,9 +547,9 @@ async def test_a_project_session_browses_in_its_own_agents_process(
 
     invoked = [e for e in fake_log(profile) if e["event"] == "invoke"]
     assert invoked[0]["downloadDir"] == resolve(first, daemon.core).wire()["downloadsDir"]
-    # The host serving a session may ask approvals in it; another may not.
+    # Review #6: no call of the session runs on it now: it may not ask in it.
     other = service.instance("agents", second.id)
-    assert HOST_TOOLS.serves(first, inst.surface) and HOST_TOOLS.serves(child, inst.surface)
+    assert not HOST_TOOLS.serves(first, inst.surface)
     assert not HOST_TOOLS.serves(first, other.surface)
 
 
@@ -536,17 +559,27 @@ async def test_payment_asks_from_a_core_launched_browser_are_denied(
     from snowpea_core.server.host_handlers import approval_ask_handler
     from snowpea_core.server.protocol import ApprovalAskParams
 
-    write_locator(daemon.core.paths.home, write_fake(tmp_path / "bin"))
+    bin_dir = tmp_path / "bin"
+    write_locator(daemon.core.paths.home, write_fake(bin_dir))
     session = await _session(daemon, tmp_path)
     await browser.browser_navigate(_ctx(daemon, session), {"url": "https://shop.test"})
     inst = _service(daemon).instance("agents", session.id)
     conn = HOST_TOOLS.connection(inst.surface)
+    set_mode(bin_dir, {"answerDelay": 3})
+    # The asks come while the click runs on that host (review #6).
+    click = asyncio.ensure_future(
+        browser.browser_click(_ctx(daemon, session, "c-click"), {"selector": "#buy"}))
+    for _ in range(100):
+        if any(c.session_id == session.id for c in HOST_TOOLS._inflight.values()):
+            break
+        await asyncio.sleep(0.02)
     for extra in ({"risk": "payment"}, {"tool": "browser_click.checkout"}):
         params = ApprovalAskParams.model_validate({
             "sessionId": session.id, "tool": "browser_click", "permission": "network",
             "args": {"selector": "#buy"}, "reason": "buy it", **extra})
         answer = await approval_ask_handler(conn, params, daemon.core)
         assert answer.decision == "deny", extra
+    await click
 
 
 async def test_not_installed_falls_back_to_chromium_with_one_notice(
