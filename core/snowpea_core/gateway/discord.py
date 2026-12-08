@@ -125,6 +125,8 @@ def parse_event(frame: dict[str, Any]) -> InboundMessage | None:
             channel_id=str(channel_id),
             user_id=str(user.get("id", "")),
             text="",
+            # The message the pressed button is on (M90 P1 M12: stale buttons).
+            message_id=str((data.get("message") or {}).get("id", "")) or None,
             callback_data=str(inner.get("custom_id", "")) or None,
             callback_id=callback_id,
             metadata={"chat_type": _chat_type(data)},
@@ -232,6 +234,10 @@ def action_row(buttons: list[Button]) -> list[dict[str, Any]]:
 
 class DiscordAdapter:
     """Bot-token client for one Discord application."""
+
+    #: Most buttons the platform takes on one message (M90 P1 L14): Discord five
+    #: rows of five, Slack 25 per actions block, Telegram 100 in a keyboard.
+    max_buttons = 25
 
     #: The platform's hard cap on one message; the router splits above it.
     max_message_chars = 2000

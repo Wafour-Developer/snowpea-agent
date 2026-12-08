@@ -126,7 +126,10 @@ class FakeAdapter:
                 user_id=user_id,
                 text=text,
                 attachments=list(attachments or []),
-                message_id=message_id or f"in-{next(self._ids)}",
+                # A press names its message only when the test says which
+                # (otherwise unknown, like a platform that does not report it).
+                message_id=message_id
+                or (None if callback_data else f"in-{next(self._ids)}"),
                 callback_data=callback_data,
                 callback_id="cb-1" if callback_data else None,
             )

@@ -196,7 +196,8 @@ async def test_the_active_sessions_question_is_posted_and_answered_by_button(
         assert "second?" in second.text and "(2/2)" in second.text
 
         # "Other" makes the next typed line the answer, not a prompt.
-        await adapter.press(question_callback(request_id, "other"), channel_id=OWNER)
+        # The second question's buttons name it (M90 P1 M12).
+        await adapter.press(question_callback(request_id, "other", 1), channel_id=OWNER)
         await adapter.wait_for_send(TIMEOUT, count=3)
         await adapter.push("babylon", channel_id=OWNER, user_id=OWNER)
         answers = await asyncio.wait_for(task, TIMEOUT)

@@ -131,6 +131,7 @@ def message_done(
     truncated: bool = False,
     continuations: int = 0,
     reasoning_fallback: bool = False,
+    job_id: str | None = None,
 ) -> Event:
     event_kind, payload = _pack(
         MessageDone(  # type: ignore[arg-type]
@@ -140,12 +141,16 @@ def message_done(
             truncated=truncated,
             continuations=continuations,
             reasoningFallback=True if reasoning_fallback else None,
+            jobId=job_id or None,
         )
     )
     payload.pop("messageKind", None)
     if not reasoning_fallback:
         # Additive (1.70.0): every other message.done keeps its old shape.
         payload.pop("reasoningFallback", None)
+    if not job_id:
+        # Additive (M90): only a scheduled reminder names its job.
+        payload.pop("jobId", None)
     if kind:
         payload["kind"] = kind
     return event_kind, payload
@@ -770,8 +775,11 @@ def validate(kind: str, payload: dict[str, Any]) -> dict[str, Any]:
                 data.pop(key, None)
     # Additive optional fields stay absent unless set, so the wire shape older
     # clients know is unchanged: message.done reasoningFallback (1.70.0) and
-    # turn.queued text/attachments.
-    optional = {"message.done": ("reasoningFallback",), "turn.queued": ("text", "attachments")}
+    # jobId (M90), turn.queued text/attachments.
+    optional = {
+        "message.done": ("reasoningFallback", "jobId"),
+        "turn.queued": ("text", "attachments"),
+    }
     for key in optional.get(kind, ()):
         if data.get(key) is None:
             data.pop(key, None)

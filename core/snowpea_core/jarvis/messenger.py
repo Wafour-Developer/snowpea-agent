@@ -40,7 +40,7 @@ import contextlib
 import logging
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -149,6 +149,21 @@ PERSON_ONLY_TEXT = (
 )
 
 
+def _notice_text(lines: list[str], dropped: int) -> str:
+    """One coalesced notice message: the newest lines, and how many more there were."""
+    extra = dropped + max(0, len(lines) - NOTICE_LINES)
+    shown = lines[-NOTICE_LINES:]
+    body = "\n".join(f"• {line}" for line in shown)
+    if extra:
+        body += f"\n… +{extra} more / 외 {extra}건 — /jarvis"
+    header = "Jarvis" if len(lines) == 1 else f"Jarvis ({len(lines)})"
+    text = f"{header}\n{body}"
+    if len(text) > NOTICE_CHARS:
+        pointer = "…\n(/jarvis — 더 보기 / more)"
+        text = text[: NOTICE_CHARS - len(pointer)] + pointer
+    return text
+
+
 @dataclass(frozen=True)
 class MessengerConfirmation:
     """The bound person of a messenger chat pressed "confirm" (see the module docstring)."""
@@ -173,9 +188,16 @@ class MessengerBridge:
         self.service: JarvisService | None = None
         self.window_sec = window_sec
         self.min_gap_sec = min_gap_sec
-        #: Notice id -> line, in arrival order, waiting for the window.
-        self._notices: OrderedDict[str, str] = OrderedDict()
-        self._dropped = 0
+        #: Notice id -> (line, audience), in arrival order, waiting for the
+        #: window.  The audience is the binding ids the notice may reach, or
+        #: ``None`` for every bound person (M90 P1 H4: a routine's output only
+        #: reaches the people it reached before Jarvis routed the chats).
+        self._notices: OrderedDict[str, tuple[str, frozenset[str] | None]] = OrderedDict()
+        #: Jarvis turn id -> (binding id, channel id) of the chat that started
+        #: it; only that chat relays the turn's reply (M90 P1 M11).
+        self._chat_turns: OrderedDict[str, tuple[str, str]] = OrderedDict()
+        #: Notices pushed out of the queue, per binding id ("*": everyone's).
+        self._dropped: dict[str, int] = {}
         self._flush_task: asyncio.Task[None] | None = None
         self._last_sent: float | None = None
         #: Routing as of the last :meth:`sync`, and whether a chat command is switching it.
@@ -333,7 +355,9 @@ class MessengerBridge:
 
         Jarvis also runs turns of its own (wakes for finished work, the
         briefing); their output is the app's business, the chat hears about
-        them through the notices.
+        them through the notices.  A turn another chat (or the app) started is
+        not this chat's either: only the chat that started it relays its reply
+        (M90 P1 M11).
         """
         core = self.router.core
         session = None
@@ -341,7 +365,17 @@ class MessengerBridge:
             session = core.sessions.get(conn.session_id)
         turn_id = str(payload.get("turnId") or "")
         origin = (getattr(session, "turn_origins", None) or {}).get(turn_id)
-        return origin in ("human", "member")
+        if origin not in ("human", "member"):
+            return False
+        return self._chat_turns.get(turn_id) == (conn.binding.id, str(conn.channel_id))
+
+    def note_chat_turn(self, turn_id: str, binding: Binding, channel_id: str) -> None:
+        """A Jarvis turn a message in this chat started (whoever wrote it)."""
+        if not turn_id:
+            return
+        self._chat_turns[turn_id] = (binding.id, str(channel_id))
+        while len(self._chat_turns) > TURNS_KEPT:
+            self._chat_turns.popitem(last=False)
 
     # -- requests shared with the chat --------------------------------------
     def already_posted(self, binding_id: str, channel_id: str, request_id: str) -> bool:
@@ -509,20 +543,25 @@ class MessengerBridge:
         elif kind == "routine":
             title = str(params.get("title") or "routine").strip()
             body = " ".join(str(params.get("text") or "").split())
+            audience = params.get("audience")
             self._queue(
                 str(params.get("id") or uuid.uuid4().hex),
                 f"{_ICONS['routine']} [routine: {title}] {body}",
+                # A routine names who it is for; no audience reaches nobody.
+                frozenset(str(item) for item in audience or ()),
             )
 
-    async def routine_notice(self, title: str, text: str) -> None:
+    async def routine_notice(self, title: str, text: str, audience: Iterable[str]) -> None:
         """A routine's output or missed-run notice while Jarvis routes the chats (M90 G1/G2).
 
         Nothing reaches a chat except through Jarvis while routing is on, so
         what the scheduler would have posted to a chat directly becomes one
         coalesced notice line (``hooks.notify`` kind ``routine``), sent to the
-        bound person's private chat like every other notice.
+        bound person's private chat like every other notice.  ``audience`` is
+        the binding ids the notice reached before routing (M90 P1 H4): the
+        line goes to those people only, never to every bound person.
         """
-        await self.notify("routine", {"title": title, "text": text})
+        await self.notify("routine", {"title": title, "text": text, "audience": list(audience)})
 
     async def _briefing(self, text: str, report: str) -> None:
         text = text.strip()
@@ -539,14 +578,19 @@ class MessengerBridge:
                 body = body[: max(0, limit - len(pointer))].rstrip()
             await self.router.send(binding, channel, body + pointer)
 
-    def _queue(self, notice_id: str, line: str) -> None:
+    def _queue(
+        self, notice_id: str, line: str, audience: frozenset[str] | None = None
+    ) -> None:
         line = clip(line, NOTICE_LINE_CHARS)
         if not line.strip():
             return
-        self._notices[notice_id] = line
+        if audience is not None and not audience:
+            return  # meant for nobody
+        self._notices[notice_id] = (line, audience)
         while len(self._notices) > NOTICE_KEPT:
-            self._notices.popitem(last=False)
-            self._dropped += 1
+            _id, (_line, lost_for) = self._notices.popitem(last=False)
+            for key in lost_for if lost_for is not None else ("*",):
+                self._dropped[key] = self._dropped.get(key, 0) + 1
         if self._flush_task is None or self._flush_task.done():
             self._flush_task = asyncio.ensure_future(self._flush_later())
 
@@ -559,25 +603,24 @@ class MessengerBridge:
         await self.flush()
 
     async def flush(self) -> None:
-        """Send everything queued as one message to each bound person's chat."""
+        """Send what is queued as one message to each bound person's chat.
+
+        Batched per recipient (M90 P1 H4): each person gets the lines meant
+        for everyone plus those whose audience names their binding.
+        """
         if not self._notices:
             return
-        lines = list(self._notices.values())
-        extra = self._dropped + max(0, len(lines) - NOTICE_LINES)
+        queued = list(self._notices.values())
+        dropped = self._dropped
         self._notices.clear()
-        self._dropped = 0
-        shown = lines[-NOTICE_LINES:]
-        body = "\n".join(f"• {line}" for line in shown)
-        if extra:
-            body += f"\n… +{extra} more / 외 {extra}건 — /jarvis"
-        header = "Jarvis" if len(lines) == 1 else f"Jarvis ({len(lines) + self._dropped})"
-        text = f"{header}\n{body}"
-        if len(text) > NOTICE_CHARS:
-            pointer = "…\n(/jarvis — 더 보기 / more)"
-            text = text[: NOTICE_CHARS - len(pointer)] + pointer
+        self._dropped = {}
         self._last_sent = asyncio.get_running_loop().time()
         for binding, channel in await self._private_targets():
-            await self.router.send(binding, channel, text)
+            lines = [line for line, audience in queued
+                     if audience is None or binding.id in audience]
+            if lines:
+                lost = dropped.get("*", 0) + dropped.get(binding.id, 0)
+                await self.router.send(binding, channel, _notice_text(lines, lost))
 
     # -- one-press confirmations (unrestricted mode seam) ------------------------
     def note_turn(self, turn_id: str, binding: Binding, message: InboundMessage) -> None:

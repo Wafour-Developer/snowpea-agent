@@ -933,7 +933,11 @@ class Scheduler:
         try:
             await self.core.hub.emit_event(
                 session_id,
-                events.message_done(f"⏰ Scheduled reminder ({job.id})\n\n{text.strip()}"),
+                # Its own delivery scope (M90 P1 M11): the job's id marks it as
+                # no reply of whatever turn the session may be running now.
+                events.message_done(
+                    f"⏰ Scheduled reminder ({job.id})\n\n{text.strip()}", job_id=str(job.id)
+                ),
             )
             return True
         finally:

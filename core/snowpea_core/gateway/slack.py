@@ -208,6 +208,10 @@ def action_blocks(text: str, buttons: list[Button]) -> list[dict[str, Any]]:
 class SlackAdapter:
     """One Slack app: ``chat.postMessage`` out, Socket Mode in."""
 
+    #: Most buttons the platform takes on one message (M90 P1 L14): Discord five
+    #: rows of five, Slack 25 per actions block, Telegram 100 in a keyboard.
+    max_buttons = 25
+
     #: The platform's hard cap on one message; the router splits above it.
     max_message_chars = 4000
 
@@ -385,7 +389,9 @@ class SlackAdapter:
                 and block.get("type") != "actions"]
         if not kept:
             kept = action_blocks(text, buttons)[:1]
-        redrawn = [*kept, action_blocks(text, buttons)[1]]
+        # No buttons (an answered question, M90 P1 M12): no actions block,
+        # which Slack refuses empty.
+        redrawn = [*kept, action_blocks(text, buttons)[1]] if buttons else kept
         if response_url:
             try:
                 response = await self._http().post(

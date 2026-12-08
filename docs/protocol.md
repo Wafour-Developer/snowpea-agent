@@ -7145,6 +7145,7 @@ Every session event carries a monotonically increasing per-session `seq`. After 
 | field | type | required | description |
 |---|---|---|---|
 | `continuations` | `number` | no | How many times the turn was resumed after hitting the output limit. |
+| `jobId` | `string \| null` | no | M90: set on a scheduled reminder the scheduler delivers to the session that created the job (the job's id). It is not a reply of the turn that may be running at that moment; a messenger chat routed to Jarvis does not relay it. Absent otherwise. |
 | `kind` | `"message.done"` | no |  |
 | `messageKind` | `"" \| "interrupted" \| "plan"` | no | Optional message classification inside the message.done payload, for example 'interrupted' for the post-stop system note, or 'plan' (1.32.0) for the plan set_mode puts up for review just before its question; it arrives while that set_mode call is still running. |
 | `reasoningFallback` | `boolean \| null` | no | 1.70.0 (capability reasoningOnlyFallback): true when the model wrote its answer only in its reasoning, also after being asked again, and this text is that reasoning shown under a marker line instead of an empty_response error. Absent otherwise. |

@@ -342,7 +342,7 @@ async def test_g4_multi_select_buttons_toggle_with_a_mark_and_done_sends_them(ri
     assert _labels(posted) == [
         "1. red", "2. green", "3. blue", "✅ 완료 / Done", "✏️ 기타 / Other",
     ]
-    assert posted.button_data()[3] == question_callback(_request_id(posted), "done")
+    assert posted.button_data()[3] == question_callback(_request_id(posted), "done", 0)
     sent = len(rig.adapter.sent)
 
     await _press(rig, posted, "3")

@@ -12980,6 +12980,8 @@ export interface MessageDeltaEventPayload {
 export interface MessageDoneEventPayload {
   /** How many times the turn was resumed after hitting the output limit. */
   continuations?: number;
+  /** M90: set on a scheduled reminder the scheduler delivers to the session that created the job (the job's id). It is not a reply of the turn that may be running at that moment; a messenger chat routed to Jarvis does not relay it. Absent otherwise. */
+  jobId?: string | null;
   kind?: "message.done";
   /** Optional message classification inside the message.done payload, for example 'interrupted' for the post-stop system note, or 'plan' (1.32.0) for the plan set_mode puts up for review just before its question; it arrives while that set_mode call is still running. */
   messageKind?: "" | "interrupted" | "plan";

@@ -224,29 +224,63 @@ def parse_project_callback(data: str | None) -> int | None:
     return int(index)
 
 
-def question_callback(request_id: str, choice: str) -> str:
-    """``qst:<requestId>:<index>`` — what an option button carries.
+def question_callback(request_id: str, choice: str, question: int | None = None) -> str:
+    """``qst:<requestId>:<index>[:<question>]`` — what an option button carries.
 
     ``<index>`` is the option's position from 1, or ``other`` for the free-text
     row.  A number, not the label: platform callback payloads are short, and a
-    label in Korean would not survive the limit.
+    label in Korean would not survive the limit.  ``<question>`` is the
+    position (from 0) in its batch of the question the button belongs to, so
+    a button left on an earlier question's message cannot answer a later one
+    (M90 P1 M12).
     """
-    return f"{QUESTION_CALLBACK_PREFIX}:{request_id}:{choice}"
+    data = f"{QUESTION_CALLBACK_PREFIX}:{request_id}:{choice}"
+    return data if question is None else f"{data}:{int(question)}"
 
 
-def parse_question_callback(data: str | None) -> tuple[str, str] | None:
-    """Split an option callback back into ``(requestId, index-or-"other")``."""
+def parse_question_callback_at(data: str | None) -> tuple[str, str, int | None] | None:
+    """``(requestId, index-or-"other"/"done", question-or-None)`` of an option callback.
+
+    ``question`` is ``None`` for a button drawn before buttons named their
+    question (the three-part form).
+    """
     if not data:
         return None
     parts = data.split(":")
-    if len(parts) != 3 or parts[0] != QUESTION_CALLBACK_PREFIX:
+    if len(parts) not in (3, 4) or parts[0] != QUESTION_CALLBACK_PREFIX:
         return None
     request_id, choice = parts[1], parts[2]
     if not request_id or not choice:
         return None
     if choice not in (QUESTION_OTHER, QUESTION_DONE) and not choice.isdigit():
         return None
-    return request_id, choice
+    question: int | None = None
+    if len(parts) == 4:
+        if not parts[3].isdigit():
+            return None
+        question = int(parts[3])
+    return request_id, choice, question
+
+
+def parse_question_callback(data: str | None) -> tuple[str, str] | None:
+    """Split an option callback back into ``(requestId, index-or-"other")``."""
+    found = parse_question_callback_at(data)
+    return None if found is None else (found[0], found[1])
+
+
+def question_options_shown(
+    count: int, *, multi: bool, allow_other: bool, max_buttons: int | None
+) -> int:
+    """How many option buttons fit beside the reserved Done / Other buttons (M90 P1 L14).
+
+    Discord and Slack take 25 buttons on a message; a question with more
+    options keeps its Done and Other buttons and shows as many options as fit
+    (the rest are answered by typing their numbers).
+    """
+    if not max_buttons or max_buttons <= 0:
+        return count
+    reserved = (1 if multi and count else 0) + (1 if allow_other else 0)
+    return max(0, min(count, max_buttons - reserved))
 
 
 def question_buttons(
@@ -256,6 +290,8 @@ def question_buttons(
     *,
     multi: bool = False,
     picked: Collection[int] = (),
+    question: int | None = None,
+    max_buttons: int | None = None,
 ) -> list[Button]:
     """One numbered button per option, plus "Other" when free text is allowed.
 
@@ -263,27 +299,33 @@ def question_buttons(
     message body, so a platform that drops the keyboard still leaves the user
     able to reply "2".  A ``multi`` question's buttons toggle (M90 G4): a
     picked option (``picked``, 1-based) shows a ✓, and "Done" sends the picks.
+    ``question`` binds every button to that question of the batch (M12);
+    ``max_buttons`` is the platform's cap, and Done and Other always fit (L14).
     """
+    shown = question_options_shown(
+        len(options), multi=multi, allow_other=allow_other, max_buttons=max_buttons
+    )
     buttons = [
         Button(
             text=(f"{PICKED_MARK} " if multi and index in picked else "")
             + f"{index}. {str(option.get('label', ''))[:40]}",
-            data=question_callback(request_id, str(index)),
+            data=question_callback(request_id, str(index), question),
         )
-        for index, option in enumerate(options, start=1)
+        for index, option in enumerate(options[:shown], start=1)
     ]
     if multi and options:
         count = f" ({len(picked)})" if picked else ""
         buttons.append(
             Button(
                 text=f"✅ 완료 / Done{count}",
-                data=question_callback(request_id, QUESTION_DONE),
+                data=question_callback(request_id, QUESTION_DONE, question),
             )
         )
     if allow_other:
         buttons.append(
             Button(
-                text="\u270f\ufe0f 기타 / Other", data=question_callback(request_id, QUESTION_OTHER)
+                text="\u270f\ufe0f 기타 / Other",
+                data=question_callback(request_id, QUESTION_OTHER, question),
             )
         )
     return buttons
@@ -411,12 +453,14 @@ __all__ = [
     "parse_project_callback",
     "parse_proposal_callback",
     "parse_question_callback",
+    "parse_question_callback_at",
     "parse_session_callback",
     "parse_session_page_callback",
     "project_callback",
     "proposal_callback",
     "question_buttons",
     "question_callback",
+    "question_options_shown",
     "question_text",
     "session_callback",
     "session_page_callback",

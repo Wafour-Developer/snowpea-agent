@@ -6738,6 +6738,15 @@ class MessageDone(Payload):
             "Absent otherwise."
         ),
     )
+    jobId: str | None = Field(
+        default=None,
+        description=(
+            "M90: set on a scheduled reminder the scheduler delivers to the session that "
+            "created the job (the job's id). It is not a reply of the turn that may be "
+            "running at that moment; a messenger chat routed to Jarvis does not relay it. "
+            "Absent otherwise."
+        ),
+    )
 
 
 class ToolCallEvent(Payload):

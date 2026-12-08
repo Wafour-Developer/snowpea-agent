@@ -110,6 +110,10 @@ def inline_keyboard(buttons: list[Button]) -> dict[str, Any]:
 class TelegramAdapter:
     """Bot API client: long-poll for updates, POST to reply."""
 
+    #: Most buttons the platform takes on one message (M90 P1 L14): Discord five
+    #: rows of five, Slack 25 per actions block, Telegram 100 in a keyboard.
+    max_buttons = 100
+
     #: The platform's hard cap on one message; the router splits above it.
     max_message_chars = 4096
 

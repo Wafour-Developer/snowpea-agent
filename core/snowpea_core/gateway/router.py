@@ -52,8 +52,9 @@ from snowpea_core.gateway.base import (
     PlatformAdapter,
     parse_approval_callback,
     parse_proposal_callback,
-    parse_question_callback,
+    parse_question_callback_at,
     question_buttons,
+    question_options_shown,
     question_text,
     split_message,
 )
@@ -112,6 +113,14 @@ SHARE_ACTIVE_KEY = "shareActive"
 #: Under a shared question: the chat's typed lines still go to its own session.
 SHARED_QUESTION_HINT = (
     "(버튼으로 답해 주세요 / answer with the buttons; \u270f\ufe0f Other to type)"
+)
+
+#: A press on a button of a question the chat has moved past (M90 P1 M12).
+STALE_QUESTION_TEXT = "이전 질문의 버튼입니다 / that button is from an earlier question"
+#: Under a question with more options than the platform has buttons for (L14).
+MORE_OPTIONS_TEXT = (
+    "(버튼은 1-{shown}번까지입니다. 나머지는 번호를 적어 답해 주세요 / "
+    "buttons show options 1-{shown} of {total}; type the number for the others)"
 )
 
 #: ``route`` values of a request Jarvis or the engine handles: never sent to a chat.
@@ -293,6 +302,9 @@ class GatewayConnection:
         self.question_answers: list[dict[str, Any]] = []
         #: Options (1-based) toggled on so far in a multi-select question (M90 G4).
         self.question_picked: list[int] = []
+        #: Ids of the messages showing the current question's buttons; a press
+        #: on any other message is stale (M90 P1 M12).
+        self.question_messages: set[str] = set()
         #: Typing hint and progress line for whatever turn is running.
         self.activity = TurnActivity(self)
         #: Set on a request shared from the owner's active session rather than
@@ -316,6 +328,8 @@ class GatewayConnection:
         self.own_session_id: str | None = None
         #: Routed chats relay only the turns the chat itself started.
         self.reply_wanted = False
+        #: The id of that turn: only its own messages are relayed (M90 P1 M11).
+        self.reply_turn = ""
 
     async def notify(self, method: str, params: dict[str, Any]) -> None:
         if self.closed:
@@ -348,8 +362,17 @@ class GatewayConnection:
         if self.routed:
             if kind == "turn.started":
                 self.reply_wanted = self.router.jarvis.reply_wanted(self, dict(payload))
+                self.reply_turn = str(payload.get("turnId") or params.get("turnId") or "") \
+                    if self.reply_wanted else ""
             if not self.reply_wanted:
                 return  # a turn Jarvis started on its own: the chat hears the notices instead
+            if kind == "message.done" and (
+                payload.get("jobId")
+                or str(params.get("turnId") or "") != self.reply_turn
+            ):
+                # M90 P1 M11: a scheduled reminder, or anything not of the turn
+                # this chat started, is not this chat's reply.
+                return
         if child_agent:
             if kind == "tool.call":
                 await self.activity.subagent_tool_call(
@@ -514,11 +537,11 @@ class GatewayConnection:
             return
         if request.get("route") in ROUTED_AWAY:
             return
-        if self.routed and self.router.question_private(request_id) \
-                and not self.in_private_chat():
+        if not self.may_ask(request_id):
             # M90 G3: a question marked private (Jarvis's onboarding, a
             # proposal) is asked in the person's private chat only, never in a
-            # group routed to Jarvis; the router's share path posts it there.
+            # group, routed to Jarvis or not (M90 P1 M13); the router's share
+            # path posts it there.
             return
         self.question = dict(request)
         self.question_at = 0
@@ -526,23 +549,55 @@ class GatewayConnection:
         self.activity.pause()
         await self.post_question()
 
+    def may_ask(self, request_id: str) -> bool:
+        """A private question is shown only in the bound person's verified DM (M13)."""
+        return not self.router.question_private(request_id) or self.in_private_chat()
+
     async def post_question(self) -> None:
         """Post the question the chat is on, with one button per option."""
         request = self.question or {}
         items = list(request.get("questions") or [])
         if not 0 <= self.question_at < len(items):
             return
+        if not self.may_ask(str(request.get("requestId", ""))):
+            return  # M13: checked again for every question of the batch
         item = items[self.question_at]
         self.question_picked = []
+        self.question_messages = set()
         text = question_text(item, self.question_at + 1, len(items))
+        total = len(list(item.get("options") or []))
+        shown = self.options_shown()
+        if shown < total:
+            text = f"{text}\n{MORE_OPTIONS_TEXT.format(shown=shown, total=total)}"
         if self.label:
             text = f"{self.label}\n{text}\n{SHARED_QUESTION_HINT}"
-        await self.router.send(
+        posted = await self.router.send(
             self.binding, self.channel_id, text, buttons=self.question_buttons()
+        )
+        if posted:
+            self.question_messages.add(str(posted))
+
+    def _max_buttons(self) -> int | None:
+        adapter = self.router.adapter(self.binding.id)
+        value = getattr(adapter, "max_buttons", None)
+        return value if isinstance(value, int) and value > 0 else None
+
+    def options_shown(self) -> int:
+        """How many of the current question's options have a button (L14)."""
+        item = self.current_question()
+        return question_options_shown(
+            len(list(item.get("options") or [])),
+            multi=bool(item.get("multi")),
+            allow_other=bool(item.get("allowOther", True)),
+            max_buttons=self._max_buttons(),
         )
 
     def question_buttons(self) -> builtin_list[Button]:
-        """The buttons of the question the chat is on, with its toggles (M90 G4)."""
+        """The buttons of the question the chat is on, with its toggles (M90 G4).
+
+        Each button names the question it belongs to (M90 P1 M12), and the
+        platform's button cap leaves room for Done and Other (L14).
+        """
         item = self.current_question()
         return question_buttons(
             str((self.question or {}).get("requestId", "")),
@@ -550,7 +605,26 @@ class GatewayConnection:
             bool(item.get("allowOther", True)),
             multi=bool(item.get("multi")),
             picked=self.question_picked,
+            question=self.question_at,
+            max_buttons=self._max_buttons(),
         )
+
+    def stale_press(self, message: InboundMessage, question: int | None) -> bool:
+        """The press is on a button of a question this chat has moved past (M12).
+
+        A button names its question; one drawn before buttons did is only
+        good while the batch is on its first question.  A press whose message
+        the platform names must be on a message showing the current question.
+        """
+        if question is None:
+            if self.question_at != 0:
+                return True
+        elif question != self.question_at:
+            return True
+        if message.message_id and self.question_messages \
+                and str(message.message_id) not in self.question_messages:
+            return True
+        return False
 
     def picked_labels(self) -> builtin_list[str]:
         """The labels toggled on so far, in option order."""
@@ -970,17 +1044,22 @@ class GatewayRouter:
         how many chats got it.
 
         While Jarvis routes the chats (M90 G2) nothing reaches a chat except
-        through Jarvis: the notice joins Jarvis's coalesced notices instead.
+        through Jarvis: the notice joins Jarvis's coalesced notices instead,
+        for the same people (M90 P1 H4: the ones sharing the active session's
+        asks, not every bound person).
         """
+        audience = [
+            binding
+            for binding in list(self._bindings.values())
+            if binding.state == "active"
+            and binding.id in self._adapters
+            and self.share_active(binding)
+        ]
         if self.jarvis.routing:
-            await self.jarvis.routine_notice(title, text)
-            return len(self._jarvis_reach())
+            await self.jarvis.routine_notice(title, text, [b.id for b in audience])
+            return len([b for b in audience if self.private_chat(b) is not None])
         sent = 0
-        for binding in list(self._bindings.values()):
-            if binding.state != "active" or binding.id not in self._adapters:
-                continue
-            if not self.share_active(binding):
-                continue
+        for binding in audience:
             channel = self.private_chat(binding)
             if channel is None:
                 continue
@@ -989,17 +1068,6 @@ class GatewayRouter:
                 sent += 1
         return sent
 
-    def _jarvis_reach(self) -> builtin_list[Binding]:
-        """Bindings whose person Jarvis's notices reach (a private chat is known)."""
-        return [
-            binding
-            for binding in self._bindings.values()
-            if binding.state == "active"
-            and binding.id in self._adapters
-            and binding.user_id
-            and self.private_chat(binding) is not None
-        ]
-
     async def deliver(self, channel: str, text: str, *, job: Any = None) -> bool:
         """Send ``text`` to ``"<platform>:<channel_id>"`` or the log (contract §2).
 
@@ -1007,7 +1075,9 @@ class GatewayRouter:
         the chats (M90 G1) a routine's output does not go to the chat itself:
         it becomes one of Jarvis's coalesced notices, sent to the bound
         person's private chat.  Jarvis's own ``jarvis-task`` jobs are the
-        exception; their output already flows through Jarvis.
+        exception; their output already flows through Jarvis.  The notice
+        reaches only the person of the binding that serves ``channel`` (M90 P1
+        H4), the one the output would have reached without Jarvis.
         """
         if not channel or channel == LOG_CHANNEL:
             log.info("gateway[log] %s", text)
@@ -1016,20 +1086,27 @@ class GatewayRouter:
         if not channel_id:
             log.warning("gateway channel %r has no channel id", channel)
             return False
+        serving = self._serving(platform, channel_id)
+        if serving is None:
+            log.warning("no gateway binding serves %s", channel)
+            return False
         if job is not None and getattr(job, "target", None) != JARVIS_TASK_TARGET \
                 and self.jarvis.routing:
             log.info("gateway[jarvis] routine %s for %s becomes a Jarvis notice", job.id, channel)
-            await self.jarvis.routine_notice(str(job.title or job.id), text)
+            await self.jarvis.routine_notice(str(job.title or job.id), text, [serving.id])
             return True
+        await self.send(serving, channel_id, text)
+        return True
+
+    def _serving(self, platform: str, channel_id: str) -> Binding | None:
+        """The binding that posts to ``<platform>:<channel_id>`` (the first that may)."""
         for binding in self._bindings.values():
             if binding.platform != platform:
                 continue
             if binding.channel_id and binding.channel_id != channel_id:
                 continue
-            await self.send(binding, channel_id, text)
-            return True
-        log.warning("no gateway binding serves %s", channel)
-        return False
+            return binding
+        return None
 
     # -- inbound -------------------------------------------------------
     def _handler_for(self, binding: Binding) -> Any:
@@ -1076,9 +1153,10 @@ class GatewayRouter:
         if pressed is not None:
             await self._handle_proposal(binding, message, *pressed)
             return
-        question = parse_question_callback(message.callback_data)
+        question = parse_question_callback_at(message.callback_data)
         if question is not None:
-            await self._handle_question_button(binding, message, *question)
+            request_id, choice, at = question
+            await self._handle_question_button(binding, message, request_id, choice, at)
             return
         if await self.chat.handle_callback(binding, message):
             return
@@ -1306,7 +1384,12 @@ class GatewayRouter:
         return conn if conn is not None and conn.question else None
 
     async def _handle_question_button(
-        self, binding: Binding, message: InboundMessage, request_id: str, choice: str
+        self,
+        binding: Binding,
+        message: InboundMessage,
+        request_id: str,
+        choice: str,
+        question: int | None = None,
     ) -> None:
         """Answer an ``ask_user`` question from a button press.
 
@@ -1342,6 +1425,16 @@ class GatewayRouter:
                         message.callback_id, "not your question"
                     )
             return
+        if conn.stale_press(message, question):
+            # M90 P1 M12: a button left on an earlier question of the batch (or
+            # an older copy of it) neither answers nor redraws the current one;
+            # its buttons are taken away where the platform can (never those
+            # of a message showing the current question).
+            if message.message_id and str(message.message_id) not in conn.question_messages:
+                await self._retire_buttons(binding, message, STALE_QUESTION_TEXT)
+            else:
+                await self.acknowledge(binding, message, STALE_QUESTION_TEXT)
+            return
         options = list(conn.current_question().get("options") or [])
         if choice == QUESTION_OTHER:
             if adapter is not None and message.callback_id:
@@ -1362,7 +1455,8 @@ class GatewayRouter:
                     binding, message, "하나 이상 고르세요 / pick at least one first"
                 )
                 return
-            await self.acknowledge(binding, message, ", ".join(picked)[:150])
+            # The answered question's buttons go away (M12).
+            await self._retire_buttons(binding, message, ", ".join(picked)[:150])
             await self._advance_question(binding, message, conn, picked, None)
             return
         position = int(choice)
@@ -1372,10 +1466,24 @@ class GatewayRouter:
             await self._toggle(binding, message, conn, position)
             return
         label = str(options[position - 1].get("label", ""))
-        if adapter is not None and message.callback_id:
-            with contextlib.suppress(AttributeError, Exception):
-                await adapter.acknowledge(message.callback_id, label)  # type: ignore[attr-defined]
+        await self._retire_buttons(binding, message, label)
         await self._advance_question(binding, message, conn, [label], None)
+
+    async def _retire_buttons(self, binding: Binding, message: InboundMessage, note: str) -> None:
+        """Take the pressed message's buttons away and answer the press (M90 P1 M12).
+
+        Where the platform cannot redraw, the press is only answered; a later
+        press on those buttons is then refused as stale.
+        """
+        adapter = self._adapters.get(binding.id)
+        update = getattr(adapter, "update_buttons", None)
+        if update is not None:
+            try:
+                if await update(message, [], note):
+                    return
+            except Exception as exc:  # noqa: BLE001 - answering the press is enough
+                log.info("gateway %s could not retire buttons: %s", binding.id, exc)
+        await self.acknowledge(binding, message, note)
 
     async def _toggle(
         self, binding: Binding, message: InboundMessage, conn: GatewayConnection, position: int
@@ -1402,12 +1510,16 @@ class GatewayRouter:
             except Exception as exc:  # noqa: BLE001 - fall back to a new message
                 log.info("gateway %s could not redraw buttons: %s", binding.id, exc)
         await self.acknowledge(binding, message, note)
-        await self.send(
+        if not conn.may_ask(str((conn.question or {}).get("requestId", ""))):
+            return  # M13: a private question is redrawn in the verified DM only
+        posted = await self.send(
             binding,
             message.channel_id,
             f"{note}\n(완료를 누르세요 / press Done when finished)",
             buttons=buttons,
         )
+        if posted:
+            conn.question_messages.add(str(posted))
 
     async def _answer_open_question(self, binding: Binding, message: InboundMessage) -> bool:
         """Read a typed reply as the answer to the open question; True if it was one."""
@@ -1655,13 +1767,15 @@ class GatewayRouter:
         label = self.jarvis.label(request) if routed else self._session_label(session_id)
         if job is not None and not routed:
             label = f"[routine: {job.get('title') or job.get('id')}]"
+        private = method == "question.pending" and self.question_private(request_id)
         for binding in list(self._bindings.values()):
             if binding.state != "active" or binding.id not in self._adapters:
                 continue
             if not (bool(binding.user_id) if routed else self.share_active(binding)):
                 continue
             # Jarvis mode: only the bound person's private chat, never a group (H3).
-            channel = self.private_chat(binding) if routed or job is not None \
+            # A private question too, routed or not (M90 P1 M13).
+            channel = self.private_chat(binding) if routed or job is not None or private \
                 else self.owner_chat(binding)
             if channel is None:
                 if routed:
@@ -1791,6 +1905,9 @@ class GatewayRouter:
             origin=_origin(binding, message),
             surface=binding.platform,
         )
+        if session is self.jarvis.jarvis_session():
+            # Only this chat relays the turn's reply (M90 P1 M11).
+            self.jarvis.note_chat_turn(turn_id, binding, message.channel_id)
         if (
             _origin(binding, message) == "human"
             and session is self.jarvis.jarvis_session()
