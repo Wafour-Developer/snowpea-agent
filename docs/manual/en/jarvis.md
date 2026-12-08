@@ -226,7 +226,7 @@ Blocked commands and protected folders apply to Jarvis exactly as to you: they a
 
 Jarvis supervises the projects that you expose to it.
 
-- **New projects are hidden.** Jarvis sees a project only after you expose it. Expose it in **Settings › Jarvis › Projects Jarvis sees**, with `/jarvis projects expose <name>` in the terminal UI, or by pressing **Confirm** on the card Jarvis puts to you when it asks to see a project. Hide it again the same way, with `hide`. Hidden projects are listed in Settings as a count, for example "1 project(s) are hidden from Jarvis." Your choice is kept in snowpea's home folder, not in the project.
+- **New projects are hidden.** Jarvis sees a project only after you expose it. Expose it in **Settings › Jarvis › Projects Jarvis sees**, with `/jarvis projects expose <name>` in the terminal UI, or by pressing **Confirm** on the card Jarvis puts to you when it asks to see a project. Hide it again the same way, with `hide`. Hidden projects are listed in Settings as a count, for example "1 of 5 projects hidden from Jarvis". Your choice is kept in snowpea's home folder, not in the project.
 - **A project can hide itself, but it cannot show itself.** A project's own `.snowpea/settings.json` with `jarvis.expose: false` hides it. Its `jarvis.expose: true` has no effect, so a cloned repository cannot expose itself. If that file cannot be read, snowpea treats the project as hidden.
 - **A hidden folder hides what is under it.** If a folder above a registered project is hidden, so is the project. A folder too wide to stand for its contents, such as the root or your home folder, hides only itself.
 - **What Jarvis sees of a hidden project.** Only its name and aliases, so it can ask you whether to show it. Its path, sessions, memory and files stay out of reach.
@@ -305,7 +305,7 @@ To run setup again:
 
 | Where | How |
 |---|---|
-| Desktop app | **Settings › Jarvis › Setup** |
+| Desktop app | **Settings › Jarvis › Setup › Run setup again** |
 | Terminal UI | `/jarvis setup` asks about the steps that are still open. `/jarvis setup status` lists each step without asking. `/jarvis setup all` goes through every step again. |
 | Messenger | `/jarvis setup`. Jarvis asks in your private chat. |
 
