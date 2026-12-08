@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import subprocess
 import sys
@@ -99,44 +100,18 @@ def _describe(done: dict[str, Any]) -> str:
     }.get(str(result), f"browser module: {result} {version or ''}".strip())
 
 
-async def apparmor_step(client: DaemonClient, *, ask: Ask = input,
-                        interactive: bool | None = None,
-                        run: Callable[..., Any] = subprocess.run) -> bool:
-    """Show the profile and, after a yes at this terminal, run the root step.
-
-    Returns True when the commands ran.  Never runs anything without a terminal.
-    """
-    found = await client.call("browser.module.apparmor", {})
-    if not found.get("needed"):
-        return False
-    if not found.get("text"):
-        print(f"AppArmor profile not available: {found.get('reason')}")
-        return False
-    text = str(found["text"])
-    commands = [list(map(str, c)) for c in found.get("commands") or []]
-    print("This Linux restricts unprivileged user namespaces through AppArmor, so the")
-    print("module's sandbox needs a one-time AppArmor profile (root). The profile:")
-    print("-" * 72)
-    print(text.rstrip("\n"))
-    print("-" * 72)
-    print(f"sha256 {found.get('sha256')}  ->  {found.get('target')}")
-    print("Commands (the profile text above goes to the first one's input):")
-    for command in commands:
-        print("  " + " ".join(command))
+def _confirmed(ask: Ask, interactive: bool | None, question: str) -> bool:
     if interactive is None:
         interactive = sys.stdin.isatty() and sys.stdout.isatty()
     if not interactive:
-        print("Run them yourself in a terminal, then `snowpea install browser` again.")
+        print("Run them yourself in a terminal.")
         return False
-    answer = ask("Run these commands with sudo now? [y/N] ").strip().lower()
-    if answer not in ("y", "yes"):
-        print("Skipped. Without it the module is not used; agents use Chromium instead.")
-        return False
+    return ask(question).strip().lower() in ("y", "yes")
+
+
+def _run_all(commands: list[list[str]], run: Callable[..., Any], stdin: bytes | None) -> bool:
     for index, command in enumerate(commands):
-        if not command or command[0] != "sudo":
-            print(f"refusing an unexpected command: {command}")
-            return False
-        done = run(command, input=text.encode("utf-8") if index == 0 else None,
+        done = run(command, input=stdin if index == 0 else None,
                    stdout=subprocess.DEVNULL, check=False)
         if getattr(done, "returncode", 1) != 0:
             print(f"`{' '.join(command)}` failed ({getattr(done, 'returncode', '?')})")
@@ -144,8 +119,76 @@ async def apparmor_step(client: DaemonClient, *, ask: Ask = input,
     return True
 
 
+def apparmor_step(home: Path | str | None, *, ask: Ask = input,
+                  interactive: bool | None = None, needed: bool | None = None,
+                  run: Callable[..., Any] = subprocess.run,
+                  commands: Callable[[], list[list[str]]] | None = None) -> bool:
+    """Show the profile and, after a yes at this terminal, run the root step.
+
+    Everything privileged is built HERE, in the CLI process: the profile from
+    core's own template and the resolved versions folder of this home, the
+    commands from absolute, root-owned programs.  Nothing the daemon (or the
+    module) says reaches sudo.  The bytes shown are the bytes piped to tee.
+    Returns True when the commands ran.  Never runs anything without a terminal.
+    """
+    from snowpea_core import browser_module as bm
+    from snowpea_core.config.paths import resolve_home
+
+    if needed is None:
+        needed = bm.apparmor_restricts()
+    if not needed:
+        return False
+    try:
+        text = bm.apparmor_profile_text(bm.Layout(Path(resolve_home(home))))
+        argv = (commands or bm.root_step_argv)()
+    except bm.ModuleError as exc:
+        print(f"AppArmor profile not available: {exc}")
+        return False
+    data = text.encode("utf-8")
+    print("This Linux restricts unprivileged user namespaces through AppArmor, so the")
+    print("module's sandbox needs a one-time AppArmor profile (root). The profile:")
+    print("-" * 72)
+    print(text, end="")
+    print("-" * 72)
+    print(f"sha256 {hashlib.sha256(data).hexdigest()}  ->  {bm.APPARMOR_TARGET}")
+    print("Commands (the profile text above goes to the first one's input):")
+    for command in argv:
+        print("  " + " ".join(command))
+    print("The profile lets programs named `chrome` in that folder use user namespaces;")
+    print("`snowpea uninstall browser` offers to remove it.")
+    if not _confirmed(ask, interactive, "Run these commands with sudo now? [y/N] "):
+        print("Skipped. Without it the module is not used; agents use Chromium instead.")
+        return False
+    return _run_all(argv, run, data)
+
+
+def apparmor_revoke_step(*, ask: Ask = input, interactive: bool | None = None,
+                         present: bool | None = None,
+                         run: Callable[..., Any] = subprocess.run,
+                         commands: Callable[[], list[list[str]]] | None = None) -> bool:
+    """Offer to remove the AppArmor profile (uninstall); the same rules as installing it."""
+    from snowpea_core import browser_module as bm
+
+    if present is None:
+        present = bm.apparmor_installed()
+    if not present:
+        return False
+    try:
+        argv = (commands or bm.root_revoke_argv)()
+    except bm.ModuleError as exc:
+        print(f"AppArmor profile not removed: {exc}")
+        return False
+    print(f"The AppArmor profile {bm.APPARMOR_TARGET} is still installed. To remove it:")
+    for command in argv:
+        print("  " + " ".join(command))
+    if not _confirmed(ask, interactive, "Remove it with sudo now? [y/N] "):
+        print("Kept.")
+        return False
+    return _run_all(argv, run, None)
+
+
 async def install(home: Path | str | None, *, version: str | None, yes: bool, as_json: bool,
-                  ask: Ask = input) -> int:
+                  ask: Ask = input, downgrade: bool = False) -> int:
     try:
         client = await _connect(home)
     except DaemonError as exc:
@@ -162,6 +205,10 @@ async def install(home: Path | str | None, *, version: str | None, yes: bool, as
                 print("cancelled")
                 return EXIT_OK
         params: dict[str, Any] = {"version": version} if version else {}
+        if downgrade:
+            if not version:
+                return _fail("--downgrade needs --version", EXIT_USAGE)
+            params["downgrade"] = True
         started = await client.call("browser.module.install", params)
         done = await wait_job(client, str(started.get("jobId")), as_json=as_json)
         if as_json:
@@ -172,7 +219,7 @@ async def install(home: Path | str | None, *, version: str | None, yes: bool, as
                          EXIT_FAILED)
         if not as_json:
             print(_describe(done))
-        if done.get("sandbox") == "none" and not as_json and await apparmor_step(client, ask=ask):
+        if done.get("sandbox") == "none" and not as_json and apparmor_step(home, ask=ask):
             again = await client.call("browser.module.install", params)
             recheck = await wait_job(client, str(again.get("jobId")))
             print(f"sandbox now: {recheck.get('sandbox')}")
@@ -250,6 +297,7 @@ async def uninstall(home: Path | str | None, *, yes: bool, ask: Ask = input) -> 
                              "(it stops by itself when idle)", EXIT_FAILED)
             raise
         print("removed: " + (", ".join(done.get("removed") or []) or "nothing"))
+        apparmor_revoke_step(ask=ask)
         print("Browser profiles (logins) are kept; reset Jarvis's with "
               "jarvis.browser.resetProfile.")
         return EXIT_OK
@@ -298,6 +346,8 @@ def add_parsers(sub: argparse._SubParsersAction[Any]) -> None:
                                 help="browser: the headless snowpea browser module")
     install_parser.add_argument("--version", dest="module_version", default=None,
                                 help="this module version (if it fits this core)")
+    install_parser.add_argument("--downgrade", action="store_true",
+                                help="with --version: allow an older or rolled-back version")
     install_parser.add_argument("--yes", action="store_true", help="download without asking")
     install_parser.add_argument("--json", dest="sub_json", action="store_true", help="emit JSON")
     uninstall_parser = sub.add_parser("uninstall", help="remove a snowpea component (browser)")
@@ -308,6 +358,7 @@ def add_parsers(sub: argparse._SubParsersAction[Any]) -> None:
 __all__ = [
     "add_parsers",
     "after_core_update",
+    "apparmor_revoke_step",
     "apparmor_step",
     "install",
     "module_update_line",

@@ -952,6 +952,8 @@ export interface BrowserModuleApparmorResult {
 
 /** `browser.module.install` params. Headless browser module (M90 §16): install the newest module whose core range holds this core (or exactly version). The feed's ed25519 signature, its expiry and the archive's SHA-256 are checked first. Runs as a job: browser.module.progress events, the last one done or failed. Already installed: probes the sandbox again (after the AppArmor step). A local person only. */
 export interface BrowserModuleInstallParams {
+  /** With version: allow a version older than the installed one, or one rolled back after failed starts (the person's explicit choice). Without it such a version is refused (reason 'downgrade' or 'rejected'). */
+  downgrade?: boolean;
   /** Exactly this version (from the feed or its history), if it fits this core. */
   version?: string | null;
 }

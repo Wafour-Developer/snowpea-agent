@@ -99,9 +99,11 @@ def key(monkeypatch: pytest.MonkeyPatch) -> Ed25519PrivateKey:
 
 @pytest.fixture
 def argv_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    log = tmp_path / "argv.jsonl"
-    monkeypatch.setenv("FAKE_MODULE_ARGV_LOG", str(log))
-    return log
+    # The fake module logs its argv and environment names to <home>/argv.jsonl
+    # (four folders above versions/<v>/chrome); a daemon secret must not reach it.
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-for-the-module")
+    monkeypatch.setenv("SNOWPEA_CORE_TOKEN", "core-token-not-for-the-module")
+    return tmp_path / "home" / "argv.jsonl"
 
 
 def sign(private: Ed25519PrivateKey, data: bytes) -> bytes:
@@ -121,10 +123,13 @@ def fake_exe(version: str, sandbox: str = "userns", target: str = TARGET) -> byt
         f"#!{sys.executable}\n"
         "import json, os, sys\n"
         "args = sys.argv[1:]\n"
-        "log = os.environ.get('FAKE_MODULE_ARGV_LOG')\n"
-        "if log:\n"
-        "    with open(log, 'a') as fh:\n"
-        "        fh.write(json.dumps(args) + '\\n')\n"
+        "here = os.path.abspath(sys.argv[0])\n"
+        "home = here\n"
+        "for _ in range(4):\n"
+        "    home = os.path.dirname(home)\n"
+        "if os.path.basename(os.path.dirname(os.path.dirname(here))) == 'versions':\n"
+        "    with open(os.path.join(home, 'argv.jsonl'), 'a') as fh:\n"
+        "        fh.write(json.dumps({'argv': args, 'env': sorted(os.environ)}) + '\\n')\n"
         "if '--version-json' in args:\n"
         "    if not any(a.startswith('--user-data-dir=') for a in args):\n"
         "        sys.stderr.write('forwarded to the running browser\\n')\n"
@@ -196,7 +201,8 @@ def entry(server: FeedServer, version: str, archive: bytes, *, core_min: str = "
 
 def publish(server: FeedServer, private: Ed25519PrivateKey, version: str, module: dict[str, Any],
             *, history: list[tuple[str, dict[str, Any]]] | None = None,
-            expires: str = "2099-01-01T00:00:00Z") -> bytes:
+            expires: str = "2099-01-01T00:00:00Z",
+            history_expires: str | None = "2099-01-01T00:00:00Z") -> bytes:
     feed = {"version": version, "chromium": "154.0.8037.57", "expires": expires,
             "modules": {TARGET: module},
             "modules_history": f"{server.base}/releases/modules-history.json"}
@@ -205,7 +211,10 @@ def publish(server: FeedServer, private: Ed25519PrivateKey, version: str, module
     server.files["/releases/latest.json.sig"] = sign(private, data)
     releases = [{"version": version, "modules": {TARGET: module}}]
     releases += [{"version": v, "modules": {TARGET: m}} for v, m in (history or [])]
-    hist = json.dumps({"schema": 1, "releases": releases}).encode()
+    history_doc: dict[str, Any] = {"schema": 1, "releases": releases}
+    if history_expires is not None:
+        history_doc["expires"] = history_expires
+    hist = json.dumps(history_doc).encode()
     server.files["/releases/modules-history.json"] = hist
     server.files["/releases/modules-history.json.sig"] = sign(private, hist)
     return data
@@ -726,7 +735,8 @@ def test_version_json_always_gets_a_scratch_user_data_dir(tmp_path: Path, server
     calls = [json.loads(x) for x in argv_log.read_text().splitlines()]
     assert len(calls) == 2
     staging = str(home / "browser" / "staging") + os.sep
-    for args in calls:
+    for call in calls:
+        args = call["argv"]
         assert "--snowpea-headless-agent" in args and "--version-json" in args
         dirs = [a.split("=", 1)[1] for a in args if a.startswith("--user-data-dir=")]
         assert len(dirs) == 1 and dirs[0].startswith(staging)
@@ -752,20 +762,18 @@ def test_a_version_json_for_another_version_is_refused(tmp_path: Path, server: F
     assert listing(ctx.layout.versions) == []
 
 
-def test_the_token_and_nonce_are_not_passed_to_the_probe(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: dict[str, Any] = {}
-
-    def fake_run(argv: list[str], **kwargs: Any) -> Any:
-        seen["env"] = kwargs["env"]
-        return SimpleNamespace(returncode=0, stdout=b'{"version": "x"}\n', stderr=b"")
-
-    monkeypatch.setenv("SNOWPEA_CORE_TOKEN", "secret-token")
+def test_the_probe_gets_only_the_minimal_environment(
+        tmp_path: Path, server: FeedServer, key: Ed25519PrivateKey, argv_log: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SNOWPEA_LAUNCH_NONCE", "secret-nonce")
-    monkeypatch.setattr(bm.subprocess, "run", fake_run)
-    bm.probe_version_json(Path("/x/chrome"), tmp_path / "scratch")
-    assert "SNOWPEA_CORE_TOKEN" not in seen["env"]
-    assert "SNOWPEA_LAUNCH_NONCE" not in seen["env"]
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-not-for-the-module")
+    publish(server, key, V1, entry(server, V1, make_tar(module_files(V1))))
+    bm.install(ctx_for(tmp_path / "home", server))
+    env = json.loads(argv_log.read_text().splitlines()[0])["env"]
+    assert set(env) <= set(bm.PROBE_ENV_KEYS)
+    for secret in ("SNOWPEA_CORE_TOKEN", "SNOWPEA_LAUNCH_NONCE", "OPENAI_API_KEY",
+                   "ANTHROPIC_API_KEY"):
+        assert secret not in env
 
 
 # ---------------------------------------------------------------------------
@@ -785,7 +793,13 @@ def test_apparmor_profile_is_filled_with_the_resolved_versions_dir(
     assert "@@" not in profile["text"]
     assert profile["sha256"] == hashlib.sha256(profile["text"].encode()).hexdigest()
     assert profile["target"] == "/etc/apparmor.d/snowpea-browser-module"
-    assert profile["commands"][0] == ["sudo", "tee", "/etc/apparmor.d/snowpea-browser-module"]
+    assert profile["commands"][0] == ["/usr/bin/sudo", "/usr/bin/tee",
+                                      "/etc/apparmor.d/snowpea-browser-module"]
+    # Core's own template: the module's file is not read (a changed one changes nothing).
+    template = home / "browser" / "versions" / V1 / "snowpea-module-apparmor.template"
+    template.write_text('profile evil "/**" flags=(unconfined) { userns, }')
+    assert bm.apparmor_profile(ctx.layout)["text"] == profile["text"]
+    assert "evil" not in profile["text"] and "include if exists" not in profile["text"]
 
 
 def test_apparmor_fill_refuses_a_symlinked_versions_dir(tmp_path: Path) -> None:

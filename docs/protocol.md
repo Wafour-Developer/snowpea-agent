@@ -915,6 +915,7 @@ Headless browser module (M90 §16): install the newest module whose core range h
 
 | field | type | required | description |
 |---|---|---|---|
+| `downgrade` | `boolean` | no | With version: allow a version older than the installed one, or one rolled back after failed starts (the person's explicit choice). Without it such a version is refused (reason 'downgrade' or 'rejected'). |
 | `version` | `string \| null` | no | Exactly this version (from the feed or its history), if it fits this core. |
 
 **Result**

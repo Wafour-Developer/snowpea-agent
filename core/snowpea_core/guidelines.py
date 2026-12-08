@@ -51,6 +51,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from snowpea_core.config.person_settings import LOCAL_PERSON_SETTINGS
 from snowpea_core.util import pathcase
 
 log = logging.getLogger("snowpea.guidelines")
@@ -73,13 +74,12 @@ READ_LIMIT = 4 * 1024 * 1024
 #: ``state.json`` is a few hundred bytes; anything past this is not ours.
 _STATE_LIMIT = 64 * 1024
 
-#: The two settings only a local person changes (P1 review, H2): the
-#: switch and the save cap.  Not the agent's ``settings_set`` tool in any mode,
-#: not a remote web login, not the browser, not a connector.
-PERSON_SETTINGS: tuple[tuple[str, ...], ...] = (
-    ("agent", "globalGuidelines"),
-    ("agent", "globalGuidelinesMaxChars"),
-)
+#: The settings only a local person changes (P1 review, H2): the guidelines'
+#: switch and save cap, and (M90 WP14 review) the browser module's
+#: ``browser.module.*``.  Not the agent's ``settings_set`` tool in any mode,
+#: not a remote web login, not the browser, not a connector.  One table for
+#: every writer: :mod:`snowpea_core.config.person_settings`.
+PERSON_SETTINGS: tuple[tuple[str, ...], ...] = LOCAL_PERSON_SETTINGS
 
 #: What an agent is told when a file tool aims at the file.
 REFUSAL = "the global guidelines are edited by the person in Settings"

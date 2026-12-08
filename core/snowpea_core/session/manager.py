@@ -856,7 +856,9 @@ def _host_tools_connection(session: Any) -> Any:
 
 #: Daemon-wide events only people's connections receive (security review L6).
 PERSON_ONLY_EVENTS: frozenset[str] = frozenset(
-    {"external.state", "external.clis.changed", "project.trust.changed"})
+    {"external.state", "external.clis.changed", "project.trust.changed",
+     # M90 §16: an install job's phases and errors are the person's.
+     "browser.module.progress"})
 #: Events about one pending approval or question: a browser or the connector
 #: gets them only for requests it may see, and a browser never sees Jarvis's
 #: routing (security review 3, ``settings_gate.request_event_for``).

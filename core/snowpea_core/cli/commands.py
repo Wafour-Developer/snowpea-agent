@@ -3973,6 +3973,7 @@ async def dispatch(args: argparse.Namespace, home: Path | str | None = None) -> 
             return await browser_cmd.install(
                 home, version=getattr(args, "module_version", None),
                 yes=bool(getattr(args, "yes", False)), as_json=as_json,
+                downgrade=bool(getattr(args, "downgrade", False)),
             )
         return await browser_cmd.uninstall(home, yes=bool(getattr(args, "yes", False)))
     if subcommand == "desktop":

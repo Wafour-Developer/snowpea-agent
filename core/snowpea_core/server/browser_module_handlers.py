@@ -97,7 +97,8 @@ def start_job(core: Core, **kwargs: Any) -> str:
             return
         except Exception as exc:  # noqa: BLE001 - reported, never raised into the loop
             log.warning("browser module job failed", exc_info=True)
-            await _notify(core, {"jobId": job_id, "phase": "failed", "error": str(exc),
+            await _notify(core, {"jobId": job_id, "phase": "failed",
+                                 "error": f"internal error ({type(exc).__name__})",
                                  "reason": "internal"})
             return
         await _notify(core, {"jobId": job_id, "phase": "done", "done": 1, "total": 1,
@@ -125,7 +126,9 @@ async def module_status_handler(_conn: RpcConnection, _params: Any, core: Core
 async def module_install_handler(
     _conn: RpcConnection, params: BrowserModuleInstallParams, core: Core
 ) -> BrowserModuleJobResult:
-    job_id = start_job(core, want=params.version)
+    if params.downgrade and not params.version:
+        raise RpcError(errors.INVALID_PARAMS, "downgrade needs an exact version")
+    job_id = start_job(core, want=params.version, downgrade=params.downgrade)
     return BrowserModuleJobResult(started=True, jobId=job_id, version=params.version)
 
 
@@ -179,8 +182,11 @@ async def module_apparmor_handler(_conn: RpcConnection, _params: Any, core: Core
     ctx = browser_module.service_of(core).context()
     needed = browser_module.apparmor_restricts()
     current = browser_module.read_record(ctx.layout.current)
-    base = {"needed": needed, "target": browser_module.APPARMOR_TARGET,
-            "commands": browser_module.root_step_commands()}
+    try:
+        commands = browser_module.root_step_argv()
+    except ModuleError:
+        commands = []
+    base = {"needed": needed, "target": browser_module.APPARMOR_TARGET, "commands": commands}
     if current is None:
         return BrowserModuleApparmorResult(**base, reason="not_installed")
     try:
