@@ -15,11 +15,18 @@ import asyncio
 import contextlib
 import logging
 import re
+import time
 from typing import Any
 
 import httpx
 
-from snowpea_core.gateway.base import Button, GatewayError, InboundMessage, OnMessage
+from snowpea_core.gateway.base import (
+    Button,
+    GatewayError,
+    GatewayUnreachable,
+    InboundMessage,
+    OnMessage,
+)
 from snowpea_core.gateway.chat import MENU_COMMANDS
 
 log = logging.getLogger("snowpea.gateway.telegram")
@@ -31,6 +38,27 @@ POLL_TIMEOUT_SEC = 25
 RETRY_DELAY_SEC = 3.0
 #: Bot API limit on one ``setMyCommands`` description.
 MENU_DESCRIPTION_CHARS = 256
+
+
+#: Most seconds polling waits after failures in a row (Bad Gateway, no network).
+MAX_RETRY_DELAY_SEC = 300.0
+#: A failing poll is logged once per this many seconds, with a count of the rest.
+POLL_LOG_WINDOW_SEC = 600.0
+
+#: Bot API answers that mean the chat cannot be written to at all.
+UNREACHABLE_PHRASES = (
+    "chat not found",
+    "bot was blocked by the user",
+    "user is deactivated",
+    "bot can't initiate conversation",
+    "bot was kicked",
+    "have no rights to send",
+)
+
+
+def _unreachable(detail: str) -> bool:
+    lowered = detail.lower()
+    return any(phrase in lowered for phrase in UNREACHABLE_PHRASES)
 
 
 class TelegramRateLimit(GatewayError):
@@ -171,6 +199,9 @@ class TelegramAdapter:
         self._task: asyncio.Task[None] | None = None
         self._stopping = False
         self._offset: int | None = None
+        #: When a failing poll was last logged, and how many failed since.
+        self._poll_log_at: float | None = None
+        self._poll_quiet = 0
 
     # -- transport -----------------------------------------------------
     @property
@@ -203,6 +234,8 @@ class TelegramAdapter:
             if response.status_code == 429 and isinstance(retry_after, (int, float)):
                 raise TelegramRateLimit(method, float(retry_after))
             detail = body.get("description") or str(response.url).replace(self._token, "<token>")
+            if response.status_code in (400, 403) and _unreachable(str(detail)):
+                raise GatewayUnreachable(f"telegram {method} rejected: {detail}")
             raise GatewayError(f"telegram {method} rejected: {detail}")
         return body.get("result")
 
@@ -325,18 +358,57 @@ class TelegramAdapter:
         return len(updates)
 
     async def _poll(self, on_message: OnMessage) -> None:
+        """Long-poll until stopped; failures back off exponentially.
+
+        Field report 2026-12-08: Telegram answered Bad Gateway 126 times in a
+        day and each got its own warning 3 s apart.  Now the wait doubles up to
+        :data:`MAX_RETRY_DELAY_SEC` and a failing poll is logged once per
+        :data:`POLL_LOG_WINDOW_SEC`, with how many more failed meanwhile.
+        """
+        failures = 0
         while not self._stopping:
             try:
                 await self.poll_once(on_message)
             except asyncio.CancelledError:
                 raise
             except GatewayError as exc:
-                log.warning("telegram polling paused: %s", exc)
-                await asyncio.sleep(RETRY_DELAY_SEC)
+                failures += 1
+                self._note_poll_failure(exc)
+                await asyncio.sleep(self.retry_delay(failures, exc))
+                continue
+            if failures:
+                log.info("telegram polling recovered after %d failure(s)", failures)
+                failures = 0
+                self._poll_log_at = None
+                self._poll_quiet = 0
+
+    @staticmethod
+    def retry_delay(failures: int, exc: Exception | None = None) -> float:
+        """Seconds to wait after ``failures`` failed polls in a row."""
+        if isinstance(exc, TelegramRateLimit):
+            return max(RETRY_DELAY_SEC, float(exc.retry_after))
+        exponent = max(0, min(failures - 1, 16))
+        return float(min(MAX_RETRY_DELAY_SEC, RETRY_DELAY_SEC * (2**exponent)))
+
+    def _note_poll_failure(self, exc: GatewayError) -> None:
+        """One warning per window; the failures in between are counted."""
+        now = time.monotonic()
+        if self._poll_log_at is not None and now - self._poll_log_at < POLL_LOG_WINDOW_SEC:
+            self._poll_quiet += 1
+            log.debug("telegram polling failed again: %s", exc)
+            return
+        more = (
+            f" ({self._poll_quiet} more failure(s) since the last warning)"
+            if self._poll_quiet else ""
+        )
+        log.warning("telegram polling paused: %s%s", exc, more)
+        self._poll_log_at = now
+        self._poll_quiet = 0
 
 
 __all__ = [
     "API_BASE",
+    "MAX_RETRY_DELAY_SEC",
     "MENU_DESCRIPTION_CHARS",
     "POLL_TIMEOUT_SEC",
     "RETRY_DELAY_SEC",

@@ -1626,7 +1626,7 @@ _No params (send `{}`)._
 
 | field | type | required | description |
 |---|---|---|---|
-| `bindings` | `({ bindingId: string; channelId?: string \| null; credentialsRef?: string; platform: string; source?: string; state?: "active" \| "inactive"; target: string; userId?: string \| null; })[]` | no | Live gateway bindings. |
+| `bindings` | `({ bindingId: string; channelId?: string \| null; credentialsRef?: string; platform: string; problem?: string \| null; source?: string; state?: "active" \| "inactive"; target: string; userId?: string \| null; })[]` | no | Live gateway bindings. |
 
 ### `gateway.sync`
 

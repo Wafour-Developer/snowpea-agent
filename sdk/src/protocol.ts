@@ -2453,6 +2453,8 @@ export interface GatewayListResult {
     credentialsRef?: string;
     /** Chat platform key. */
     platform: string;
+    /** Why the binding cannot reach a chat right now (the platform said 'chat not found' or the bot was blocked), or null. Nothing is sent there until the chat writes in or a later retry gets through. */
+    problem?: string | null;
     /** 'manual' for a gateway.bind call, 'settings' for the catch-all binding the setup wizard's settings.gateway entry keeps in sync. */
     source?: string;
     /** Whether it is listening. */

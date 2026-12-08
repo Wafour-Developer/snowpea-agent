@@ -47,6 +47,7 @@ from snowpea_core.gateway.base import (
     QUESTION_OTHER,
     Button,
     GatewayError,
+    GatewayUnreachable,
     InboundMessage,
     MessengerProof,
     PlatformAdapter,
@@ -99,6 +100,20 @@ PRIVATE_CHATS_FILE = "jarvis/private-chats.json"
 SEEN_MESSAGES_KEPT = 2048
 #: "messenger: no private chat" escalates at most this often per binding.
 NO_PRIVATE_GAP_SEC = 3600.0
+#: A chat the platform called unreachable ("chat not found") gets nothing for
+#: this long; each retry that fails again doubles it, up to the maximum.
+UNREACHABLE_PAUSE_SEC = 600.0
+UNREACHABLE_PAUSE_MAX_SEC = 6 * 3600.0
+
+
+@dataclass
+class _Unreachable:
+    """A chat the platform refused, and when sending there is tried again."""
+
+    reason: str
+    retry_at: float
+    pause: float
+    dropped: int = 0
 
 #: Keys of ``settings.gateway`` that are switches rather than platform blocks:
 #: ``{"gateway": {"telegram": {...}, "typing": false}}``.  Both default to on.
@@ -754,6 +769,9 @@ class GatewayRouter:
         self._member_notice_at: dict[tuple[str, str], float] = {}
         #: When each binding last raised "messenger: no private chat".
         self._no_private_at: dict[str, float] = {}
+        #: Chats the platform said cannot be written to, ``(binding, channel)``
+        #: (field fix 2026-12-08: 1,700 "chat not found" sends in one day).
+        self._unreachable: dict[tuple[str, str], _Unreachable] = {}
         self._store: BindingStore | None = None
         self._credentials: CredentialStore | None = None
         #: Which session each chat is in, across restarts.  Repointed at the
@@ -886,6 +904,8 @@ class GatewayRouter:
         for shared_key in [key for key in self._shared if key[0] == binding_id]:
             del self._shared[shared_key]
         self._last_chat.pop(binding_id, None)
+        for unreachable_key in [key for key in self._unreachable if key[0] == binding_id]:
+            del self._unreachable[unreachable_key]
         if self._store is not None:
             self._store.delete(binding_id)
         self._count()
@@ -908,6 +928,9 @@ class GatewayRouter:
             log.warning("could not restart the %s messenger: %s", binding.platform, exc)
             return False
         self._adapters[binding.id] = adapter
+        # Another bot token: the chats it refused are worth a fresh try.
+        for unreachable_key in [key for key in self._unreachable if key[0] == binding.id]:
+            del self._unreachable[unreachable_key]
         return True
 
     async def restore(self) -> int:
@@ -1073,6 +1096,12 @@ class GatewayRouter:
         if adapter is None:
             log.warning("gateway binding %s has no adapter; dropping message", binding.id)
             return ""
+        key = (binding.id, str(channel_id))
+        held = self._unreachable.get(key)
+        if held is not None and time.monotonic() < held.retry_at:
+            held.dropped += 1
+            log.debug("gateway %s: chat %s is unreachable; message dropped", binding.id, channel_id)
+            return ""
         limit = int(getattr(adapter, "max_message_chars", DEFAULT_MAX_MESSAGE_CHARS) or 0)
         pieces = split_message(text, limit)
         try:
@@ -1081,10 +1110,78 @@ class GatewayRouter:
             for index, piece in enumerate(pieces):
                 tail = index == len(pieces) - 1
                 last = await adapter.send(channel_id, piece, buttons=buttons if tail else None)
-            return last
+        except GatewayUnreachable as exc:
+            await self._mark_unreachable(binding, str(channel_id), str(exc))
+            return ""
         except Exception as exc:  # noqa: BLE001 - a dead platform must not end a turn
             log.warning("gateway send on %s failed: %s", binding.id, exc)
             return ""
+        if held is not None and self._unreachable.pop(key, None) is not None:
+            log.info("gateway %s: chat %s is reachable again", binding.id, channel_id)
+        return last
+
+    async def _mark_unreachable(self, binding: Binding, channel_id: str, reason: str) -> None:
+        """Stop sending to a chat the platform refused; say so once.
+
+        Field report 2026-12-08: a catch-all Telegram binding whose bound user
+        had never opened the bot got "chat not found" on every forwarded
+        approval, question and notice, 1,700 times in a day.  Now the chat gets
+        nothing for :data:`UNREACHABLE_PAUSE_SEC`, doubled after each retry that
+        fails again; a message from that chat clears it at once.  The person
+        hears of it once (``gateway.event`` ``error``, ``gateway.list``
+        ``problem``, and a Jarvis escalation while Jarvis runs).
+        """
+        key = (binding.id, channel_id)
+        now = time.monotonic()
+        held = self._unreachable.get(key)
+        if held is not None:
+            held.pause = min(UNREACHABLE_PAUSE_MAX_SEC, held.pause * 2)
+            held.retry_at = now + held.pause
+            held.reason = reason
+            log.info(
+                "gateway %s: chat %s is still unreachable (%s); next try in %d min",
+                binding.id, channel_id, reason, int(held.pause // 60),
+            )
+            return
+        self._unreachable[key] = _Unreachable(
+            reason=reason, retry_at=now + UNREACHABLE_PAUSE_SEC, pause=UNREACHABLE_PAUSE_SEC)
+        log.warning(
+            "gateway %s cannot write to chat %s: %s. Nothing more is sent there for %d min; "
+            "a message from that chat retries at once",
+            binding.id, channel_id, reason, int(UNREACHABLE_PAUSE_SEC // 60),
+        )
+        advice = (
+            "open the bot in that messenger and send it a message once"
+            if binding.platform == "telegram"
+            else "check the bot is still in that chat"
+        )
+        summary = (
+            f"messenger: snowpea cannot write to your {binding.platform} chat {channel_id} "
+            f"({reason}). Approvals and notices are not sent there; {advice}, or check the "
+            "allowed user id in the messenger settings."
+        )
+        if self.core is not None:
+            with contextlib.suppress(Exception):
+                await self.core.hub.notify(
+                    "gateway.event",
+                    {"bindingId": binding.id, "kind": "error",
+                     "payload": {"code": "chat_unreachable", "channelId": channel_id,
+                                 "message": summary}},
+                )
+        service = self.jarvis.service
+        if service is not None:
+            with contextlib.suppress(Exception):
+                await service.escalate(
+                    reason="jarvis", summary=summary, importance="normal",
+                    title="messenger: chat unreachable",
+                )
+
+    def problem(self, binding: Binding) -> str | None:
+        """Why ``binding`` cannot reach a chat right now (``gateway.list``), or ``None``."""
+        for (binding_id, channel_id), held in self._unreachable.items():
+            if binding_id == binding.id:
+                return f"chat {channel_id} unreachable: {held.reason}"
+        return None
 
     async def acknowledge(self, binding: Binding, message: InboundMessage, text: str) -> None:
         """Answer a button press where the platform has a spinner to clear."""
@@ -1182,6 +1279,9 @@ class GatewayRouter:
         if binding.channel_id and message.channel_id != binding.channel_id:
             log.info("ignoring %s message from unbound channel", binding.platform)
             return
+        if self._unreachable.pop((binding.id, str(message.channel_id)), None) is not None:
+            log.info("gateway %s: chat %s wrote in; sending there again",
+                     binding.id, message.channel_id)
         if message.message_id and not message.callback_data:
             # A message delivered twice (a reconnect, a platform retry) is one
             # message: it never starts a second turn or confirmation (H3).

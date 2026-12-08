@@ -83,6 +83,7 @@ async def gateway_list_handler(
                 userId=binding.user_id,
                 state=binding.state,  # type: ignore[arg-type]
                 source=binding.source,
+                problem=router.problem(binding) if hasattr(router, "problem") else None,
             )
             for binding in router.list()  # type: ignore[attr-defined]
         ]

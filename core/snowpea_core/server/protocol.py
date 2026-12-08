@@ -5157,6 +5157,14 @@ class GatewayBinding(Payload):
             "the setup wizard's settings.gateway entry keeps in sync."
         ),
     )
+    problem: str | None = Field(
+        default=None,
+        description=(
+            "Why the binding cannot reach a chat right now (the platform said 'chat not "
+            "found' or the bot was blocked), or null. Nothing is sent there until the "
+            "chat writes in or a later retry gets through."
+        ),
+    )
 
 
 class GatewaySyncResult(Payload):

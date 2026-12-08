@@ -54,6 +54,16 @@ class GatewayError(RuntimeError):
     """An adapter could not talk to its platform."""
 
 
+class GatewayUnreachable(GatewayError):
+    """The platform said this chat cannot be written to (field fix 2026-12-08).
+
+    Not a passing failure: Telegram's "chat not found" (the person never
+    opened the bot, or the bound user id is wrong), "bot was blocked by the
+    user", a deactivated user.  Sending again soon gives the same answer, so
+    the router stops sending there for a while (``GatewayRouter.send``).
+    """
+
+
 @dataclass(frozen=True)
 class MessengerProof:
     """A gateway's word that the bound person of a binding pressed allow on one
@@ -454,6 +464,7 @@ __all__ = [
     "SESSION_PAGE_CALLBACK_PREFIX",
     "Button",
     "GatewayError",
+    "GatewayUnreachable",
     "InboundMessage",
     "MessengerProof",
     "OnMessage",
