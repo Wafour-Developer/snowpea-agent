@@ -137,6 +137,9 @@ TABLE: dict[str, tuple[str, ...]] = {
         "jarvis.escalations.dismiss", "jarvis.ledger", "jarvis.delegation.list",
         "jarvis.handback", "jarvis.briefing.get",
         "jarvis.agenda.list", "jarvis.agenda.get",
+        # M90 WP16: the periodic review, from any person surface.
+        "jarvis.loop.status", "jarvis.loop.run", "jarvis.loop.pause", "jarvis.loop.resume",
+        "jarvis.loop.reports",
         # 1.56.0: the per-session Jarvis switch (grants nothing by itself).
         "jarvis.session.set",
         # jarvis.briefing.set: a remote login only turns it off (review 8, H8-2).

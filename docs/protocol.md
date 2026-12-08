@@ -84,6 +84,7 @@ Server capabilities advertised in the `system.hello` result:
 - `jarvisAgenda`
 - `jarvisBriefing`
 - `jarvisDelegation`
+- `jarvisLoop`
 - `jarvisOnboarding`
 - `jarvisProjectBriefings`
 - `jarvisProjectExposure`
@@ -267,6 +268,11 @@ Server capabilities advertised in the `system.hello` result:
 | [`jarvis.escalations.list`](#jarvisescalationslist) | client → server | Jarvis mode (1.53.0): the open escalations that are not a waiting approval or question (finished, error, stalled, budget, jarvis), newest first, paged. They persist until dismissed, across client reloads and daemon restarts. |
 | [`jarvis.handback`](#jarvishandback) | client → server | Jarvis mode (1.53.0, WP2): give one session back to Jarvis now, ending a takeover or a typing pause. Human connections only (else jarvis_person_only). |
 | [`jarvis.ledger`](#jarvisledger) | client → server | Jarvis mode (1.53.0, WP2): decisions made for supervised sessions, newest first, by Jarvis, the person or the engine alone, with classification, rule and grant. |
+| [`jarvis.loop.pause`](#jarvislooppause) | client → server | Pause the periodic review until a time, or until resumed. People only (jarvisLoop). |
+| [`jarvis.loop.reports`](#jarvisloopreports) | client → server | A page of the review's reports, newest first. People only (jarvisLoop). |
+| [`jarvis.loop.resume`](#jarvisloopresume) | client → server | End a pause of the periodic review. People only (jarvisLoop). |
+| [`jarvis.loop.run`](#jarvislooprun) | client → server | Run a review tick now ('check now'), also while paused. A tick with nothing changed or due stays quiet (no model call). People only (jarvisLoop). |
+| [`jarvis.loop.status`](#jarvisloopstatus) | client → server | Jarvis's periodic review: on, paused, last and next tick, backoff, quiet hours, tokens today, the last report. People only, a remote web login too (jarvisLoop). |
 | [`jarvis.onboarding.get`](#jarvisonboardingget) | client → server | Jarvis setup (M90 §2, capability jarvisOnboarding): every step and its state from $SNOWPEA_HOME/jarvis/onboarding.json, with the conditions checked now (a step whose condition holds becomes 'done' by itself). People only; a remote web login too. |
 | [`jarvis.onboarding.restart`](#jarvisonboardingrestart) | client → server | Jarvis setup (M90 §2.3): run setup again. 'skipped' and 'later' steps (and with reviewAll the 'done' ones too) go back to pending; a running Jarvis is woken to continue. Emits jarvis.onboarding.changed. People only; a remote web login too. |
 | [`jarvis.onboarding.set`](#jarvisonboardingset) | client → server | Jarvis setup (M90 §2): set one step (Settings' skip toggles). 'done' only when the step's condition holds (invalid_params otherwise). Emits jarvis.onboarding.changed. People only; a remote web login too. |
@@ -2301,7 +2307,7 @@ Jarvis mode (1.53.0): the open escalations that are not a waiting approval or qu
 
 | field | type | required | description |
 |---|---|---|---|
-| `escalations` | `({ external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; guardedClass?: "deploy" \| "outside_destructive" \| "secret_send" \| null; id: string; importance?: "low" \| "normal" \| "high" \| "urgent"; kind?: "tamper" \| null; project?: string \| null; reason: "guarded" \| "risky" \| "never" \| "question" \| "finished" \| "error" \| "stalled" \| "budget" \| "jarvis"; requestId?: string \| null; requestKind?: "approval" \| "question" \| null; sessionId?: string \| null; summary: string; title?: string \| null; ts: string; })[]` | no | Open escalations that are not a waiting approval or question (finished, error, stalled, budget, jarvis), as they were sent; kept in $SNOWPEA_HOME/jarvis/ so they survive a client reload and a daemon restart until dismissed. |
+| `escalations` | `({ external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; guardedClass?: "deploy" \| "outside_destructive" \| "secret_send" \| null; id: string; importance?: "low" \| "normal" \| "high" \| "urgent"; kind?: "tamper" \| "loop" \| null; project?: string \| null; reason: "guarded" \| "risky" \| "never" \| "question" \| "finished" \| "error" \| "stalled" \| "budget" \| "jarvis"; requestId?: string \| null; requestKind?: "approval" \| "question" \| null; sessionId?: string \| null; summary: string; title?: string \| null; ts: string; })[]` | no | Open escalations that are not a waiting approval or question (finished, error, stalled, budget, jarvis), as they were sent; kept in $SNOWPEA_HOME/jarvis/ so they survive a client reload and a daemon restart until dismissed. |
 | `nextBefore` | `string \| null` | no | Cursor for the next page; null at the end. |
 
 ### `jarvis.handback`
@@ -2344,6 +2350,123 @@ Jarvis mode (1.53.0, WP2): decisions made for supervised sessions, newest first,
 |---|---|---|---|
 | `entries` | `({ classification?: "safe" \| "risky" \| "guarded" \| "never" \| null; decidedBy: "jarvis" \| "person" \| "auto"; decision?: string \| null; external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; grantId?: string \| null; guardedClass?: "deploy" \| "outside_destructive" \| "secret_send" \| null; id: string; importance?: "low" \| "normal" \| "high" \| "urgent"; kind: "approval" \| "question" \| "continue" \| "prompt" \| "interrupt" \| "escalate" \| "unrestricted"; project?: string \| null; readOnly?: boolean \| null; reason?: string; requestId?: string \| null; rule?: string \| null; sessionId?: string \| null; summary: string; tool?: string \| null; ts: string; })[]` | no | Newest first. |
 | `nextBefore` | `string \| null` | no | Cursor for the next page; null at the end. |
+
+### `jarvis.loop.pause`
+
+*Direction:* client → server
+
+Pause the periodic review until a time, or until resumed. People only (jarvisLoop).
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `until` | `string \| null` | no | UTC ISO time the pause ends; null = until resumed. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `backoff` | `number` | yes | How many times quiet ticks doubled the interval; 0 = none. |
+| `enabled` | `boolean` | yes | jarvis.loop.enabled, and Jarvis mode is running. |
+| `intervalMinutes` | `number` | yes | The interval now, after any backoff. |
+| `lastReport` | `{ at: string; held?: boolean; id: string; importance: "low" \| "normal" \| "high" \| "urgent"; path?: string \| null; text: string; } \| null` | no |  |
+| `lastTickAt` | `string \| null` | no |  |
+| `nextTickAt` | `string \| null` | no |  |
+| `paused` | `boolean` | yes | Paused by a person (jarvis.loop.pause). |
+| `pausedUntil` | `string \| null` | no | When the pause ends by itself; null with paused = until resumed. |
+| `quietHours` | `{ active: boolean; days?: string[] \| null; end: string; start: string; timezone?: string \| null; } \| null` | no |  |
+| `tokenShareSpent` | `boolean` | no | The loop's share of the daily tokens is spent: ticks are table-only today. |
+| `tokensToday` | `number` | yes | Tokens the loop's review wakes used today. |
+
+### `jarvis.loop.reports`
+
+*Direction:* client → server
+
+A page of the review's reports, newest first. People only (jarvisLoop).
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `before` | `string \| null` | no | Only reports older than this time. |
+| `limit` | `number` | no |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `more` | `boolean` | no | Older reports exist. |
+| `reports` | `({ at: string; held?: boolean; id: string; importance: "low" \| "normal" \| "high" \| "urgent"; path?: string \| null; text: string; })[]` | yes | Newest first. |
+
+### `jarvis.loop.resume`
+
+*Direction:* client → server
+
+End a pause of the periodic review. People only (jarvisLoop).
+
+**Params**
+
+_No params (send `{}`)._
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `backoff` | `number` | yes | How many times quiet ticks doubled the interval; 0 = none. |
+| `enabled` | `boolean` | yes | jarvis.loop.enabled, and Jarvis mode is running. |
+| `intervalMinutes` | `number` | yes | The interval now, after any backoff. |
+| `lastReport` | `{ at: string; held?: boolean; id: string; importance: "low" \| "normal" \| "high" \| "urgent"; path?: string \| null; text: string; } \| null` | no |  |
+| `lastTickAt` | `string \| null` | no |  |
+| `nextTickAt` | `string \| null` | no |  |
+| `paused` | `boolean` | yes | Paused by a person (jarvis.loop.pause). |
+| `pausedUntil` | `string \| null` | no | When the pause ends by itself; null with paused = until resumed. |
+| `quietHours` | `{ active: boolean; days?: string[] \| null; end: string; start: string; timezone?: string \| null; } \| null` | no |  |
+| `tokenShareSpent` | `boolean` | no | The loop's share of the daily tokens is spent: ticks are table-only today. |
+| `tokensToday` | `number` | yes | Tokens the loop's review wakes used today. |
+
+### `jarvis.loop.run`
+
+*Direction:* client → server
+
+Run a review tick now ('check now'), also while paused. A tick with nothing changed or due stays quiet (no model call). People only (jarvisLoop).
+
+**Params**
+
+_No params (send `{}`)._
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `reason` | `string \| null` | no | Why not, when started is false. |
+| `started` | `boolean` | yes | A tick runs now (or right after the one running). |
+
+### `jarvis.loop.status`
+
+*Direction:* client → server
+
+Jarvis's periodic review: on, paused, last and next tick, backoff, quiet hours, tokens today, the last report. People only, a remote web login too (jarvisLoop).
+
+**Params**
+
+_No params (send `{}`)._
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `backoff` | `number` | yes | How many times quiet ticks doubled the interval; 0 = none. |
+| `enabled` | `boolean` | yes | jarvis.loop.enabled, and Jarvis mode is running. |
+| `intervalMinutes` | `number` | yes | The interval now, after any backoff. |
+| `lastReport` | `{ at: string; held?: boolean; id: string; importance: "low" \| "normal" \| "high" \| "urgent"; path?: string \| null; text: string; } \| null` | no |  |
+| `lastTickAt` | `string \| null` | no |  |
+| `nextTickAt` | `string \| null` | no |  |
+| `paused` | `boolean` | yes | Paused by a person (jarvis.loop.pause). |
+| `pausedUntil` | `string \| null` | no | When the pause ends by itself; null with paused = until resumed. |
+| `quietHours` | `{ active: boolean; days?: string[] \| null; end: string; start: string; timezone?: string \| null; } \| null` | no |  |
+| `tokenShareSpent` | `boolean` | no | The loop's share of the daily tokens is spent: ticks are table-only today. |
+| `tokensToday` | `number` | yes | Tokens the loop's review wakes used today. |
 
 ### `jarvis.onboarding.get`
 
@@ -7048,7 +7171,7 @@ Set the sidebar order (1.47.0).
 | `guardedClass` | `"deploy" \| "outside_destructive" \| "secret_send" \| null` | no | With reason 'guarded'. |
 | `id` | `string` | yes | Escalation id (repeats of the same need keep it). |
 | `importance` | `"low" \| "normal" \| "high" \| "urgent"` | no | How prominently to show it: in-app badge always, OS notification from normal (jarvis.notify.os), messenger from high (jarvis.notify.messenger). |
-| `kind` | `"tamper" \| null` | no | 1.55.0 (additive): 'tamper' when something outside snowpea changed Jarvis's delegation rules on disk and snowpea kept its own (reason stays 'error'); a machine-readable marker so clients need not match the wording. Absent from the event otherwise (null in jarvis.escalations.list rows). |
+| `kind` | `"tamper" \| "loop" \| null` | no | 1.55.0 (additive): 'tamper' when something outside snowpea changed Jarvis's delegation rules on disk and snowpea kept its own (reason stays 'error'); a machine-readable marker so clients need not match the wording. Absent from the event otherwise (null in jarvis.escalations.list rows). M90 (jarvisLoop): 'loop' for what Jarvis's periodic review tells the person (a loop_report, a catch-up after quiet hours, a review that keeps failing); open the Loop tab. |
 | `project` | `string \| null` | no | Its project root. |
 | `reason` | `"guarded" \| "risky" \| "never" \| "question" \| "finished" \| "error" \| "stalled" \| "budget" \| "jarvis"` | yes | guarded/risky/never: an approval the engine routed to the person ('never': never delegable, the person may still allow it); question: a question routed to the person; finished/error/stalled: a turn ended that way in a fully delegated session; budget: Jarvis is out of allowance; jarvis: Jarvis chose to ask the person. |
 | `requestId` | `string \| null` | no | Its id, to answer with approval.respond / question.respond. |
@@ -7063,6 +7186,28 @@ Set the sidebar order (1.47.0).
 | field | type | required | description |
 |---|---|---|---|
 | `ids` | `string[]` | yes | Dismissed escalation ids. |
+
+### `jarvis.loop.report`
+
+| field | type | required | description |
+|---|---|---|---|
+| `at` | `string` | yes | UTC ISO time it was written. |
+| `held` | `boolean` | no | Held by quiet hours; sent in one catch-up summary after them. |
+| `id` | `string` | yes | lr-… id. |
+| `importance` | `"low" \| "normal" \| "high" \| "urgent"` | yes | low: stored only (Loop tab); normal: in-app and the next briefing; high and urgent: also OS notifications and the messenger. Only urgent passes quiet hours. |
+| `path` | `string \| null` | no | The review's report file in Jarvis's folder, when written. |
+| `text` | `string` | yes | Jarvis's words for the person (at most 2,000 characters). |
+
+### `jarvis.loop.tick`
+
+| field | type | required | description |
+|---|---|---|---|
+| `at` | `string` | yes | UTC ISO time the tick started. |
+| `failed` | `boolean \| null` | no | The review wake ended in an error. |
+| `quiet` | `boolean` | yes | Nothing changed or was due: no model call. |
+| `reason` | `"regular" \| "early" \| "person"` | yes | What started it: the schedule, an early trigger, or a person (run). |
+| `tableOnly` | `boolean \| null` | no | Something changed but Jarvis was not woken (budget or token share spent). |
+| `truncated` | `boolean \| null` | no | The review wake hit jarvis.loop.maxTokensPerTick. |
 
 ### `jarvis.onboarding.changed`
 

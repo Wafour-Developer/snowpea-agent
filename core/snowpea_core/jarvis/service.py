@@ -54,6 +54,7 @@ from snowpea_core.jarvis.delegation import (
 )
 from snowpea_core.jarvis.escalations import EscalationBook
 from snowpea_core.jarvis.intake import Digest, Intake
+from snowpea_core.jarvis.loop import JarvisLoop
 from snowpea_core.jarvis.ports import Hooks, build_engine, is_task_worker
 from snowpea_core.jarvis.projects import ProjectBook
 from snowpea_core.server.protocol import (
@@ -238,6 +239,9 @@ class JarvisService:
             resolve_project=self.projects.resolve, exposed=self._agenda_exposed,
         )
         self.escalations = EscalationBook(self.home / "escalations.json")
+        #: M90 §18.2: the periodic review, driven by the tick loop below.
+        self.loop = JarvisLoop(self)
+        self.hooks.tools.append(_loop_tools)
         self.intake: Intake | None = None
         self.running = False
         self.problems: list[str] = []
@@ -595,6 +599,7 @@ class JarvisService:
             self._tick_task.cancel()
             await asyncio.gather(self._tick_task, return_exceptions=True)
             self._tick_task = None
+        await self.loop.stop()
         if self.intake is not None:
             self.intake.detach()
         self.running = False
@@ -703,6 +708,13 @@ class JarvisService:
                 raise
             except Exception:  # noqa: BLE001 - the loop must survive one bad batch
                 log.warning("jarvis intake tick failed", exc_info=True)
+            try:
+                # M90 §18.2: the periodic review, due or early (no model when quiet).
+                await self.loop.tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - one bad review never stops the intake
+                log.warning("jarvis loop tick failed", exc_info=True)
 
     def poke(self) -> None:
         """Re-plan the tick loop (something was queued)."""
@@ -1832,7 +1844,9 @@ class JarvisService:
             with contextlib.suppress(Exception):
                 await self.core.hub.notify("jarvis.escalation", params)
             sent = True
-        if notify.messenger and importance in MESSENGER_IMPORTANCE:
+        quiet = kind == "loop" and importance != "urgent" and self.loop.quiet_now()
+        if notify.messenger and importance in MESSENGER_IMPORTANCE and not quiet:
+            # M90 §18.2: during quiet hours only urgent loop news reaches a chat.
             await self._run_hooks("escalation", params)
             sent = True
         return params if sent else None
@@ -1917,6 +1931,13 @@ def _onboarding_tools(service: JarvisService) -> list[Any]:
     from snowpea_core.jarvis import onboarding
 
     return onboarding.factory(service)
+
+
+def _loop_tools(service: JarvisService) -> list[Any]:
+    """``loop_report`` (M90 §18.2), built with the session's tools."""
+    from snowpea_core.jarvis import loop
+
+    return loop.tool_factory(service)
 
 
 def service_of(core: Core) -> JarvisService:

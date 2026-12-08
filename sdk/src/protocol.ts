@@ -3469,8 +3469,8 @@ export interface JarvisEscalationsListResult {
     id: string;
     /** How prominently to show it: in-app badge always, OS notification from normal (jarvis.notify.os), messenger from high (jarvis.notify.messenger). */
     importance?: "low" | "normal" | "high" | "urgent";
-    /** 1.55.0 (additive): 'tamper' when something outside snowpea changed Jarvis's delegation rules on disk and snowpea kept its own (reason stays 'error'); a machine-readable marker so clients need not match the wording. Absent from the event otherwise (null in jarvis.escalations.list rows). */
-    kind?: "tamper" | null;
+    /** 1.55.0 (additive): 'tamper' when something outside snowpea changed Jarvis's delegation rules on disk and snowpea kept its own (reason stays 'error'); a machine-readable marker so clients need not match the wording. Absent from the event otherwise (null in jarvis.escalations.list rows). M90 (jarvisLoop): 'loop' for what Jarvis's periodic review tells the person (a loop_report, a catch-up after quiet hours, a review that keeps failing); open the Loop tab. */
+    kind?: "tamper" | "loop" | null;
     /** Its project root. */
     project?: string | null;
     /** guarded/risky/never: an approval the engine routed to the person ('never': never delegable, the person may still allow it); question: a question routed to the person; finished/error/stalled: a turn ended that way in a fully delegated session; budget: Jarvis is out of allowance; jarvis: Jarvis chose to ask the person. */
@@ -3584,6 +3584,195 @@ export interface JarvisLedgerResult {
   })[];
   /** Cursor for the next page; null at the end. */
   nextBefore?: string | null;
+}
+
+/** `jarvis.loop.pause` params. Pause the periodic review until a time, or until resumed. People only (jarvisLoop). */
+export interface JarvisLoopPauseParams {
+  /** UTC ISO time the pause ends; null = until resumed. */
+  until?: string | null;
+}
+
+/** `jarvis.loop.pause` result. */
+export interface JarvisLoopPauseResult {
+  /** How many times quiet ticks doubled the interval; 0 = none. */
+  backoff: number;
+  /** jarvis.loop.enabled, and Jarvis mode is running. */
+  enabled: boolean;
+  /** The interval now, after any backoff. */
+  intervalMinutes: number;
+  lastReport?: {
+    /** UTC ISO time it was written. */
+    at: string;
+    /** Held by quiet hours; sent in one catch-up summary after them. */
+    held?: boolean;
+    /** lr-… id. */
+    id: string;
+    /** low: stored only (Loop tab); normal: in-app and the next briefing; high and urgent: also OS notifications and the messenger. Only urgent passes quiet hours. */
+    importance: "low" | "normal" | "high" | "urgent";
+    /** The review's report file in Jarvis's folder, when written. */
+    path?: string | null;
+    /** Jarvis's words for the person (at most 2,000 characters). */
+    text: string;
+  } | null;
+  lastTickAt?: string | null;
+  nextTickAt?: string | null;
+  /** Paused by a person (jarvis.loop.pause). */
+  paused: boolean;
+  /** When the pause ends by itself; null with paused = until resumed. */
+  pausedUntil?: string | null;
+  quietHours?: {
+    /** Quiet hours are on right now. */
+    active: boolean;
+    /** Days they start on; null is all. */
+    days?: string[] | null;
+    /** HH:MM; before start means past midnight. */
+    end: string;
+    /** HH:MM. */
+    start: string;
+    /** IANA zone; null is the daemon's. */
+    timezone?: string | null;
+  } | null;
+  /** The loop's share of the daily tokens is spent: ticks are table-only today. */
+  tokenShareSpent?: boolean;
+  /** Tokens the loop's review wakes used today. */
+  tokensToday: number;
+}
+
+/** `jarvis.loop.reports` params. A page of the review's reports, newest first. People only (jarvisLoop). */
+export interface JarvisLoopReportsParams {
+  /** Only reports older than this time. */
+  before?: string | null;
+  limit?: number;
+}
+
+/** `jarvis.loop.reports` result. */
+export interface JarvisLoopReportsResult {
+  /** Older reports exist. */
+  more?: boolean;
+  /** Newest first. */
+  reports: ({
+    /** UTC ISO time it was written. */
+    at: string;
+    /** Held by quiet hours; sent in one catch-up summary after them. */
+    held?: boolean;
+    /** lr-… id. */
+    id: string;
+    /** low: stored only (Loop tab); normal: in-app and the next briefing; high and urgent: also OS notifications and the messenger. Only urgent passes quiet hours. */
+    importance: "low" | "normal" | "high" | "urgent";
+    /** The review's report file in Jarvis's folder, when written. */
+    path?: string | null;
+    /** Jarvis's words for the person (at most 2,000 characters). */
+    text: string;
+  })[];
+}
+
+/** `jarvis.loop.resume` params. End a pause of the periodic review. People only (jarvisLoop). */
+export type JarvisLoopResumeParams = Record<string, unknown>;
+
+/** `jarvis.loop.resume` result. */
+export interface JarvisLoopResumeResult {
+  /** How many times quiet ticks doubled the interval; 0 = none. */
+  backoff: number;
+  /** jarvis.loop.enabled, and Jarvis mode is running. */
+  enabled: boolean;
+  /** The interval now, after any backoff. */
+  intervalMinutes: number;
+  lastReport?: {
+    /** UTC ISO time it was written. */
+    at: string;
+    /** Held by quiet hours; sent in one catch-up summary after them. */
+    held?: boolean;
+    /** lr-… id. */
+    id: string;
+    /** low: stored only (Loop tab); normal: in-app and the next briefing; high and urgent: also OS notifications and the messenger. Only urgent passes quiet hours. */
+    importance: "low" | "normal" | "high" | "urgent";
+    /** The review's report file in Jarvis's folder, when written. */
+    path?: string | null;
+    /** Jarvis's words for the person (at most 2,000 characters). */
+    text: string;
+  } | null;
+  lastTickAt?: string | null;
+  nextTickAt?: string | null;
+  /** Paused by a person (jarvis.loop.pause). */
+  paused: boolean;
+  /** When the pause ends by itself; null with paused = until resumed. */
+  pausedUntil?: string | null;
+  quietHours?: {
+    /** Quiet hours are on right now. */
+    active: boolean;
+    /** Days they start on; null is all. */
+    days?: string[] | null;
+    /** HH:MM; before start means past midnight. */
+    end: string;
+    /** HH:MM. */
+    start: string;
+    /** IANA zone; null is the daemon's. */
+    timezone?: string | null;
+  } | null;
+  /** The loop's share of the daily tokens is spent: ticks are table-only today. */
+  tokenShareSpent?: boolean;
+  /** Tokens the loop's review wakes used today. */
+  tokensToday: number;
+}
+
+/** `jarvis.loop.run` params. Run a review tick now ('check now'), also while paused. A tick with nothing changed or due stays quiet (no model call). People only (jarvisLoop). */
+export type JarvisLoopRunParams = Record<string, unknown>;
+
+/** `jarvis.loop.run` result. */
+export interface JarvisLoopRunResult {
+  /** Why not, when started is false. */
+  reason?: string | null;
+  /** A tick runs now (or right after the one running). */
+  started: boolean;
+}
+
+/** `jarvis.loop.status` params. Jarvis's periodic review: on, paused, last and next tick, backoff, quiet hours, tokens today, the last report. People only, a remote web login too (jarvisLoop). */
+export type JarvisLoopStatusParams = Record<string, unknown>;
+
+/** `jarvis.loop.status` result. */
+export interface JarvisLoopStatusResult {
+  /** How many times quiet ticks doubled the interval; 0 = none. */
+  backoff: number;
+  /** jarvis.loop.enabled, and Jarvis mode is running. */
+  enabled: boolean;
+  /** The interval now, after any backoff. */
+  intervalMinutes: number;
+  lastReport?: {
+    /** UTC ISO time it was written. */
+    at: string;
+    /** Held by quiet hours; sent in one catch-up summary after them. */
+    held?: boolean;
+    /** lr-… id. */
+    id: string;
+    /** low: stored only (Loop tab); normal: in-app and the next briefing; high and urgent: also OS notifications and the messenger. Only urgent passes quiet hours. */
+    importance: "low" | "normal" | "high" | "urgent";
+    /** The review's report file in Jarvis's folder, when written. */
+    path?: string | null;
+    /** Jarvis's words for the person (at most 2,000 characters). */
+    text: string;
+  } | null;
+  lastTickAt?: string | null;
+  nextTickAt?: string | null;
+  /** Paused by a person (jarvis.loop.pause). */
+  paused: boolean;
+  /** When the pause ends by itself; null with paused = until resumed. */
+  pausedUntil?: string | null;
+  quietHours?: {
+    /** Quiet hours are on right now. */
+    active: boolean;
+    /** Days they start on; null is all. */
+    days?: string[] | null;
+    /** HH:MM; before start means past midnight. */
+    end: string;
+    /** HH:MM. */
+    start: string;
+    /** IANA zone; null is the daemon's. */
+    timezone?: string | null;
+  } | null;
+  /** The loop's share of the daily tokens is spent: ticks are table-only today. */
+  tokenShareSpent?: boolean;
+  /** Tokens the loop's review wakes used today. */
+  tokensToday: number;
 }
 
 /** `jarvis.onboarding.get` params. Jarvis setup (M90 §2, capability jarvisOnboarding): every step and its state from $SNOWPEA_HOME/jarvis/onboarding.json, with the conditions checked now (a step whose condition holds becomes 'done' by itself). People only; a remote web login too. */
@@ -12551,8 +12740,8 @@ export interface JarvisEscalationPayload {
   id: string;
   /** How prominently to show it: in-app badge always, OS notification from normal (jarvis.notify.os), messenger from high (jarvis.notify.messenger). */
   importance?: "low" | "normal" | "high" | "urgent";
-  /** 1.55.0 (additive): 'tamper' when something outside snowpea changed Jarvis's delegation rules on disk and snowpea kept its own (reason stays 'error'); a machine-readable marker so clients need not match the wording. Absent from the event otherwise (null in jarvis.escalations.list rows). */
-  kind?: "tamper" | null;
+  /** 1.55.0 (additive): 'tamper' when something outside snowpea changed Jarvis's delegation rules on disk and snowpea kept its own (reason stays 'error'); a machine-readable marker so clients need not match the wording. Absent from the event otherwise (null in jarvis.escalations.list rows). M90 (jarvisLoop): 'loop' for what Jarvis's periodic review tells the person (a loop_report, a catch-up after quiet hours, a review that keeps failing); open the Loop tab. */
+  kind?: "tamper" | "loop" | null;
   /** Its project root. */
   project?: string | null;
   /** guarded/risky/never: an approval the engine routed to the person ('never': never delegable, the person may still allow it); question: a question routed to the person; finished/error/stalled: a turn ended that way in a fully delegated session; budget: Jarvis is out of allowance; jarvis: Jarvis chose to ask the person. */
@@ -12575,6 +12764,38 @@ export interface JarvisEscalationPayload {
 export interface JarvisEscalationDismissedPayload {
   /** Dismissed escalation ids. */
   ids: string[];
+}
+
+/** `jarvis.loop.report` notification payload. */
+export interface JarvisLoopReportPayload {
+  /** UTC ISO time it was written. */
+  at: string;
+  /** Held by quiet hours; sent in one catch-up summary after them. */
+  held?: boolean;
+  /** lr-… id. */
+  id: string;
+  /** low: stored only (Loop tab); normal: in-app and the next briefing; high and urgent: also OS notifications and the messenger. Only urgent passes quiet hours. */
+  importance: "low" | "normal" | "high" | "urgent";
+  /** The review's report file in Jarvis's folder, when written. */
+  path?: string | null;
+  /** Jarvis's words for the person (at most 2,000 characters). */
+  text: string;
+}
+
+/** `jarvis.loop.tick` notification payload. */
+export interface JarvisLoopTickPayload {
+  /** UTC ISO time the tick started. */
+  at: string;
+  /** The review wake ended in an error. */
+  failed?: boolean | null;
+  /** Nothing changed or was due: no model call. */
+  quiet: boolean;
+  /** What started it: the schedule, an early trigger, or a person (run). */
+  reason: "regular" | "early" | "person";
+  /** Something changed but Jarvis was not woken (budget or token share spent). */
+  tableOnly?: boolean | null;
+  /** The review wake hit jarvis.loop.maxTokensPerTick. */
+  truncated?: boolean | null;
 }
 
 /** `jarvis.onboarding.changed` notification payload. */
@@ -14310,6 +14531,11 @@ export interface MethodMap {
   "jarvis.escalations.list": { params: JarvisEscalationsListParams; result: JarvisEscalationsListResult };
   "jarvis.handback": { params: JarvisHandbackParams; result: JarvisHandbackResult };
   "jarvis.ledger": { params: JarvisLedgerParams; result: JarvisLedgerResult };
+  "jarvis.loop.pause": { params: JarvisLoopPauseParams; result: JarvisLoopPauseResult };
+  "jarvis.loop.reports": { params: JarvisLoopReportsParams; result: JarvisLoopReportsResult };
+  "jarvis.loop.resume": { params: JarvisLoopResumeParams; result: JarvisLoopResumeResult };
+  "jarvis.loop.run": { params: JarvisLoopRunParams; result: JarvisLoopRunResult };
+  "jarvis.loop.status": { params: JarvisLoopStatusParams; result: JarvisLoopStatusResult };
   "jarvis.onboarding.get": { params: JarvisOnboardingGetParams; result: JarvisOnboardingGetResult };
   "jarvis.onboarding.restart": { params: JarvisOnboardingRestartParams; result: JarvisOnboardingRestartResult };
   "jarvis.onboarding.set": { params: JarvisOnboardingSetParams; result: JarvisOnboardingSetResult };
@@ -14597,6 +14823,11 @@ export type ClientMethod =
   | "jarvis.escalations.list"
   | "jarvis.handback"
   | "jarvis.ledger"
+  | "jarvis.loop.pause"
+  | "jarvis.loop.reports"
+  | "jarvis.loop.resume"
+  | "jarvis.loop.run"
+  | "jarvis.loop.status"
   | "jarvis.onboarding.get"
   | "jarvis.onboarding.restart"
   | "jarvis.onboarding.set"
@@ -14820,6 +15051,8 @@ export interface EventMap {
   "jarvis.delegation.changed": JarvisDelegationChangedPayload;
   "jarvis.escalation": JarvisEscalationPayload;
   "jarvis.escalation.dismissed": JarvisEscalationDismissedPayload;
+  "jarvis.loop.report": JarvisLoopReportPayload;
+  "jarvis.loop.tick": JarvisLoopTickPayload;
   "jarvis.onboarding.changed": JarvisOnboardingChangedPayload;
   "jarvis.project.changed": JarvisProjectChangedPayload;
   "jarvis.proposal.changed": JarvisProposalChangedPayload;
@@ -14872,6 +15105,8 @@ export const EVENT_NAMES: readonly EventName[] = [
   "jarvis.delegation.changed",
   "jarvis.escalation",
   "jarvis.escalation.dismissed",
+  "jarvis.loop.report",
+  "jarvis.loop.tick",
   "jarvis.onboarding.changed",
   "jarvis.project.changed",
   "jarvis.proposal.changed",

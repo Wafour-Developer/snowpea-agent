@@ -230,7 +230,10 @@ PLAIN: dict[str, str] = {
         "delegation.projectTtlHours enabled exposeBrowser external.clis.*.defaultMode "
         "external.clis.*.enabled external.enabled external.idleSec external.maxProcesses "
         "external.view "
-        "folder messenger.allowGrants messenger.route model notify.inApp notify.messenger "
+        "folder loop.dailyTokenShare loop.enabled loop.intervalMinutes loop.maxIntervalMinutes "
+        "loop.maxTokensPerTick loop.quietHours.days loop.quietHours.end loop.quietHours.start "
+        "loop.quietHours.timezone loop.quietTicksBeforeBackoff loop.waitingNudgeMinutes "
+        "messenger.allowGrants messenger.route model notify.inApp notify.messenger "
         "notify.os proactive.decided proactive.error proactive.finished proactive.needsYou "
         "onboarding.remindDays proposals.proactive quietMinutes stallMinutes"
     ),
@@ -287,6 +290,8 @@ PLAIN_BY_REVIEW: dict[str, str] = {
     "allowlist.[].origin": "a site a rule is limited to; allowlist is a local person's",
     "allowlist.[].host_tools_from": "a browser profile a rule belongs to; a local person's",
     "jarvis.budget.dailyTokens": "a number of tokens",
+    "jarvis.loop.dailyTokenShare": "a share of the daily tokens",
+    "jarvis.loop.maxTokensPerTick": "a number of tokens",
     "jarvis.folder": "Jarvis's write root, validated; jarvis.* is a local person's",
     "security.protectedPaths.custom.[].path": "a path to protect; security.* is a local person's",
     "checkpoints.scanShellWrites": "a switch",

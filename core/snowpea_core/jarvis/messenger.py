@@ -268,6 +268,22 @@ class MessengerBridge:
     def routing(self) -> bool:
         return self.jarvis_session() is not None
 
+    def quiet_hours(self) -> bool:
+        """M90 §18.2: Jarvis's quiet hours are on (agent requests stay in the app)."""
+        service = self.service
+        loop = getattr(service, "loop", None) if service is not None else None
+        try:
+            return bool(loop is not None and loop.quiet_now())
+        except Exception:  # noqa: BLE001 - a broken setting never silences anything
+            return False
+
+    async def share_waiting(self, method: str, request: dict[str, Any],
+                            interactive: bool) -> None:
+        """A request held back by quiet hours goes to the chat now (once per chat)."""
+        await self.router._share_pending(  # noqa: SLF001 - the router's own sharing rules
+            method, {"request": request, "interactive": interactive}
+        )
+
     async def on_state(self, _reason: str, _running: bool) -> None:
         await self.sync()
 

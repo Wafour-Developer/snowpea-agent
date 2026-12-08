@@ -211,6 +211,10 @@ JARVIS_ROWS: dict[str, str] = {
     "jarvis.agenda.list": "yynnnnn", "jarvis.agenda.get": "yynnnnn",
     "jarvis.agenda.create": "ynnnnnn", "jarvis.agenda.update": "ynnnnnn",
     "jarvis.agenda.close": "ynnnnnn",
+    # M90 WP16: the periodic review is a person's from any surface (grants nothing).
+    "jarvis.loop.status": "yynnnnn", "jarvis.loop.run": "yynnnnn",
+    "jarvis.loop.pause": "yynnnnn", "jarvis.loop.resume": "yynnnnn",
+    "jarvis.loop.reports": "yynnnnn",
 }
 #: The two M-1 rows (was yynyyy / yynyny).
 ACCOUNT_ROWS: dict[str, str] = {

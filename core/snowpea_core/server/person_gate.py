@@ -234,6 +234,14 @@ PERSON_METHODS: dict[str, bool] = {
     "jarvis.agenda.create": True,
     "jarvis.agenda.update": True,
     "jarvis.agenda.close": True,
+    # M90 WP16: the periodic review — a person's from any surface (a remote web
+    # login and the messenger's /jarvis loop too); it widens nothing: run spends
+    # tokens within the loop's own share, pause and resume only stop or restart it.
+    "jarvis.loop.status": False,
+    "jarvis.loop.run": False,
+    "jarvis.loop.pause": False,
+    "jarvis.loop.resume": False,
+    "jarvis.loop.reports": False,
     # 1.56.0: a session's Jarvis switch — a person's, a remote web login too
     # (per-session state that grants nothing by itself); never Jarvis, a
     # browser, a connector or an in-process caller.

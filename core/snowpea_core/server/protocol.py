@@ -10252,13 +10252,15 @@ class JarvisEscalationNotification(Payload):
         default=None, description="Its id, to answer with approval.respond / question.respond."
     )
     guardedClass: GuardedClass | None = Field(default=None, description="With reason 'guarded'.")
-    kind: Literal["tamper"] | None = Field(
+    kind: Literal["tamper", "loop"] | None = Field(
         default=None,
         description=(
             "1.55.0 (additive): 'tamper' when something outside snowpea changed Jarvis's "
             "delegation rules on disk and snowpea kept its own (reason stays 'error'); a "
             "machine-readable marker so clients need not match the wording. Absent from the "
-            "event otherwise (null in jarvis.escalations.list rows)."
+            "event otherwise (null in jarvis.escalations.list rows). M90 (jarvisLoop): 'loop' "
+            "for what Jarvis's periodic review tells the person (a loop_report, a catch-up "
+            "after quiet hours, a review that keeps failing); open the Loop tab."
         ),
     )
 
@@ -10455,6 +10457,103 @@ class JarvisAgendaChangedNotification(Payload):
     id: str
     operation: AgendaOperation
     by: AgendaActor
+
+
+class JarvisLoopReport(Payload):
+    """One report from Jarvis's periodic review (``loop_report``, M90 §18.2)."""
+
+    id: str = Field(description="lr-… id.")
+    at: str = Field(description="UTC ISO time it was written.")
+    importance: JarvisImportance = Field(
+        description=(
+            "low: stored only (Loop tab); normal: in-app and the next briefing; high and "
+            "urgent: also OS notifications and the messenger. Only urgent passes quiet hours."
+        )
+    )
+    text: str = Field(description="Jarvis's words for the person (at most 2,000 characters).")
+    path: str | None = Field(
+        default=None, description="The review's report file in Jarvis's folder, when written."
+    )
+    held: bool = Field(
+        default=False,
+        description="Held by quiet hours; sent in one catch-up summary after them.",
+    )
+
+
+class JarvisLoopQuietHoursInfo(Payload):
+    start: str = Field(description="HH:MM.")
+    end: str = Field(description="HH:MM; before start means past midnight.")
+    timezone: str | None = Field(default=None, description="IANA zone; null is the daemon's.")
+    days: list[str] | None = Field(default=None, description="Days they start on; null is all.")
+    active: bool = Field(description="Quiet hours are on right now.")
+
+
+class JarvisLoopStatusResult(Payload):
+    """``jarvis.loop.status`` (M90 §18.9)."""
+
+    enabled: bool = Field(description="jarvis.loop.enabled, and Jarvis mode is running.")
+    paused: bool = Field(description="Paused by a person (jarvis.loop.pause).")
+    pausedUntil: str | None = Field(
+        default=None, description="When the pause ends by itself; null with paused = until resumed."
+    )
+    lastTickAt: str | None = None
+    nextTickAt: str | None = None
+    intervalMinutes: int = Field(description="The interval now, after any backoff.")
+    backoff: int = Field(description="How many times quiet ticks doubled the interval; 0 = none.")
+    quietHours: JarvisLoopQuietHoursInfo | None = None
+    tokensToday: int = Field(description="Tokens the loop's review wakes used today.")
+    tokenShareSpent: bool = Field(
+        default=False,
+        description="The loop's share of the daily tokens is spent: ticks are table-only today.",
+    )
+    lastReport: JarvisLoopReport | None = None
+
+
+class JarvisLoopRunParams(Payload):
+    pass
+
+
+class JarvisLoopRunResult(Payload):
+    started: bool = Field(description="A tick runs now (or right after the one running).")
+    reason: str | None = Field(default=None, description="Why not, when started is false.")
+
+
+class JarvisLoopPauseParams(Payload):
+    until: str | None = Field(
+        default=None, description="UTC ISO time the pause ends; null = until resumed."
+    )
+
+
+class JarvisLoopResumeParams(Payload):
+    pass
+
+
+class JarvisLoopReportsParams(Payload):
+    before: str | None = Field(default=None, description="Only reports older than this time.")
+    limit: int = Field(default=20, ge=1, le=200)
+
+
+class JarvisLoopReportsResult(Payload):
+    reports: list[JarvisLoopReport] = Field(description="Newest first.")
+    more: bool = Field(default=False, description="Older reports exist.")
+
+
+class JarvisLoopTickNotification(Payload):
+    """A loop tick ended (M90 §18.2)."""
+
+    at: str = Field(description="UTC ISO time the tick started.")
+    quiet: bool = Field(description="Nothing changed or was due: no model call.")
+    truncated: bool | None = Field(
+        default=None, description="The review wake hit jarvis.loop.maxTokensPerTick."
+    )
+    reason: Literal["regular", "early", "person"] = Field(
+        description="What started it: the schedule, an early trigger, or a person (run)."
+    )
+    tableOnly: bool | None = Field(
+        default=None,
+        description="Something changed but Jarvis was not woken (budget or token share spent).",
+    )
+    failed: bool | None = Field(default=None, description="The review wake ended in an error.")
 
 
 class JarvisProject(Payload):
@@ -14416,6 +14515,38 @@ METHODS: dict[str, RpcMethod] = {
             "Mark an agenda item done with an optional outcome. Local person only (jarvisAgenda).",
         ),
         _m(
+            "jarvis.loop.status",
+            Empty,
+            JarvisLoopStatusResult,
+            "Jarvis's periodic review: on, paused, last and next tick, backoff, quiet hours, "
+            "tokens today, the last report. People only, a remote web login too (jarvisLoop).",
+        ),
+        _m(
+            "jarvis.loop.run",
+            JarvisLoopRunParams,
+            JarvisLoopRunResult,
+            "Run a review tick now ('check now'), also while paused. A tick with nothing "
+            "changed or due stays quiet (no model call). People only (jarvisLoop).",
+        ),
+        _m(
+            "jarvis.loop.pause",
+            JarvisLoopPauseParams,
+            JarvisLoopStatusResult,
+            "Pause the periodic review until a time, or until resumed. People only (jarvisLoop).",
+        ),
+        _m(
+            "jarvis.loop.resume",
+            JarvisLoopResumeParams,
+            JarvisLoopStatusResult,
+            "End a pause of the periodic review. People only (jarvisLoop).",
+        ),
+        _m(
+            "jarvis.loop.reports",
+            JarvisLoopReportsParams,
+            JarvisLoopReportsResult,
+            "A page of the review's reports, newest first. People only (jarvisLoop).",
+        ),
+        _m(
             "jarvis.delegation.list",
             JarvisDelegationListParams,
             JarvisDelegationListResult,
@@ -15046,6 +15177,9 @@ EVENTS: dict[str, type[BaseModel]] = {
     "jarvis.escalation": JarvisEscalationNotification,
     "jarvis.delegation.changed": JarvisDelegationChangedNotification,
     "jarvis.agenda.changed": JarvisAgendaChangedNotification,
+    # M90 §18.2 (jarvisLoop): a review tick ended; a report was written.
+    "jarvis.loop.tick": JarvisLoopTickNotification,
+    "jarvis.loop.report": JarvisLoopReport,
     "jarvis.escalation.dismissed": JarvisEscalationsDismissedNotification,
     "jarvis.access": JarvisAccessNotification,
     # 1.56.0: a session's Jarvis switch changed (jarvisSessionSwitch).
@@ -15161,6 +15295,9 @@ CAPABILITIES: list[str] = [
     # M19 WP2 (delegation engine).
     "jarvisDelegation",
     "jarvisAgenda",
+    # jarvis.loop.status/run/pause/resume/reports, jarvis.loop.tick/report,
+    # loop_report, JarvisEscalationNotification.kind 'loop' — M90 §18.2 (WP16).
+    "jarvisLoop",
     # jarvis.status/enable/disable/overview, jarvis.project.*, jarvis.state,
     # jarvis.escalations.*, jarvis.escalation.dismissed, jarvis.access,
     # SessionSummary.role/jarvis — M19 WP3/WP4 (Jarvis service and tools).
@@ -15578,6 +15715,12 @@ IMPLEMENTED_METHODS: frozenset[str] = frozenset(
         "jarvis.project.expose",
         # 1.56.0 (capability jarvisSessionSwitch)
         "jarvis.session.set",
+        # M90 §18.2 (capability jarvisLoop)
+        "jarvis.loop.status",
+        "jarvis.loop.run",
+        "jarvis.loop.pause",
+        "jarvis.loop.resume",
+        "jarvis.loop.reports",
         # M19 WP5 (1.53.0): the external.* family, answered by the common layer
         # (external_unavailable until an adapter for the CLI is registered).
         "external.clis",

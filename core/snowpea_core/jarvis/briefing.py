@@ -590,6 +590,18 @@ def _escalation_seen(service: Any, item: dict[str, Any]) -> bool:
         return False
 
 
+def _loop_reports_text(service: Any, since: datetime) -> str:
+    """The periodic review's reports from ``normal`` up since ``since`` (M90 §18.2)."""
+    loop = getattr(service, "loop", None)
+    if loop is None:
+        return ""
+    try:
+        reports = loop.reports_since(since)
+    except Exception:  # noqa: BLE001 - the briefing stands without them
+        return ""
+    return "\n".join(f"- [{r.importance}] {r.at[:16]} {r.text}" for r in reports[-20:])
+
+
 def _todos_text(service: Any, project: str | None = None) -> str:
     items = [i for i in jarvis_tools.TodoBook(service.folder()).load() if not i.get("done")]
     if project is not None:
@@ -770,10 +782,14 @@ async def run(
     for want in ("mail", "calendar"):
         if want in wanted:
             blocks.append((f"{want} digest", await _digest(core, service, job, want, context)))
+    since = _since(service, job)
+    # M90 §18.2: what the periodic review reported (normal and up) since the last briefing.
+    loop_reports = _loop_reports_text(service, since)
+    if loop_reports:
+        blocks.append(("loop reports", loop_reports))
     # The projects whose briefing is part of this one (``schedule: null``): one block each.
     merged_words: list[str] = []
     merged_roots: list[str] = []
-    since = _since(service, job)
     number = 0
     for entry in project_entries(core):
         if not entry.enabled or entry.schedule is not None:

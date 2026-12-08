@@ -99,6 +99,8 @@ class PendingItem:
     request_id: str
     route: str
     summary: str
+    #: Monotonic time it was raised (the loop's "waiting longer than" trigger).
+    raised_mono: float | None = None
 
 
 @dataclass
@@ -610,7 +612,9 @@ class Intake:
             route = request.get("route") or service.route_question(request, session) or "person"
         paused = service.engine.pause_state(session_id).paused
         self._requests[request_id] = session_id
-        digest.pending[request_id] = PendingItem(kind, request_id, str(route), summary)
+        digest.pending[request_id] = PendingItem(
+            kind, request_id, str(route), summary, raised_mono=service.clock.monotonic()
+        )
         digest.touch(service.now_iso())
         label = service.label(digest)
         if route == "auto" and decision is not None:
