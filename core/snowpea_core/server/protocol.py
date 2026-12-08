@@ -10011,7 +10011,19 @@ class JarvisPrecedentMatch(Payload):
     (M90 §18.6).  Question fields for kind 'question', approval fields for 'approval'."""
 
     fingerprint: str | None = Field(
-        default=None, description="Question: hash of the normalised questions and option sets."
+        default=None,
+        description=(
+            "Question: hash of the normalised questions and option sets, and of each "
+            "option's description and preview (optionsDigest)."
+        ),
+    )
+    optionsDigest: str | None = Field(
+        default=None,
+        description=(
+            "Question: hash of what each option does besides its label (description, "
+            "preview, multi, allowOther, secret). A re-worded match (similar) needs it equal; "
+            "a record without it matches only exactly."
+        ),
     )
     questions: list[str] | None = Field(
         default=None, description="Question: the normalised question texts, in order."

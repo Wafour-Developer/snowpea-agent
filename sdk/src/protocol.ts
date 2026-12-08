@@ -3294,10 +3294,12 @@ export interface JarvisDecisionCorrectResult {
       commandPrefix?: string | null;
       /** Approval: the recorded decision; Jarvis's must equal it. */
       decision?: "allow" | "deny" | null;
-      /** Question: hash of the normalised questions and option sets. */
+      /** Question: hash of the normalised questions and option sets, and of each option's description and preview (optionsDigest). */
       fingerprint?: string | null;
       /** Question: each question's normalised option labels. */
       options?: string[][] | null;
+      /** Question: hash of what each option does besides its label (description, preview, multi, allowOther, secret). A re-worded match (similar) needs it equal; a record without it matches only exactly. */
+      optionsDigest?: string | null;
       /** Approval: this path, or anything under it (inside the scope's project). */
       path?: string | null;
       /** Question: the normalised question texts, in order. */
@@ -3372,10 +3374,12 @@ export interface JarvisDecisionsListResult {
       commandPrefix?: string | null;
       /** Approval: the recorded decision; Jarvis's must equal it. */
       decision?: "allow" | "deny" | null;
-      /** Question: hash of the normalised questions and option sets. */
+      /** Question: hash of the normalised questions and option sets, and of each option's description and preview (optionsDigest). */
       fingerprint?: string | null;
       /** Question: each question's normalised option labels. */
       options?: string[][] | null;
+      /** Question: hash of what each option does besides its label (description, preview, multi, allowOther, secret). A re-worded match (similar) needs it equal; a record without it matches only exactly. */
+      optionsDigest?: string | null;
       /** Approval: this path, or anything under it (inside the scope's project). */
       path?: string | null;
       /** Question: the normalised question texts, in order. */
@@ -3464,10 +3468,12 @@ export interface JarvisDecisionsRevokeResult {
     commandPrefix?: string | null;
     /** Approval: the recorded decision; Jarvis's must equal it. */
     decision?: "allow" | "deny" | null;
-    /** Question: hash of the normalised questions and option sets. */
+    /** Question: hash of the normalised questions and option sets, and of each option's description and preview (optionsDigest). */
     fingerprint?: string | null;
     /** Question: each question's normalised option labels. */
     options?: string[][] | null;
+    /** Question: hash of what each option does besides its label (description, preview, multi, allowOther, secret). A re-worded match (similar) needs it equal; a record without it matches only exactly. */
+    optionsDigest?: string | null;
     /** Approval: this path, or anything under it (inside the scope's project). */
     path?: string | null;
     /** Question: the normalised question texts, in order. */
@@ -3523,10 +3529,12 @@ export interface JarvisDecisionsUpdateParams {
     commandPrefix?: string | null;
     /** Approval: the recorded decision; Jarvis's must equal it. */
     decision?: "allow" | "deny" | null;
-    /** Question: hash of the normalised questions and option sets. */
+    /** Question: hash of the normalised questions and option sets, and of each option's description and preview (optionsDigest). */
     fingerprint?: string | null;
     /** Question: each question's normalised option labels. */
     options?: string[][] | null;
+    /** Question: hash of what each option does besides its label (description, preview, multi, allowOther, secret). A re-worded match (similar) needs it equal; a record without it matches only exactly. */
+    optionsDigest?: string | null;
     /** Approval: this path, or anything under it (inside the scope's project). */
     path?: string | null;
     /** Question: the normalised question texts, in order. */
@@ -3572,10 +3580,12 @@ export interface JarvisDecisionsUpdateResult {
     commandPrefix?: string | null;
     /** Approval: the recorded decision; Jarvis's must equal it. */
     decision?: "allow" | "deny" | null;
-    /** Question: hash of the normalised questions and option sets. */
+    /** Question: hash of the normalised questions and option sets, and of each option's description and preview (optionsDigest). */
     fingerprint?: string | null;
     /** Question: each question's normalised option labels. */
     options?: string[][] | null;
+    /** Question: hash of what each option does besides its label (description, preview, multi, allowOther, secret). A re-worded match (similar) needs it equal; a record without it matches only exactly. */
+    optionsDigest?: string | null;
     /** Approval: this path, or anything under it (inside the scope's project). */
     path?: string | null;
     /** Question: the normalised question texts, in order. */

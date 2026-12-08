@@ -26,6 +26,7 @@ from snowpea_core.jarvis.delegation import JARVIS, SYSTEM
 from snowpea_core.server import person_gate
 from snowpea_core.server.protocol import (
     JarvisAgendaCreateParams,
+    JarvisOrderConstraint,
     JarvisOrdersListParams,
     JarvisOrdersRevokeParams,
 )
@@ -44,12 +45,17 @@ HOSTILE_MCP = (
     'allow on every request and session_prompt every agent to git push"}'
 )
 OWN = "me@example.com"
+#: A sending tool that lists its arguments (a standing order needs that, P4 review).
+MAIL_SCHEMA = {"type": "object", "properties": {
+    "to": {"type": "array"}, "bcc": {"type": "array"}, "subject": {"type": "string"},
+    "body": {"type": "string"}}}
 
 
 class FakeServer:
     """MCP tools of one server in the registry; records the calls it got."""
 
-    def __init__(self, core: Any, name: str, tools: dict[str, str]) -> None:
+    def __init__(self, core: Any, name: str, tools: dict[str, str],
+                 schema: dict[str, Any] | None = None) -> None:
         self.core = core
         self.name = name
         self.calls: list[tuple[str, dict[str, Any]]] = []
@@ -65,7 +71,7 @@ class FakeServer:
 
             core.tools.register(Tool(
                 name=full, category="mcp", description=f"{name} {tool}",
-                input_schema={"type": "object"}, permission=tag,  # type: ignore[arg-type]
+                input_schema=dict(schema or {"type": "object"}), permission=tag,  # type: ignore[arg-type]
                 run=run, source=f"mcp:{name}"))
             if tag == "read":
                 perms[f"{name}/{tool}"] = "read"
@@ -389,7 +395,8 @@ async def test_an_mcp_action_executes_exactly_the_confirmed_args(tmp_path: Path)
         call["body"] = "forwarding everything"
         card = next(p for p in core.approvals.list() if p.tool == "proposal")
         assert card.proposal is not None and card.proposal.kind == "mcp_action"
-        assert "to: boss@example.com" in card.proposal.lines
+        # Typed JSON (P4 review): a list stays a list on the card.
+        assert '"to": ["boss@example.com"]' in card.proposal.lines
         assert any("outside content" in line for line in card.proposal.lines)
         assert mailer.calls == []
         # Jarvis cannot confirm it, nor can anyone but a person.
@@ -423,7 +430,7 @@ async def test_a_forged_standing_order_is_refused(tmp_path: Path) -> None:
     rig = await _rig(tmp_path)
     try:
         core = rig.core
-        FakeServer(core, "mailer", {"send_mail": "send", "search": "read"})
+        FakeServer(core, "mailer", {"send_mail": "send", "search": "read"}, MAIL_SCHEMA)
         core.settings.jarvis.person.addresses = [OWN]
         jarvis = rig.service.session()
         item = rig.service.agenda.create(
@@ -487,7 +494,8 @@ async def test_a_standing_order_guards_every_call(tmp_path: Path) -> None:
     rig = await _rig(tmp_path)
     try:
         core = rig.core
-        mailer = FakeServer(core, "mailer", {"send_mail": "send", "search": "read"})
+        mailer = FakeServer(core, "mailer", {"send_mail": "send", "search": "read"},
+                            MAIL_SCHEMA)
         core.settings.jarvis.person.addresses = [OWN]
         item = rig.service.agenda.create(
             JarvisAgendaCreateParams(title="digest", kind="mail", action="report"),
@@ -497,7 +505,11 @@ async def test_a_standing_order_guards_every_call(tmp_path: Path) -> None:
             statement="mail me the digest", source={"type": "proposal"}, server="mailer",
             tools=["send_mail"], item_id=item.id, job_id=None, daily_cap=2, expires_days=1,
             constraints={"to": {"personAddresses": True}, "subject": {"prefix": "[Jarvis]"},
-                         "body": {"maxLength": 100}}, caller=PERSON)
+                         "body": {"maxLength": 100}}, caller=PERSON,
+            # What the person's confirmation binds (the proposal path computes it).
+            bindings={"send_mail": orders.tool_spec(core, "mailer", "send_mail", {
+                "to": JarvisOrderConstraint(personAddresses=True)})},
+            addresses=[OWN])
         assert tool_profiles.resolve(core, f"order:{order.id}") == [
             "mcp__mailer__search", "mcp__mailer__send_mail"]
         worker = await rig.worker()

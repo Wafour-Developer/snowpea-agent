@@ -166,9 +166,43 @@ def question_shape(questions: Sequence[Any]) -> tuple[list[str], list[list[str]]
     return texts, options
 
 
-def fingerprint(texts: Sequence[str], options: Sequence[Sequence[str]]) -> str:
-    raw = json.dumps([list(texts), [list(o) for o in options]], ensure_ascii=False)
+def fingerprint(texts: Sequence[str], options: Sequence[Sequence[str]],
+                detail: str | None = None) -> str:
+    """Hash of a batch's shape; ``detail`` (:func:`options_digest`) adds what each
+    option does.  Records and requests use :func:`question_fingerprint`."""
+    shape: list[Any] = [list(texts), [list(o) for o in options]]
+    if detail is not None:
+        shape.append(detail)
+    raw = json.dumps(shape, ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def _exact(value: Any) -> str:
+    return unicodedata.normalize("NFKC", str(value or ""))
+
+
+def options_digest(questions: Sequence[Any]) -> str:
+    """Hash of everything a choice depends on besides its label: each option's
+    description and preview (exact text), and the question's multi / allowOther /
+    secret switches.  The same label that now does something else is another question."""
+    rows: list[Any] = []
+    for item in questions or ():
+        options = sorted(
+            [normalise(_get(opt, "label")), _exact(_get(opt, "description")),
+             _exact(_get(opt, "preview"))]
+            for opt in (_get(item, "options") or []) if normalise(_get(opt, "label")))
+        allow_other = _get(item, "allowOther")
+        rows.append({"options": options, "multi": bool(_get(item, "multi")),
+                     "allowOther": True if allow_other is None else bool(allow_other),
+                     "secret": bool(_get(item, "secret"))})
+    raw = json.dumps(rows, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def question_fingerprint(questions: Sequence[Any]) -> str:
+    """The fingerprint a question record stores and a request is matched by."""
+    texts, options = question_shape(questions)
+    return fingerprint(texts, options, options_digest(questions))
 
 
 def answer_shape(answers: Sequence[Any]) -> list[dict[str, Any]]:
@@ -183,9 +217,12 @@ def answer_shape(answers: Sequence[Any]) -> list[dict[str, Any]]:
 def question_matches(match: JarvisPrecedentMatch, questions: Sequence[Any]) -> bool:
     """The record's question shape fits this batch (exactly, or similar when allowed)."""
     texts, options = question_shape(questions)
-    if match.fingerprint and match.fingerprint == fingerprint(texts, options):
+    if match.fingerprint and match.fingerprint == question_fingerprint(questions):
         return True
     if not match.similar or not match.questions or match.options is None:
+        return False
+    # A re-worded question still needs options that do exactly the same.
+    if not match.optionsDigest or match.optionsDigest != options_digest(questions):
         return False
     if len(match.questions) != len(texts) or [list(o) for o in match.options] != options:
         return False
@@ -216,12 +253,20 @@ def approval_subject(tool: str, args: Any) -> tuple[str | None, str | None]:
 
 
 def prefix_covers(prefix: str, command: str) -> bool:
-    """``command`` is ``prefix`` or ``prefix`` plus plain words (no shell syntax at all)."""
-    prefix = " ".join(prefix.split())
-    line = " ".join(command.split())
+    """``command`` is ``prefix`` or ``prefix`` plus plain words (no shell syntax at all).
+
+    The prefix is compared as written: spacing inside it is part of the command
+    (a quoted argument with two spaces is another argument)."""
+    prefix = prefix.strip()
+    line = command.strip()
     if not prefix or _SHELL_META.search(line) or _SHELL_META.search(prefix):
         return False
-    return line == prefix or line.startswith(prefix + " ")
+    return line == prefix or (line.startswith(prefix) and line[len(prefix)] in " \t")
+
+
+def same_command(recorded: str, command: str) -> bool:
+    """An exact command record matches only the same command line (ends trimmed)."""
+    return recorded.strip() == command.strip()
 
 
 def _inside(path: str, root: str) -> bool:
@@ -264,8 +309,7 @@ def approval_matches(
         return False
     command, path = approval_subject(tool, args)
     if match.command is not None:
-        return command is not None and " ".join(command.split()) == " ".join(
-            match.command.split())
+        return command is not None and same_command(match.command, command)
     if match.commandPrefix is not None:
         return command is not None and prefix_covers(match.commandPrefix, command)
     if match.path is not None:
@@ -374,6 +418,28 @@ class DecisionStore:
                                   what="Jarvis's decision records (precedents)")
         self.tamper_listeners = self._guard.listeners
         self.listeners: list[Listener] = []
+        #: Set by the service (P4 review): records and orders are used only while the
+        #: tamper guard holds the store; a bare store (a unit test's) needs none.
+        self.require_guard = False
+        #: Why the guard could not start, and when to try again (monotonic seconds).
+        self.guard_error: str | None = None
+        self.guard_retry_at = 0.0
+        #: ``session id -> canonical project`` (or ``None``): narrowing a record to a
+        #: session checks where that session really is (P4 review).
+        self.session_project: Callable[[str], str | None] | None = None
+
+    def unavailable(self) -> str | None:
+        """Why no record or order may be made or used now (the guard is down), or ``None``."""
+        if self.require_guard and not self._guard.armed:
+            return ("Jarvis's decision records and standing orders are off: their tamper "
+                    f"guard could not start ({self.guard_error or 'unknown error'}); nothing "
+                    "is answered or run from them until it does")
+        return None
+
+    def _require_available(self) -> None:
+        why = self.unavailable()
+        if why is not None:
+            raise DecisionError(why)
 
     # -- plumbing ------------------------------------------------------------
     @staticmethod
@@ -382,6 +448,12 @@ class DecisionStore:
         db.executescript(_SCHEMA)
         db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', ?)",
                    (SCHEMA_VERSION,))
+        # P4 review: an order keeps the connector each tool was confirmed for and
+        # the person's addresses its card showed (older rows have neither).
+        columns = {row[1] for row in db.execute("PRAGMA table_info(orders)")}
+        for column in ("bindings", "addresses"):
+            if column not in columns:
+                db.execute(f"ALTER TABLE orders ADD COLUMN {column} TEXT")
 
     def _open(self) -> sqlite3.Connection:
         from snowpea_core.security.tamper import drop_sidecars
@@ -491,6 +563,8 @@ class DecisionStore:
     def live(self, kind: str, *, session_id: str | None,
              project: str | None) -> list[JarvisDecisionRecord]:
         """Active, unexpired records of ``kind`` whose scope covers this session."""
+        if self.unavailable() is not None:
+            return []
         return [record for record in self.list(state="active", kind=kind)
                 if not record.expired and scope_covers(record.scope, record.target,
                                                        session_id=session_id,
@@ -513,6 +587,7 @@ class DecisionStore:
     ) -> JarvisDecisionRecord:
         """A new record, made by a person (``caller``); refuses anyone else."""
         _require_person(caller, settings, scope=scope)
+        self._require_available()
         if kind not in ("question", "approval"):
             raise DecisionError("kind is question or approval")
         if scope not in SCOPES:
@@ -590,10 +665,36 @@ class DecisionStore:
         target: str | None = None,
         expires_at: str | None = None,
         match: JarvisPrecedentMatch | None = None,
+        session_project: Callable[[str], str | None] | None = None,
     ) -> JarvisDecisionRecord:
-        """Narrow a record; anything that would widen it is refused."""
+        """Narrow a record; anything that would widen it is refused.
+
+        The checks and the write run under one hold of the store's lock, so they
+        are against the same version of the record.  A session target is resolved
+        here (``session_project``, else :attr:`session_project`): the session must
+        exist and its canonical project must already be inside the record's scope.
+        """
+        with self._lock:
+            return self._update_locked(record_id, caller=caller, settings=settings,
+                                       scope=scope, target=target, expires_at=expires_at,
+                                       match=match,
+                                       session_project=session_project or self.session_project)
+
+    def _update_locked(
+        self,
+        record_id: str,
+        *,
+        caller: Any,
+        settings: Any,
+        scope: str | None,
+        target: str | None,
+        expires_at: str | None,
+        match: JarvisPrecedentMatch | None,
+        session_project: Callable[[str], str | None] | None,
+    ) -> JarvisDecisionRecord:
         record = self.require(record_id)
         _require_person(caller, settings, scope=record.scope)
+        self._require_available()
         if record.state != "active":
             raise DecisionError(f"record {record_id} is {record.state}")
         new_scope, new_target = record.scope, record.target
@@ -602,6 +703,15 @@ class DecisionStore:
                 raise DecisionError("scope is session, project or global")
             if not narrower(record.scope, record.target, scope, target):
                 raise DecisionError("a record can only be narrowed; widening is a new record")
+            if scope == "session" and target != record.target:
+                where = session_project(str(target)) if session_project and target else None
+                if where is None:
+                    raise DecisionError(f"no session {target!r} to narrow the record to")
+                if not scope_covers(record.scope, record.target, session_id=str(target),
+                                    project=where):
+                    raise DecisionError(
+                        "that session is outside the record's scope; a record can only be "
+                        "narrowed, never moved to another project")
             new_scope, new_target = scope, (target if scope != "global" else None)
         new_expiry = record.expiresAt
         if expires_at is not None:
@@ -615,13 +725,14 @@ class DecisionStore:
         new_match = record.match
         if match is not None:
             new_match = _narrow_match(record, match)
-        with self._lock:
-            self._conn().execute(
-                "UPDATE records SET scope = ?, target = ?, expires_at = ?, match = ?, "
-                "fingerprint = ?, state_at = ?, state_by = ? WHERE id = ?",
-                (new_scope, new_target, new_expiry, new_match.model_dump_json(exclude_none=True),
-                 new_match.fingerprint, iso(self.now()), _label(caller), record_id),
-            )
+        cursor = self._conn().execute(
+            "UPDATE records SET scope = ?, target = ?, expires_at = ?, match = ?, "
+            "fingerprint = ?, state_at = ?, state_by = ? WHERE id = ? AND state = 'active'",
+            (new_scope, new_target, new_expiry, new_match.model_dump_json(exclude_none=True),
+             new_match.fingerprint, iso(self.now()), _label(caller), record_id),
+        )
+        if cursor.rowcount != 1:
+            raise DecisionError(f"record {record_id} changed meanwhile; nothing was narrowed")
         self._emit("updated", record_id, "person")
         return self.require(record_id)
 
@@ -676,9 +787,8 @@ def _narrow_match(record: JarvisDecisionRecord, wanted: JarvisPrecedentMatch
         raise DecisionError("an approval record narrows only its command, prefix or path")
     if "command" in given and given["command"]:
         command = str(given["command"])
-        ok = (old.command is not None and " ".join(command.split()) == " ".join(
-            old.command.split())) or (old.commandPrefix is not None
-                                      and prefix_covers(old.commandPrefix, command))
+        ok = (old.command is not None and same_command(old.command, command)) or (
+            old.commandPrefix is not None and prefix_covers(old.commandPrefix, command))
         if not ok:
             raise DecisionError("that command is not covered by the record")
         fields.update(command=command, commandPrefix=None, path=None)
@@ -736,8 +846,11 @@ __all__ = [
     "fingerprint",
     "jaccard",
     "normalise",
+    "options_digest",
     "prefix_covers",
+    "question_fingerprint",
     "question_matches",
     "question_shape",
+    "same_command",
     "scope_covers",
 ]

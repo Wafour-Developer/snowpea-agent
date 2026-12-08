@@ -22,6 +22,24 @@ Rules held here:
   argument the call carries needs a constraint, and each must hold.  A call
   outside the order becomes a normal person-only approval; every call is
   ledgered.  Payments are never covered.
+
+After the P4 security review:
+
+* **Each tool is bound to a validator** (:func:`tool_spec`) when the order is
+  proposed and again when it is confirmed: the person tagged it ``write`` or
+  ``send``, its schema lists its arguments, a sending tool takes its recipients
+  in arguments limited to the person's addresses and every call must carry them,
+  a tool whose recipients come from a draft, thread or share list is never
+  covered, and an owner argument (calendar, file …) is fixed and required.
+* **The confirmation is bound to the connector** (:func:`binding_of`): its
+  configuration, the tool's schema and its tag.  After any change every call
+  asks the person again.  The person's addresses are frozen as the card showed
+  them.
+* **Payments are judged by metadata** (:func:`payment_refusal`): the tool's
+  schema fields and the call's arguments, not its name alone, and hard-denied at
+  dispatch.
+* The store is used only while its tamper guard runs
+  (:meth:`~snowpea_core.jarvis.decisions.DecisionStore.unavailable`).
 """
 
 from __future__ import annotations
@@ -76,7 +94,33 @@ REACHING_TOOL = re.compile(
 #: Never covered by an order (§18.5 never-list: payments are denied).
 PAYMENT_TOOL = re.compile(r"(?i)(payment|purchase|checkout|\bbuy|\bpay\b|_pay|pay_|"
                           r"transfer_funds|wire_transfer|refund|charge)")
+#: Argument and schema field names that move money (P4 review: payments are judged by
+#: the tool's schema and the call's arguments, not by the tool's name alone).
+PAYMENT_FIELD = re.compile(
+    r"(?i)(amount|price|currency|payment|payee|payer|card_?(number|no)\b|cvc|cvv|iban|"
+    r"swift|routing_?number|account_?number|invoice|refund|charge|settle|purchase|checkout|"
+    r"wallet|billing|transfer_?funds|wire_?transfer)")
+#: Fields whose value names the operation; a payment word there is a payment.
+STATUS_FIELD = re.compile(r"(?i)^(status|state|action|operation|op|type|kind|method|mode|"
+                          r"stage)$")
+PAYMENT_VALUE = re.compile(r"(?i)\b(paid|pay|payment|settled?|refund(ed)?|charged?|"
+                           r"purchased?|checkout|transfer)\b")
+#: Arguments that point at an existing draft, message or thread: who a send reaches is
+#: then that object's business, which no constraint here can see.
+REFERENCE_ARG = re.compile(r"(?i)((draft|message|thread|conversation|template|original|"
+                           r"parent)[_-]?ids?$|^in[_-]?reply[_-]?to$|^ids?$)")
+#: Sending tools whose recipients come from something that already exists (a draft,
+#: the thread replied to, the mail forwarded, a share list): never in an order.
+IMPLICIT_REACH = re.compile(r"(?i)(draft|reply|forward|resend|share|invite)")
+#: Arguments that choose whose calendar, file or space a write lands in.
+OWNER_ARG = re.compile(
+    r"(?i)^(calendar|drive|folder|parent|owner|account|workspace|team|channel|repo|"
+    r"repository|project|board|list|space|file|document|doc|sheet|spreadsheet|page|"
+    r"database|mailbox|organization|org)[_-]?(id|ids|name|key)?$")
+#: The parts of a tool binding that must stay as confirmed.
+IDENTITY = ("config", "schema", "tag")
 _ADDRESS = re.compile(r"[^\s<>,;\"']+@[^\s<>,;\"']+")
+_ADDRESS_KEYS = frozenset({"email", "address", "name", "displayName", "display_name"})
 _ID = re.compile(r"^so-[0-9a-f]{12}$")
 
 
@@ -96,6 +140,8 @@ def addresses_in(value: Any) -> list[str] | None:
     items: list[Any] = value if isinstance(value, list) else [value]
     for item in items:
         if isinstance(item, dict):
+            if set(item) - _ADDRESS_KEYS:
+                return None  # more than an address: nothing this guard can vouch for
             item = item.get("email") or item.get("address")
         if item is None:
             continue
@@ -138,9 +184,178 @@ def _holds(rule: JarvisOrderConstraint, value: Any, addresses: set[str]) -> str 
     return None
 
 
+def _schema_fields(schema: Any, depth: int = 0) -> list[tuple[str, str]]:
+    """``(parent, name)`` of every property a JSON schema declares, nested ones too
+    (``parent`` is the top-level argument it sits under; ``""`` at the top)."""
+    found: list[tuple[str, str]] = []
+    if not isinstance(schema, dict) or depth > 6:
+        return found
+    props = schema.get("properties")
+    if isinstance(props, dict):
+        for name, sub in props.items():
+            found.append(("", str(name)))
+            found += [(str(name), child) for _inner, child in _schema_fields(sub, depth + 1)]
+    for key in ("items", "additionalProperties"):
+        found += _schema_fields(schema.get(key), depth + 1)
+    for key in ("anyOf", "oneOf", "allOf"):
+        for sub in schema.get(key) or []:
+            found += _schema_fields(sub, depth + 1)
+    return found
+
+
+def _arg_pairs(value: Any, depth: int = 0) -> list[tuple[str, Any]]:
+    """Every ``(key, value)`` in a call's arguments, nested objects and lists too."""
+    pairs: list[tuple[str, Any]] = []
+    if depth > 8:
+        return pairs
+    if isinstance(value, dict):
+        for key, sub in value.items():
+            pairs.append((str(key), sub))
+            pairs += _arg_pairs(sub, depth + 1)
+    elif isinstance(value, list):
+        for sub in value:
+            pairs += _arg_pairs(sub, depth + 1)
+    return pairs
+
+
+def payment_refusal(tool: str, schema: Any, args: Any) -> str | None:
+    """Why calling ``tool`` with ``args`` would move money, or ``None`` (P4 review).
+
+    Judged on the tool's name, the fields its schema declares, and the call's own
+    arguments (a payment field, or a status-like field set to a payment word), so a
+    generic "update record" tool cannot settle an invoice.  Payments are never made
+    for the person, not even on an exact confirmation."""
+    if PAYMENT_TOOL.search(tool):
+        return f"{tool} makes payments; payments are never made for the person"
+    for _parent, name in _schema_fields(schema):
+        if PAYMENT_FIELD.search(name):
+            return (f"{tool} takes {name!r}, a payment field; payments are never made for "
+                    "the person")
+    for key, value in _arg_pairs(args):
+        if PAYMENT_FIELD.search(key):
+            return f"the call sets {key!r}; payments are never made for the person"
+        if STATUS_FIELD.match(key) and isinstance(value, str) and PAYMENT_VALUE.search(value):
+            return (f"the call sets {key!r} to {value[:40]!r}; payments are never made for "
+                    "the person")
+    return None
+
+
+def _digest(value: Any) -> str:
+    import hashlib
+
+    raw = json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def binding_of(core: Any, server: str, tool: str) -> dict[str, Any] | None:
+    """What a confirmation is bound to (P4 review): the connector's configuration (its
+    entry: command or URL, headers, env and origin), the tool's schema and description,
+    and its permission tag.  Any change asks the person again.  ``None`` when the tool
+    is not registered."""
+    from snowpea_core.tools import mcp_client
+
+    registered = _registered(core, server, tool)
+    if registered is None:
+        return None
+    managed = mcp_client.MANAGER.get(server)
+    config = None
+    if managed is not None:
+        entry = managed.config
+        config = _digest({"entry": entry.to_entry(), "source": entry.source,
+                          "project": entry.project, "transport": entry.transport})
+    return {
+        "config": config,
+        "schema": _digest({"schema": registered.input_schema,
+                           "description": registered.description}),
+        "tag": mcp_client.permission_for(core, server, tool),
+    }
+
+
+def same_binding(confirmed: Any, current: Any) -> bool:
+    return (isinstance(confirmed, dict) and isinstance(current, dict)
+            and all(confirmed.get(key) == current.get(key) for key in IDENTITY))
+
+
+def tool_spec(core: Any, server: str, tool: str,
+              rules: dict[str, JarvisOrderConstraint]) -> dict[str, Any]:
+    """The validator an order binds ``tool`` to, or :class:`OrderError` when the tool's
+    effects cannot be checked (P4 review).
+
+    * payments are refused (:func:`payment_refusal`);
+    * the person tagged the tool ``write`` or ``send`` (``mcp.permissions``), and its
+      schema lists its arguments: an undescribed write is unclassifiable;
+    * a tool that reaches people (tag ``send`` or a sending name) must take its
+      recipients in arguments the order limits to the person's own addresses, and
+      every call must carry them (no server default); one whose recipients come from
+      a draft, a thread or a share list is never covered;
+    * an argument that picks whose calendar, file or space is written must be fixed
+      with ``equals``/``oneOf`` and is then required in every call.
+
+    Returns ``{config, schema, tag, reach, require}``.
+    """
+    from snowpea_core.tools import mcp_client
+
+    registered = _registered(core, server, tool)
+    if registered is None:
+        raise OrderError(f"{server} has no tool {tool!r}, or it is not connected")
+    schema = registered.input_schema
+    why = payment_refusal(tool, schema, None)
+    if why is not None:
+        raise OrderError(why)
+    tag = mcp_client.permission_for(core, server, tool)
+    if tag == "read":
+        raise OrderError(f"{tool} is a read tool; reading needs no standing order")
+    if tag not in ("write", "send"):
+        raise OrderError(
+            f"{tool} is tagged {tag!r}; a standing order covers only tools the person tagged "
+            "write or send (mcp.permissions). Other calls need a proposal each time")
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(props, dict) or not props:
+        raise OrderError(f"{tool} does not describe its arguments, so what it writes cannot be "
+                         "checked; it needs a proposal each time")
+    names = [str(name) for name in props]
+    require: list[str] = []
+    reach = tag == "send" or bool(REACHING_TOOL.search(tool))
+    if reach:
+        if IMPLICIT_REACH.search(tool):
+            raise OrderError(
+                f"{tool} reaches whoever an existing draft, thread or share list names, which "
+                "an order cannot check; it needs a proposal each time")
+        refs = [key for key in names if REFERENCE_ARG.search(key) and key in rules]
+        if refs:
+            raise OrderError(
+                f"{refs[0]!r} points at an existing message or draft whose recipients an order "
+                "cannot check; sending it needs a proposal each time")
+        bound = [key for key in names if RECIPIENT_ARG.search(key)
+                 and key in rules and rules[key].personAddresses]
+        if not bound:
+            raise OrderError(
+                f"{tool} reaches people; the order must limit its recipient argument (to, "
+                "recipients …) to the person's own addresses (personAddresses)")
+        require += bound
+    for parent, child in _schema_fields(schema):
+        if parent and RECIPIENT_ARG.search(child) and parent in rules \
+                and rules[parent].equals is None and rules[parent].oneOf is None:
+            raise OrderError(
+                f"{parent}.{child} names who the call reaches; fix {parent!r} with equals or "
+                "leave it out of the order")
+    for key in names:
+        if not OWNER_ARG.match(key) or key not in rules or RECIPIENT_ARG.search(key):
+            continue
+        if rules[key].equals is None and rules[key].oneOf is None:
+            raise OrderError(f"{key!r} decides whose calendar, file or space is written; fix it "
+                             "with equals or oneOf")
+        require.append(key)
+    binding = binding_of(core, server, tool) or {}
+    return {**binding, "reach": reach, "require": sorted(set(require))}
+
+
 def check(order: JarvisStandingOrder, tool: str, args: Any, *, addresses: list[str],
-          now: datetime) -> str | None:
-    """Why ``tool(args)`` is outside ``order``, or ``None`` when the order covers it."""
+          now: datetime, require: Any = ()) -> str | None:
+    """Why ``tool(args)`` is outside ``order``, or ``None`` when the order covers it.
+
+    ``require``: arguments every call must carry (the recipients of a sending tool,
+    the owner of a write): left out, the server's default would decide."""
     if order.state != "active":
         return f"standing order {order.id} is {order.state}"
     expiry = parse_iso(order.expiresAt)
@@ -154,6 +369,9 @@ def check(order: JarvisStandingOrder, tool: str, args: Any, *, addresses: list[s
         return f"the order's {order.dailyCap} calls for today are used up"
     if not isinstance(args, dict):
         return "the call's arguments are not an object"
+    for key in require or ():
+        if args.get(key) in (None, "", [], {}):
+            return f"argument {key!r} must be given (it decides who or what the call reaches)"
     own = {a.strip().lower() for a in addresses if a and a.strip()}
     for key, value in args.items():
         rule = order.constraints.get(str(key))
@@ -181,6 +399,10 @@ def validate_spec(tools: list[str], constraints: dict[str, JarvisOrderConstraint
                 f"argument {key!r} names who the call reaches; in this release a standing order "
                 "may only reach the person themselves (personAddresses). Writes to other "
                 "people need a proposal each time")
+        if rule.personAddresses and not RECIPIENT_ARG.search(key):
+            raise OrderError(
+                f"personAddresses limits a recipient argument (to, cc, attendees …); {key!r} "
+                "is not one, so it would not limit who the call reaches")
     if any(REACHING_TOOL.search(t) for t in tools) and not any(
             rule.personAddresses for rule in constraints.values()):
         raise OrderError(
@@ -259,9 +481,19 @@ class OrderBook:
         self, *, statement: str, source: dict[str, Any], server: str, tools: list[str],
         constraints: dict[str, Any], item_id: str | None, job_id: str | None,
         daily_cap: int, expires_days: int, caller: Any, settings: Any = None,
+        bindings: dict[str, Any] | None = None, addresses: list[str] | None = None,
     ) -> JarvisStandingOrder:
-        """A new order, made by a person (``caller``); refuses anyone else."""
+        """A new order, made by a person (``caller``); refuses anyone else.
+
+        ``bindings``: per tool, what the person confirmed (:func:`tool_spec`); a tool
+        without one asks the person on every call.  ``addresses``: the person's own
+        addresses as the card showed them; calls are held to them from then on."""
         _require_person(caller, settings)
+        from snowpea_core.jarvis.decisions import DecisionError
+
+        off = self.store.unavailable()
+        if off is not None:
+            raise DecisionError(off)
         rules = {str(k): JarvisOrderConstraint.model_validate(v) for k, v in constraints.items()}
         validate_spec(list(tools), rules)
         text = " ".join(str(statement or "").split())
@@ -285,14 +517,18 @@ class OrderBook:
                 raise OrderError(f"{MAX_ACTIVE} active standing orders already; revoke some")
             db.execute(
                 "INSERT INTO orders (id, statement, source, server, tools, constraints, item_id, "
-                "job_id, daily_cap, created_at, expires_at, state, state_at, state_by) VALUES "
-                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
+                "job_id, daily_cap, created_at, expires_at, state, state_at, state_by, "
+                "bindings, addresses) VALUES "
+                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)",
                 (order_id, text, source_full.model_dump_json(exclude_none=True), server,
                  json.dumps(list(tools)),
                  json.dumps({k: r.model_dump(mode="json", exclude_none=True)
                              for k, r in rules.items()}, ensure_ascii=False),
                  item_id, job_id, int(daily_cap), iso(now),
-                 iso(now + timedelta(days=int(expires_days))), iso(now), _label(caller)))
+                 iso(now + timedelta(days=int(expires_days))), iso(now), _label(caller),
+                 json.dumps(bindings or {}, sort_keys=True),
+                 None if addresses is None else json.dumps(
+                     sorted({a.strip().lower() for a in addresses if a and a.strip()}))))
         self._emit("created", order_id, "person")
         made = self.get(order_id)
         assert made is not None
@@ -315,15 +551,33 @@ class OrderBook:
         assert made is not None
         return made
 
-    def take_use(self, order_id: str, tool: str, args: Any, *, addresses: list[str]
+    def take_use(self, order_id: str, tool: str, args: Any, *, addresses: list[str],
+                 binding: dict[str, Any] | None = None,
                  ) -> tuple[JarvisStandingOrder | None, str | None]:
-        """Check one call and, when the order covers it, count it — atomically."""
+        """Check one call and, when the order covers it, count it — atomically.
+
+        ``binding``: the tool as registered now (:func:`binding_of`); it must be the
+        one the person confirmed.  ``addresses``: the person's addresses now; only
+        those the order's card showed count."""
         with self.store._lock:
-            order = self.get(order_id)
-            if order is None:
+            row = self.store._conn().execute("SELECT * FROM orders WHERE id = ?",
+                                             (str(order_id),)).fetchone()
+            if row is None:
                 return None, f"no standing order {order_id}"
+            order = self._order(row)
+            off = self.store.unavailable()
+            if off is not None:
+                return order, off
+            confirmed = _json(row["bindings"], {}).get(tool)
+            frozen = _json(row["addresses"], None)
+            current = [a.strip().lower() for a in addresses if a and a.strip()]
+            own = current if frozen is None else [a for a in current if a in set(frozen)]
             now = self.now()
-            why = check(order, tool, args, addresses=addresses, now=now)
+            why = check(order, tool, args, addresses=own, now=now,
+                        require=(confirmed or {}).get("require") or ())
+            if why is None and not same_binding(confirmed, binding):
+                why = (f"{tool}'s connector, its configuration or the tool itself changed since "
+                       "the person confirmed the order (or it predates that check)")
             if why is not None:
                 return order, why
             today = now.date().isoformat()
@@ -333,6 +587,15 @@ class OrderBook:
                 (today, today, iso(now), order_id))
         self._emit("used", order_id, "worker")
         return self.get(order_id), None
+
+
+def _json(text: Any, default: Any) -> Any:
+    if not text:
+        return default
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError):
+        return default
 
 
 def book_of(service: Any) -> OrderBook:
@@ -373,13 +636,9 @@ def _prepare(service: Any, args: dict[str, Any]) -> Draft:
     tools = [str(t).strip() for t in (args.get("tools") or []) if str(t).strip()]
     if not server or not tools:
         raise ProposalRefused("name the MCP server and its tools (without the mcp__ prefix)")
-    from snowpea_core.tools import mcp_client
-
     for tool in tools:
         if _registered(core, server, tool) is None:
             raise ProposalRefused(f"{server} has no tool {tool!r} (see your tool list)")
-        if mcp_client.permission_for(core, server, tool) == "read":
-            raise ProposalRefused(f"{tool} is a read tool; reading needs no standing order")
     raw = args.get("constraints") or {}
     if not isinstance(raw, dict):
         raise ProposalRefused("constraints maps each argument to {personAddresses?, equals?, "
@@ -391,6 +650,10 @@ def _prepare(service: Any, args: dict[str, Any]) -> Draft:
         raise ProposalRefused(str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - a malformed constraint
         raise ProposalRefused(f"bad constraint: {str(exc)[:200]}") from exc
+    try:
+        bindings = {tool: tool_spec(core, server, tool, rules) for tool in tools}
+    except OrderError as exc:
+        raise ProposalRefused(str(exc)) from exc
     if any(r.personAddresses for r in rules.values()) and not list(
             core.settings.jarvis.person.addresses):
         raise ProposalRefused(
@@ -421,6 +684,7 @@ def _prepare(service: Any, args: dict[str, Any]) -> Draft:
         "constraints": {k: r.model_dump(mode="json", exclude_none=True) for k, r in rules.items()},
         "addresses": list(core.settings.jarvis.person.addresses),
         "itemId": item_id, "jobId": job_id, "dailyCap": cap, "expiresDays": days,
+        "bindings": bindings,
     }
     import hashlib
 
@@ -475,7 +739,7 @@ def _render(change: dict[str, Any], locale: str) -> Rendered:
 async def _apply(service: Any, change: dict[str, Any], _choices: list[int] | None,
                  _action: str | None, caller: Any) -> str:
     from snowpea_core.jarvis import proposals
-    from snowpea_core.jarvis.decisions import NotAPerson
+    from snowpea_core.jarvis.decisions import DecisionError, NotAPerson
 
     proposal_id = None
     with contextlib.suppress(Exception):
@@ -484,6 +748,20 @@ async def _apply(service: Any, change: dict[str, Any], _choices: list[int] | Non
             if record.kind == "standing_order" and desk.live_change(record.id) == change:
                 proposal_id = record.id
                 break
+    # The card was shown for these connectors and tools; a change since asks again.
+    confirmed = dict(change.get("bindings") or {})
+    try:
+        rules = {str(k): JarvisOrderConstraint.model_validate(v)
+                 for k, v in (change.get("constraints") or {}).items()}
+        now = {tool: tool_spec(service.core, str(change["server"]), tool, rules)
+               for tool in change["tools"]}
+    except OrderError as exc:
+        raise RuntimeError(str(exc)) from exc
+    if set(now) != set(confirmed) or not all(
+            same_binding(confirmed[t], now[t]) and confirmed[t].get("require")
+            == now[t].get("require") for t in now):
+        raise RuntimeError("the connector, its configuration or a tool changed since the card "
+                           "was shown; nothing was made. Propose the order again")
     try:
         made = book_of(service).create(
             statement=str(change.get("statement") or ""),
@@ -493,8 +771,9 @@ async def _apply(service: Any, change: dict[str, Any], _choices: list[int] | Non
             constraints=dict(change.get("constraints") or {}), item_id=change.get("itemId"),
             job_id=change.get("jobId"), daily_cap=int(change["dailyCap"]),
             expires_days=int(change["expiresDays"]), caller=caller,
-            settings=service.core.settings)
-    except (OrderError, NotAPerson) as exc:
+            settings=service.core.settings, bindings=confirmed,
+            addresses=list(change.get("addresses") or []))
+    except (OrderError, NotAPerson, DecisionError) as exc:
         raise RuntimeError(str(exc)) from exc
     # The proposal's own ledger line records the confirmation (proposals.py).
     return f"standing order {made.id} made"
@@ -534,8 +813,17 @@ def guarded_tool(core: Any, order_id: str, server: str, tool: str) -> Tool | Non
         service = service_of(core)
         book = book_of(service)
         call_args = dict(args or {})
+        current = _registered(core, server, tool)
+        if current is None:
+            return ToolResult(ok=False, error=f"{server}/{tool} is gone")
+        paying = payment_refusal(tool, current.input_schema, call_args)
+        if paying is not None:  # hard-denied: not even the person allows it here
+            _ledger(service, order_id, server, tool, "refused", paying)
+            return ToolResult(ok=False, error=paying)
+        seen = binding_of(core, server, tool)
         order, why = book.take_use(order_id, tool, call_args,
-                                   addresses=list(core.settings.jarvis.person.addresses))
+                                   addresses=list(core.settings.jarvis.person.addresses),
+                                   binding=seen)
         by = "order"
         if why is not None:
             with contextlib.suppress(Exception):
@@ -549,9 +837,12 @@ def guarded_tool(core: Any, order_id: str, server: str, tool: str) -> Tool | Non
                 return ToolResult(ok=False, error=f"outside standing order {order_id} ({why}); "
                                   "the person did not allow this call")
             by = "person"
-        current = _registered(core, server, tool)
-        if current is None:
-            return ToolResult(ok=False, error=f"{server}/{tool} is gone")
+            # The person allowed this call for the tool as it was: it must still be so.
+            current = _registered(core, server, tool)
+            if current is None or binding_of(core, server, tool) != seen:
+                _ledger(service, order_id, server, tool, "refused", "changed while waiting")
+                return ToolResult(ok=False, error=f"{server}/{tool} changed while the person "
+                                  "decided; nothing was called")
         result = await current.run(ctx, call_args)
         _ledger(service, order_id, server, tool, "called" if by == "order" else "allowed",
                 None if by == "order" else why)
@@ -628,10 +919,14 @@ __all__ = [
     "OrderBook",
     "OrderError",
     "addresses_in",
+    "binding_of",
     "book_of",
     "check",
     "guarded_tool",
+    "payment_refusal",
     "profile_tools",
     "run_order_worker",
+    "same_binding",
+    "tool_spec",
     "validate_spec",
 ]
