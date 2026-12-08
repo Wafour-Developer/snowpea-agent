@@ -3973,7 +3973,7 @@ async def _run_one_call(
                 tool,
                 GUARD_NOTE if guarded
                 else REFUSED_AGAIN_NOTE.format(path=refused_path) if refused_path
-                else guidelines.ASK_NOTE if on_guidelines
+                else guidelines.ask_note(tool, call.arguments, session, core) if on_guidelines
                 else policy.note(tag),
             ),
             cacheable=(

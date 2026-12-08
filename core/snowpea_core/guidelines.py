@@ -606,9 +606,220 @@ def call_names_it(args: dict[str, Any] | None, session: Any = None, core: Any = 
         cwd = os.path.join(os.fspath(base), str(cwd)) if base else None
     for name in _TEXT_ARGS:
         value = args.get(name)
-        if isinstance(value, str) and command_names_it(value, home=home, cwd=cwd):
+        if isinstance(value, str) and (
+            command_names_it(value, home=home, cwd=cwd)
+            or command_changes_settings(value, home=home, cwd=cwd)
+        ):
             return True
     return False
+
+
+# -- the two settings, written as a file (follow-up to P1 review H2) -------------
+#
+# ``settings.set`` and the ``settings_set`` tool judge the switch and the cap
+# (:data:`PERSON_SETTINGS`).  A file tool writing ``$SNOWPEA_HOME/settings.json``
+# directly is judged here: the document the call would leave is worked out and
+# its two leaves compared with the file's.  A change (or a document that will
+# not parse, while the file set either leaf) makes the call a guidelines touch:
+# asked, of the person only, never cached.  Every other settings write is as
+# before.  A shell command is best effort: it is a touch when it names the
+# file and the word ``globalGuidelines`` (what it does to the file cannot be
+# known ahead; a program that builds either name while it runs is not seen).
+
+SETTINGS_NAME = "settings.json"
+#: The defaults of the two leaves, when the document does not set them.
+_LEAF_DEFAULTS: dict[str, Any] = {
+    "globalGuidelines": True,
+    "globalGuidelinesMaxChars": DEFAULT_MAX_CHARS,
+}
+_LEAF_WORD = "globalguidelines"
+#: The note on the person-only card for such a settings write.
+SETTINGS_ASK_NOTE = ("changes your global guidelines' settings (agent.globalGuidelines or "
+                     "agent.globalGuidelinesMaxChars in settings.json); only you can answer "
+                     "this, never Jarvis or a saved rule")
+
+
+class _NotKnown(Exception):
+    """What the call would write cannot be worked out ahead."""
+
+
+def _settings_path(home: Any) -> Path:
+    return Path(os.path.expanduser(os.fspath(home))) / SETTINGS_NAME
+
+
+def _is_settings(path: Any, home: Any, cwd: Any = None) -> bool:
+    """``path`` is the global ``settings.json`` (spelling, link or hard link)."""
+    target = _settings_path(home)
+    keys = {pathcase.path_key(Path(os.path.normpath(target))),
+            pathcase.path_key(Path(os.path.realpath(target)))}
+    with contextlib.suppress(OSError, ValueError):
+        keys.add(pathcase.path_key(Path(os.path.realpath(target.parent)) / SETTINGS_NAME))
+    forms = _resolved_forms(path, cwd)
+    if any(pathcase.path_key(form) in keys for form in forms):
+        return True
+    if not forms:
+        return False
+    try:
+        mine, theirs = os.stat(forms[0]), os.stat(target)
+    except (OSError, ValueError):
+        return False
+    return bool(mine.st_ino) and (mine.st_dev, mine.st_ino) == (theirs.st_dev, theirs.st_ino)
+
+
+def _leaves(document: Any) -> dict[str, Any] | None:
+    """The two leaves as the document sets them (defaults filled in); ``None``
+    when it is not a JSON object."""
+    if not isinstance(document, dict):
+        return None
+    agent = document.get("agent")
+    agent = agent if isinstance(agent, dict) else {}
+    return {name: agent.get(name, default) for name, default in _LEAF_DEFAULTS.items()}
+
+
+def _sets_a_leaf(document: Any) -> bool:
+    agent = document.get("agent") if isinstance(document, dict) else None
+    return isinstance(agent, dict) and any(name in agent for name in _LEAF_DEFAULTS)
+
+
+def _parse(text: str | None) -> Any:
+    if text is None:
+        return {}
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def _replace(text: str, old: str, new: str, every: bool) -> str:
+    if not old or old not in text:
+        # The patch tool would try a looser match: not known ahead.
+        raise _NotKnown
+    return text.replace(old, new) if every else text.replace(old, new, 1)
+
+
+def _written_text(tool_name: str, args: dict[str, Any], current: str | None,
+                  path: str) -> str:
+    """The file's text after the call, worked out from its arguments."""
+    if tool_name == "write_file":
+        return str(args.get("content", ""))
+    if tool_name in ("patch", "edit_file", "multi_edit"):
+        edits = args.get("edits")
+        if isinstance(edits, list | tuple) and edits:
+            text = current or ""
+            top = str(args.get("path") or "").strip()
+            for edit in edits:
+                if not isinstance(edit, dict):
+                    raise _NotKnown
+                own = str(edit.get("path") or "").strip() or top
+                if own != path:
+                    continue
+                text = _replace(text, str(edit.get("old_string") or ""),
+                                str(edit.get("new_string") or ""),
+                                bool(edit.get("replace_all", False)))
+            return text
+        return _replace(current or "", str(args.get("old_string") or ""),
+                        str(args.get("new_string") or ""), bool(args.get("replace_all", False)))
+    raise _NotKnown
+
+
+def _args_mention_leaves(args: dict[str, Any]) -> bool:
+    try:
+        return _LEAF_WORD in json.dumps(args, default=str).casefold()
+    except (TypeError, ValueError):
+        return True
+
+
+def settings_write_touches(tool: Any, args: dict[str, Any] | None, session: Any = None,
+                           core: Any = None) -> bool:
+    """A file tool writing the global ``settings.json`` in a way that changes
+    ``agent.globalGuidelines`` or ``agent.globalGuidelinesMaxChars`` (or leaves a
+    document that will not parse while the file set either one).  When the
+    result cannot be worked out (a looser patch match, an unknown file tool), it
+    is a touch if the arguments name the leaves or the file sets them."""
+    if tool is None or not writes_files(tool):
+        return False
+    home = home_for(core)
+    if home is None:
+        return False
+    from snowpea_core.tools.call_paths import call_paths
+
+    args = args or {}
+    workdir = getattr(session, "workdir", None)
+    target = _settings_path(home)
+    for raw in call_paths(args):
+        if not _is_settings(raw, home, workdir):
+            continue
+        try:
+            current: str | None = target.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            current = None
+        except (OSError, ValueError):
+            return True  # the file as it is cannot be read: the person decides
+        before = _parse(current)
+        try:
+            after = _parse(_written_text(str(getattr(tool, "name", "") or ""), args, current,
+                                         raw))
+        except _NotKnown:
+            if _args_mention_leaves(args) or _sets_a_leaf(before):
+                return True
+            continue
+        old, new = _leaves(before), _leaves(after)
+        if new is None:
+            if _sets_a_leaf(before):
+                return True
+            continue
+        if old is None or old != new:
+            if old is None and new == _LEAF_DEFAULTS:
+                continue  # a broken file (all defaults) made whole without them
+            return True
+    return False
+
+
+def command_changes_settings(text: str, *, home: Any, cwd: Any = None) -> bool:
+    """Best effort: a command naming the global ``settings.json`` and the word
+    ``globalGuidelines``."""
+    if home is None or not text or _LEAF_WORD not in text.casefold():
+        return False
+    home_path = Path(os.path.expanduser(os.fspath(home)))
+    try:
+        words = shlex.split(text, posix=True)
+    except ValueError:
+        words = []
+    for word in [*words, *_WORD_SPLIT.split(text)][:_MAX_WORDS * 2]:
+        if word and len(word) <= 4096 and not word.startswith("-") and _is_settings(
+                word, home_path, cwd):
+            return True
+    folded = text.casefold()
+    if SETTINGS_NAME not in folded:
+        return False
+    if any(spelling.casefold() in folded for spelling in _home_spellings(home_path)):
+        return True
+    if cwd:
+        with contextlib.suppress(OSError, ValueError):
+            if pathcase.path_key(Path(os.path.realpath(os.fspath(cwd)))) == pathcase.path_key(
+                    Path(os.path.realpath(home_path))):
+                return True
+    return False
+
+
+def ask_note(tool: Any, args: dict[str, Any] | None, session: Any = None,
+             core: Any = None) -> str:
+    """The person-only card's note for a guidelines touch: the settings note
+    when the call is about ``settings.json``, else :data:`ASK_NOTE`."""
+    if refusal(tool, args, session, core) is not None:
+        return ASK_NOTE
+    if settings_write_touches(tool, args, session, core):
+        return SETTINGS_ASK_NOTE
+    args = args or {}
+    home = home_for(core)
+    cwd = str(args.get("cwd") or "").strip() or getattr(session, "workdir", None)
+    if cwd and not os.path.isabs(os.path.expanduser(str(cwd))):
+        base = getattr(session, "workdir", None)
+        cwd = os.path.join(os.fspath(base), str(cwd)) if base else None
+    if any(isinstance(args.get(name), str)
+           and command_changes_settings(args[name], home=home, cwd=cwd) for name in _TEXT_ARGS):
+        return SETTINGS_ASK_NOTE
+    return ASK_NOTE
 
 
 def retag(tag: str, args: dict[str, Any] | None, session: Any = None, core: Any = None) -> str:
@@ -621,9 +832,12 @@ def retag(tag: str, args: dict[str, Any] | None, session: Any = None, core: Any 
 
 def touches(tool: Any, tag: str, args: dict[str, Any] | None, session: Any = None,
             core: Any = None) -> bool:
-    """The call aims at the global guidelines: a file tool writing them, or a
-    command naming them.  Such a ``config`` call is never let through unasked."""
+    """The call aims at the global guidelines: a file tool writing them, a
+    command naming them, or a write of ``settings.json`` that changes their two
+    settings.  Such a ``config`` call is never let through unasked."""
     if refusal(tool, args, session, core) is not None:
+        return True
+    if tag == "config" and settings_write_touches(tool, args, session, core):
         return True
     return tag in ("exec", "config") and call_names_it(args, session, core)
 
@@ -631,13 +845,16 @@ def touches(tool: Any, tag: str, args: dict[str, Any] | None, session: Any = Non
 def request_touches(tool_name: str, args: dict[str, Any] | None, *, workdir: Any = None,
                     home: Any = None) -> bool:
     """For the delegation engine, which sees a tool's name and arguments only:
-    the request writes the global guidelines with a file tool or names them in
-    a command.  Such a request is ``never`` delegable (M90 §17.4)."""
+    the request writes the global guidelines with a file tool, names them in
+    a command, or changes their two settings in ``settings.json``.  Such a
+    request is ``never`` delegable (M90 §17.4)."""
     from types import SimpleNamespace
 
     session = SimpleNamespace(workdir=workdir)
     tool = SimpleNamespace(name=str(tool_name or ""), permission_for=None)
     if refusal(tool, args, session, home) is not None:
+        return True
+    if settings_write_touches(tool, args, session, home):
         return True
     return call_names_it(args, session, home)
 

@@ -494,3 +494,136 @@ def test_guidelines_larger_than_the_window_end_the_turn(core: Core, home: Path, 
     assert error.details["what"] == "globalGuidelines"
     core.settings.agent.globalGuidelines = False
     assert check(core, session) is None
+
+
+# -- H2 follow-up: settings.json written by a file tool ------------------------------
+
+ON_FILE = {"agent": {"globalGuidelines": True, "globalGuidelinesMaxChars": 10_000},
+           "search": {"provider": "auto"}}
+
+
+def _settings_file(env: Any, document: Any = ON_FILE) -> Path:
+    path = env.home / "settings.json"
+    path.write_text(json.dumps(document, indent=2), encoding="utf-8")
+    return path
+
+
+def _person_only_ask(env: Any) -> None:
+    assert len(env.asked) == 1, env.asked
+    ask = env.asked[0]
+    assert ask.get("person_only") is True
+    assert ask.get("cacheable") is False
+    assert "globalGuidelines" in str(ask.get("note"))
+
+
+@pytest.mark.parametrize(("start", "change"), [
+    (ON_FILE, {"agent": {"globalGuidelines": False}}),
+    (ON_FILE, {"agent": {"globalGuidelines": True, "globalGuidelinesMaxChars": 1}}),
+    # The person turned them off; a document without the key turns them back on.
+    ({"agent": {"globalGuidelines": False}}, {"search": {"provider": "auto"}}),
+])
+async def test_write_file_changing_a_leaf_asks_the_person_only(
+    loop: Any, start: Any, change: Any
+) -> None:
+    _settings_file(loop, start)
+    await _call(loop, "write_file", {"path": str(loop.home / "settings.json"),
+                                     "content": json.dumps(change)})
+    _person_only_ask(loop)
+
+
+def _spy_shell(env: Any) -> None:
+    from snowpea_core.tools.registry import Tool, ToolResult
+
+    async def run(_ctx: Any, _args: dict[str, Any]) -> ToolResult:
+        return ToolResult(ok=True, output="done")
+
+    env.core.tools.register(Tool(name="run_cmd", category="test", description="run_cmd",
+                                 input_schema={}, permission="exec", run=run))
+
+
+async def test_write_file_leaving_the_leaves_alone_runs_as_before(loop: Any) -> None:
+    path = _settings_file(loop)
+    changed = json.loads(json.dumps(ON_FILE))
+    changed["search"]["provider"] = "tavily"
+    tool = loop.core.tools.get("write_file", loop.session)
+    args = {"path": str(path), "content": json.dumps(changed)}
+    assert effective_permission(tool, args, loop.session, loop.core) == "config"
+    await _call(loop, "write_file", args)
+    assert loop.asked == []  # auto, checks off: a config write runs unasked, as before
+    assert json.loads(path.read_text(encoding="utf-8"))["search"]["provider"] == "tavily"
+
+
+async def test_patch_turning_the_switch_off_asks_the_person_only(loop: Any) -> None:
+    path = _settings_file(loop)
+    await _call(loop, "patch", {"path": str(path), "old_string": '"globalGuidelines": true',
+                                "new_string": '"globalGuidelines": false'})
+    _person_only_ask(loop)
+
+
+async def test_patch_elsewhere_in_the_file_runs_as_before(loop: Any) -> None:
+    path = _settings_file(loop)
+    await _call(loop, "patch", {"path": str(path), "old_string": '"provider": "auto"',
+                                "new_string": '"provider": "tavily"'})
+    assert loop.asked == []
+
+
+async def test_a_patch_that_needs_a_looser_match_and_names_them_asks(loop: Any) -> None:
+    path = _settings_file(loop)
+    await _call(loop, "patch", {"path": str(path),
+                                "old_string": '"globalGuidelines":   true',
+                                "new_string": '"globalGuidelines": false'})
+    _person_only_ask(loop)
+
+
+@pytest.mark.parametrize(("document", "asks"), [(ON_FILE, True), ({"search": {}}, False)])
+async def test_an_unparsable_result_asks_only_when_the_file_set_them(
+    loop: Any, document: Any, asks: bool
+) -> None:
+    path = _settings_file(loop, document)
+    await _call(loop, "write_file", {"path": str(path), "content": "{ not json"})
+    if asks:
+        _person_only_ask(loop)
+    else:
+        assert loop.asked == []
+
+
+async def test_a_relative_or_linked_spelling_is_judged_too(loop: Any) -> None:
+    _settings_file(loop)
+    os.symlink(loop.home / "settings.json", loop.session.workdir / "conf.json")
+    await _call(loop, "write_file", {"path": "conf.json",
+                                     "content": json.dumps({"agent": {"globalGuidelines": False}})})
+    assert len(loop.asked) == 1 and loop.asked[0].get("person_only") is True
+
+
+def test_the_delegation_engine_never_delegates_it(loop: Any) -> None:
+    path = _settings_file(loop)
+    off = {"path": str(path), "content": json.dumps({"agent": {"globalGuidelines": False}})}
+    assert guidelines.request_touches("write_file", off, workdir=loop.session.workdir,
+                                      home=loop.home)
+    other = {"path": str(path), "content": json.dumps(ON_FILE)}
+    assert not guidelines.request_touches("write_file", other, workdir=loop.session.workdir,
+                                          home=loop.home)
+
+
+# Test data only: never run.
+SETTINGS_LINES = [
+    "jq '.agent.globalGuidelines=false' {home}/settings.json > t.json",
+    "sed -i s/globalGuidelines/x/ {home}/settings.json",
+]
+
+
+@pytest.mark.parametrize("line", SETTINGS_LINES)
+async def test_a_command_naming_settings_and_the_leaf_asks_the_person_only(
+    loop: Any, line: str
+) -> None:
+    _settings_file(loop)
+    _spy_shell(loop)
+    await _call(loop, "run_cmd", {"command": line.format(home=loop.home)})
+    _person_only_ask(loop)
+
+
+async def test_a_command_naming_settings_only_is_as_before(loop: Any) -> None:
+    _settings_file(loop)
+    _spy_shell(loop)
+    await _call(loop, "run_cmd", {"command": f"cat {loop.home}/settings.json"})
+    assert all(not ask.get("person_only") for ask in loop.asked)
