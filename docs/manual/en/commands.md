@@ -408,6 +408,31 @@ The setup, briefing and project commands of Jarvis:
 
 See [Setup](jarvis.md#setup-beta), [Per-project briefings](jarvis.md#per-project-briefings) and [Projects](jarvis.md#projects).
 
+The Jarvis and browser commands for logins, the agenda, the review loop and decision records (beta):
+
+| Command | What it does |
+|---|---|
+| `/jarvis logins` | list the saved logins Jarvis may fill in, with their state and last use |
+| `/jarvis logins revoke <n> [logout]` | remove login n. `logout` also signs out of its sites in Jarvis's browser. |
+| `/jarvis logins add` | points you to the secure form in the desktop app. A password is never typed in the terminal. |
+| `/browser login` | list the browser steps waiting for you, such as a sign-in or a code |
+| `/browser login code` | type the one-time code for a step. The code is used once and not kept. |
+| `/browser login done` or `/browser login cancel <n>` | finish a step after you did it in the view, or end it |
+| `/jarvis agenda` | list Jarvis's open agenda items. `all` adds the done and dropped ones. |
+| `/jarvis agenda add <title>` | add an item |
+| `/jarvis agenda close <n> [outcome]` | mark item n done, with an optional note on how it ended |
+| `/jarvis loop` | show the review loop: on or paused, the next and last review, tokens used today |
+| `/jarvis loop pause [minutes]` | pause the review for some minutes, or until you resume it |
+| `/jarvis loop resume`, `run` or `reports` | resume the review, check now, or list recent reports |
+| `/jarvis decisions` | list the decision records Jarvis may cite, with its accuracy over 30 days |
+| `/jarvis decisions revoke <n>` | revoke record n |
+| `/jarvis decisions answers` | list Jarvis's recent direct answers you may correct |
+| `/jarvis decisions correct <n> <text>` | correct answer n. Your text goes to the agent as your words. |
+| `/jarvis orders` | list standing orders |
+| `/jarvis orders revoke <n>` | end standing order n after a Yes or Keep question. Its calls go back to you. |
+
+See [Saved logins](jarvis.md#saved-logins-beta), [Login hand-off](jarvis.md#login-hand-off-beta), [The agenda](jarvis.md#the-agenda-beta), [The review loop](jarvis.md#the-review-loop-beta) and [Decision records](jarvis.md#decision-records-and-remember-this-answer-beta).
+
 ## Next
 
 [Plugins](plugins.md) — adding commands of your own.

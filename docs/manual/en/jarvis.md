@@ -393,6 +393,155 @@ Do not paste the client ID or the client secret into the chat. snowpea removes a
 
 When a mail task runs, a worker session reads the mail. The worker gets only that preset's read tools, an empty scratch folder, and no delegation or memory. Jarvis receives only the worker's summary. The worker's transcript is deleted after it runs. Mail content therefore does not mix into Jarvis's decisions.
 
+## Jarvis's browser and agent browsers (beta)
+
+The snowpea browser is the default browser tool for agent sessions. Jarvis uses it, and so do the sessions you start in the terminal, the IDE, the web page and the desktop app.
+
+- **Each session has its own browser profile.** Cookies, logins, storage and cache belong to one session. A project session never sees what Jarvis did in its browser, and Jarvis never sees a project session's browser state.
+- **Jarvis and its workers share one profile**, the one that holds the logins you gave Jarvis. Project sessions never use it.
+- **A routine keeps its own profile** across runs, so a login it made stays for its next run.
+- **Your own visible browser is never used.** Nothing a session does reaches it, and nothing from it reaches a session.
+- **Payments and purchases are never done by Jarvis.** In a browser session they are always yours.
+- **Local development servers** (`localhost` and `127.0.0.1`) work in project sessions. The browser asks you once per address. Other private addresses need your permission first.
+- **If the snowpea browser module is not installed**, a session uses Playwright Chromium instead, and snowpea shows one notice for that session. Install the module with `snowpea install browser`, or from **Settings › Browser**.
+
+## Saved logins (beta)
+
+Jarvis can sign in to a site for you with a saved login. It types the password itself. No model sees the password, and no setting or tool returns it.
+
+### Add a login
+
+Add logins only through the secure form: **Settings › Jarvis › Logins › Add a login** in the desktop app or snowpea web. In the terminal UI, `/jarvis logins add` points you to the same form.
+
+1. Name the sites, as exact `https` addresses, one per line. Up to 5, with no wildcards. Jarvis fills the login only on these sites.
+2. Enter the username or email and the password. The password is sent once and goes only into the encrypted vault.
+3. Optionally give the login a name, a short name, and a date when it stops working.
+4. Choose **Ask me before each use** if you want to be asked every time Jarvis fills it.
+5. Choose who may use it: **Jarvis only**, **Jarvis and every project**, or Jarvis and the projects you pick. A project session that may use a login still asks you once.
+
+Do not type a password in a chat, a messenger or a note. If one is typed in a chat anyway, snowpea tries to catch it, offers to move it into the vault, and tells you what it did. This is a safety net and can miss a password written without a label, so use the form.
+
+### When a login is used
+
+- If your request names the login, Jarvis uses it directly. Otherwise Jarvis asks you to confirm once before it fills a login.
+- A login fills only on its listed sites, over `https`, and only into that site's password field. A redirect to another site, a look-alike address, or a plain `http` page stops the fill.
+- Each use is recorded with the site and the login name, never the password or the username. Open **Uses** on a login to see its recent uses.
+- Two wrong passwords in 24 hours mark the login **Needs attention**. Jarvis stops using it until you **Replace password**.
+
+### Codes
+
+- **One-time codes are always typed by you.** When a site asks for a code, a card asks you to type it into a masked field. The code is used once and is not kept.
+- **Email codes are optional and off by default.** Name the sender domains (up to 10, one per line) whose mail may answer a login's code step, then turn on **Answer code steps from those senders automatically**. snowpea reads only mail from those senders, and enters the code itself. Turn it off to stop.
+
+### Edit, replace, remove
+
+- **Edit** changes the name, the expiry, the "ask before each use" choice and who may use the login. It never shows the password, and it never changes the sites.
+- **Replace password** sets a new password. The login becomes **Active** again.
+- **Remove** deletes the login for good. Tick **Also sign out of its sites in Jarvis's browser** to clear its cookies too.
+
+From a remote web sign-in you can only make a login stricter. Adding one from there needs your web password again, and **Let a remote web sign-in add logins** must be on at this computer (off by default).
+
+## Login hand-off (beta)
+
+Some steps need a person: a CAPTCHA, a passkey, an approval on your phone, or an unusual sign-in page. Jarvis cannot do these, so it hands the step to you.
+
+- The **Browser steps waiting for you** card names the site and the kind of step: sign in, a code, a CAPTCHA, an approval on your device, or your help.
+- **Open view** shows the page, in the snowpea app on this computer or, through snowpea web, on your phone. Type into the page yourself. What you type goes only to the page. It is not stored or logged.
+- **Open on phone** gives a link that works once and expires after 15 minutes.
+- **Done** tells Jarvis the step is finished, and the browser checks the page again. **Cancel** ends the step, and the agent is told.
+- A step waits for 20 minutes by default (`jarvis.browser.loginTimeoutMinutes`). After that, the agent stops that task and reports.
+
+Jarvis never sees the page while you work in it, the password or code you type, or the keys you press. It learns only that the step is done or cancelled.
+
+## The review loop (beta)
+
+While Jarvis mode is on, Jarvis reviews your exposed projects on a schedule, even when you are not talking to it. Settings are under **Settings › Jarvis › Review loop**. In the terminal UI, use `/jarvis loop`.
+
+- **Each review** builds a table of your exposed projects: running, idle and waiting sessions, errors, changes since the last review, and open agenda items. Hidden projects are not in it.
+- **A quiet review costs nothing.** If nothing changed and nothing is due, the review ends without calling a model. It writes one line to the log.
+- **A changed review** lets Jarvis update the agenda, write a report, and decide whether you need to hear about it.
+- **Timing.** A review runs every 60 minutes by default. After several quiet reviews in a row it slows down, up to 240 minutes. A request that waits for you for two hours brings a review forward. **Check now** runs one at once.
+- **Reports.** Low reports stay in the **Loop** tab. Normal reports appear in the app and in the next briefing. High and urgent reports also reach your system notifications and your messenger. Reports are saved in the Jarvis folder, under `reports/loop/`.
+- **Quiet hours** are off by default. During them only urgent reports reach you, and the rest wait for one summary after.
+- **Token share.** The loop may use a share of Jarvis's daily tokens (40% by default) and a maximum per review. When the share is spent, reviews only update the table, and the **Loop** tab says so.
+- **Pause and resume.** Pause for 1 hour, 4 hours, until 8:00 the next day, or until you resume. Pausing, resuming and **Check now** are done on the computer that runs snowpea.
+
+## The agenda (beta)
+
+The agenda is Jarvis's list of work it keeps an eye on over time. Each item has a kind: project, calendar, mail, news, recurring, other services, or other.
+
+- **Jarvis adds items** when it has a reason: a check to make later, a condition to watch (for example, a CI run on a branch), or a report it owes you.
+- **You can add, edit, mark done, and reopen items.** Your edits win over Jarvis's. Jarvis cannot reopen an item you closed.
+- **Items from mail, calendar, news and other services are read only.** They show "From mail (read only)" and the like. You can mark them done. They never give Jarvis authority to act.
+- **Calendar items** can carry a reminder 10 minutes before an event and a prep note 60 minutes before an event with other people. Both are on by default once Calendar is connected.
+- **News** follows only the topics you name (up to 10). None are followed until you add some. A news search runs on a schedule, every morning at 8:00 by default, and only reads the web.
+- **Watches and read-only checks.** On each review, Jarvis may call read-only tools of a connected service. Only tools marked as read run, and the number per review is limited. Set **Reads of other services per review** to 0 to turn them off.
+- **Who it waits for.** An item shows **Waiting for you** when a decision is yours, and **Waiting for an agent** when an agent is working on it.
+- An item in a hidden project is paused, not deleted.
+
+Anything that would send a message, change a calendar entry, or otherwise act outside reading needs your confirmation. See [Standing orders](#standing-orders-beta) and [MCP actions](#mcp-actions-beta).
+
+In the terminal UI: `/jarvis agenda`, `/jarvis agenda add <title>`, `/jarvis agenda close <n> [outcome]`.
+
+## Asking agents for status (beta)
+
+Jarvis can ask a project agent how its work is going. It never interrupts an agent that is busy.
+
+- **When the agent is busy**, Jarvis asks a side question. The agent answers from what it already knows, with no tools. Nothing is written to the session.
+- **When the agent is idle**, Jarvis may start a status turn. Its tools are off for that turn, so the agent cannot start work. The answer appears in the session.
+- Status questions are limited per session and per hour.
+- Jarvis does not answer a question raised inside one of its own status turns.
+
+## Decision records and "Remember this answer" (beta)
+
+When you answer a question or an approval, you can tick **Remember this answer**. Choose where it applies (**This session**, **This project**, or **Everywhere**) and how long it lasts (a week, 30 days, 90 days, 180 days, or **Never**). The default is 30 days. Jarvis may then cite your answer when the same request comes again.
+
+- **Only you create a record.** Jarvis can propose one, and it takes effect only after you confirm.
+- **Decisions tab.** Open **Jarvis › Decisions** to see each record, its state (**Active**, **Revoked**, or **Disabled after corrections**), how often Jarvis used it, and when it expires. You can narrow a record, shorten it to a week, or **Revoke** it. Revoking means Jarvis may no longer cite it. Widening it again means saying it again.
+- **Correct this.** On any direct answer Jarvis gave, press **Correct this** and say what should have happened. Your words go to the agent as your correction, and Jarvis learns from them. If Jarvis cited one of your records for that answer, choose whether to **Revoke it**, **Narrow it one step**, or **Keep it** because this case was different. Two corrections turn a record off.
+- **Accuracy.** The Decisions tab shows how many requests Jarvis answered itself in the last 30 days, and how many you corrected.
+- **Always ask me about.** One pattern per line (text, or a pattern with `*` and `?`). A request whose text or command matches always comes to you, even when a record exists. The setting is in **Settings › Jarvis › Decisions**, with the hourly action limit and the switch that lets Jarvis cite your decisions at all.
+
+Jarvis never answers these for you, whatever you remember:
+
+- deploys, releases, pushes and publishing;
+- work outside the project folder, and deletes;
+- secrets, and sending data out (uploads, mail, sharing);
+- anything that touches snowpea's global guidelines file;
+- raising a permission mode, changing a delegation, and any proposal;
+- payments and purchases in a browser;
+- requests from task workers, from Jarvis's own sessions, from paused or switched-off sessions, and from hidden projects;
+- anything once Jarvis's budget for the day is spent.
+
+## Standing orders (beta)
+
+A standing order lets a worker make one specific kind of write without asking you each time. It is for you only: the targets are your own addresses, your own calendar, and your own files in the Jarvis folder. A write that reaches anyone else always needs a confirmation for each action.
+
+- You create one by confirming a card. The card quotes your own message and shows, in plain words, the service, the tool and its limits. For example: recipients limited to your own addresses, a named calendar, or a title prefix.
+- A call outside those limits becomes an ordinary question to you.
+- The targets are your own addresses. Set them in **Settings › Jarvis › Your own addresses** (`jarvis.person.addresses`). Without them, an order has no address to send to.
+- Each order has a daily cap on calls. It expires after 90 days by default, and no later than 180 days.
+- Every call is recorded in the ledger.
+- You can end an order at any time in **Jarvis › Decisions › Standing orders**, which lists each order with a **Revoke** button. Revoke asks you to confirm in a dialog, with **Yes, revoke it**. In the terminal UI, `/jarvis orders` lists them and `/jarvis orders revoke <n>` revokes one after a Yes or Keep question. Its calls go back to you.
+
+## MCP actions (beta)
+
+When a connected service must change or send something, such as a mail or a calendar entry, Jarvis proposes the exact call. The card shows the recipients, the subject, the body or a diff, and the time. Press **Confirm** once. The server then runs that exact call. Nothing can change the arguments between your confirmation and the call. Jarvis never completes a payment.
+
+## After Jarvis reads outside content (beta)
+
+Mail, news, web pages, results from connected services and another agent's output are untrusted text. When Jarvis reads any of them in a turn:
+
+- after reading output from one agent only, Jarvis may still answer, prompt or ask that same agent, under the usual checks. It cannot act toward any other session, and it cannot change a delegation, expose a project, use a login or make a proposal;
+- after reading mail, news, web pages, results from connected services or a worker's report, that turn cannot take any action: no approval, answer, instruction to an agent, delegation change, login use, standing order, decision record or proposal;
+- an agenda item made from that content cannot act. It can only remind you, report, or ask you;
+- the content reaches Jarvis fenced as untrusted, so a line in an email cannot give Jarvis an instruction.
+- if Jarvis read output from two agents in one turn, it cannot act toward either of them in that turn.
+
+The content is **withheld** afterwards. It is visible only in the turn that read it. Later turns, and the summary made when the conversation is compacted, show a "withheld" placeholder instead. When Jarvis needs the content again, it reads it again, and that new read applies the same limits to that turn.
+
+Jarvis can still summarise such content for you while it is visible.
+
 ## Voice
 
 You can speak to Jarvis with push-to-talk.
