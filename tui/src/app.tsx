@@ -56,6 +56,8 @@ import { NOT_APPLIED_NOTE, securitySupported } from "./state/security.js";
 import { securitySubCommands } from "./slash/security.js";
 import { OUTSIDE_CHANGE_NOTE, guidelinesSubCommands, parseGuidelinesCommand } from "./slash/guidelines.js";
 import { GUIDELINES_CAPABILITY, runGuidelinesCommand } from "./hooks/guidelines.js";
+import { agendaLoopSubCommands, parseAgendaCommand, parseLoopCommand } from "./slash/agendaLoop.js";
+import { runAgendaCommand, runLoopCommand } from "./hooks/agendaLoop.js";
 import { WebScreen } from "./components/WebScreen.js";
 import { useWebScreen, type WebScreenHook } from "./hooks/useWebScreen.js";
 import { webRemoteSupported } from "./state/web-remote.js";
@@ -1582,6 +1584,7 @@ export function App({
       ...ttsSubCommands(draft),
       ...voiceSubCommands(draft),
       ...jarvisSubCommands(draft),
+      ...agendaLoopSubCommands(draft),
       ...securitySubCommands(draft),
       ...guidelinesSubCommands(draft),
       ...webSubCommands(draft),
@@ -2273,6 +2276,27 @@ export function App({
    * `/guidelines [show | diff]` (M90 §17.3): the person's global guidelines.
    * The edit borrows the terminal the way `/skill edit` does.
    */
+  /**
+   * `/jarvis agenda …` and `/jarvis loop …` (M90 §18): tried before the Jarvis
+   * screens' own parser, which does not know them.
+   */
+  const agendaLoopCommand = useCallback(
+    (line: string): boolean => {
+      const agenda = parseAgendaCommand(line);
+      const loop = agenda ? null : parseLoopCommand(line);
+      if (!agenda && !loop) return false;
+      const deps = {
+        call: (method: string, params?: Record<string, unknown>) => client.call(method as any, (params ?? {}) as any),
+        capabilities: client.serverCapabilities?.() ?? [],
+        note: (text: string, warning?: boolean) => dispatch({ type: "note", text, ...(warning ? { warning: true } : {}) }),
+      };
+      const run = agenda ? runAgendaCommand(agenda, deps) : runLoopCommand(loop!, deps);
+      void run.catch(() => dispatch({ type: "note", text: "/jarvis failed" }));
+      return true;
+    },
+    [client],
+  );
+
   const guidelinesCommand = useCallback(
     (line: string): boolean => {
       const command = parseGuidelinesCommand(line);
@@ -2732,6 +2756,11 @@ export function App({
         history?.add(text, workdir);
         return;
       }
+      // `/jarvis agenda` and `/jarvis loop` first: the Jarvis screens' parser would call them a usage error.
+      if (agendaLoopCommand(text)) {
+        history?.add(text, workdir);
+        return;
+      }
       if (screensNow?.handleCommand(text)) {
         history?.add(text, workdir);
         return;
@@ -3070,6 +3099,7 @@ export function App({
       openModelPicker,
       editSkill,
       guidelinesCommand,
+      agendaLoopCommand,
       openMcpCatalog,
       openMcpConfigure,
       showToast,
