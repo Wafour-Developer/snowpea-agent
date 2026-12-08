@@ -627,3 +627,75 @@ async def test_a_command_naming_settings_only_is_as_before(loop: Any) -> None:
     _spy_shell(loop)
     await _call(loop, "run_cmd", {"command": f"cat {loop.home}/settings.json"})
     assert all(not ask.get("person_only") for ask in loop.asked)
+
+
+# -- the home's own path is not a marker (regression after the WP1 rebase) -----------
+#
+# The ``guidelines`` marker used to be looked for in the whole command, the
+# home's own path included: a home under a folder whose name holds the word
+# (a pytest temp folder named after a test, ``~/team-guidelines/...``) made
+# every command spelling the home a guidelines touch, a plain ``cat`` too.
+
+PARENTS = ["guidelines", "team-guidelines", "globalGuidelines-notes"]
+
+
+@pytest.fixture(params=PARENTS)
+def odd_home(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+    home = tmp_path / request.param / "home"
+    home.mkdir(parents=True)
+    (home / "AGENTS.md").write_text(GLOBAL, encoding="utf-8")
+    (home / "settings.json").write_text(json.dumps(ON_FILE), encoding="utf-8")
+    return home
+
+
+# Test data only: never run.
+PLAIN_LINES = ["cat {home}/settings.json", "ls {home}", "du -sh {home}/sessions"]
+NAMING_LINES = [
+    "cat {home}/AGENTS.md",
+    "echo x >> {home}/guidelines/state.json",
+    "cd {home} && echo rule >> AGENTS.md",
+    "cat {home}/settings.json | grep globalGuidelines",
+]
+
+
+@pytest.mark.parametrize("line", PLAIN_LINES)
+def test_a_plain_command_under_an_odd_home_is_not_a_touch(odd_home: Path, line: str) -> None:
+    text = line.format(home=odd_home)
+    assert not guidelines.command_names_it(text, home=odd_home, cwd=odd_home.parent)
+    assert not guidelines.command_changes_settings(text, home=odd_home, cwd=odd_home.parent)
+    assert not guidelines.request_touches("shell", {"command": text}, workdir=odd_home.parent,
+                                          home=odd_home)
+
+
+@pytest.mark.parametrize("line", NAMING_LINES)
+def test_naming_the_file_under_an_odd_home_still_is(odd_home: Path, line: str) -> None:
+    assert guidelines.request_touches("shell", {"command": line.format(home=odd_home)},
+                                      workdir=odd_home.parent, home=odd_home)
+
+
+async def test_cat_settings_under_an_odd_home_is_not_person_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = SimpleNamespace(home=tmp_path / "team-guidelines" / "home")
+    env.home.mkdir(parents=True)
+    (env.home / "AGENTS.md").write_text(GLOBAL, encoding="utf-8")
+    env.core = Core(settings=Settings.model_validate(OFF), paths=Paths.create(env.home),
+                    token="t")
+    register_builtin_tools(env.core.tools.bind(env.core.settings))
+    env.asked = []
+
+    async def request(session: Any, tool: str, args: dict, **kwargs: Any) -> Decision:
+        env.asked.append({"tool": tool, **kwargs})
+        return Decision("allow", "once", "test")
+
+    async def notify(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(env.core.approvals, "request", request)
+    monkeypatch.setattr(env.core.hub, "notify", notify)
+    (tmp_path / "proj").mkdir()
+    env.session = Session(id="s-odd", workdir=tmp_path / "proj", mode="auto")
+    _settings_file(env)
+    _spy_shell(env)
+    await _call(env, "run_cmd", {"command": f"cat {env.home}/settings.json"})
+    assert all(not ask.get("person_only") for ask in env.asked)

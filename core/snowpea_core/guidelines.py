@@ -536,6 +536,18 @@ def refusal(tool: Any, args: dict[str, Any] | None, session: Any = None,
 _WORD_SPLIT = re.compile(r"[\s;|&()<>`'\"=]+")
 #: Words that make a command worth the closer look (case-folded).
 _MARKERS: tuple[str, ...] = ("agents.md", "agents.last.md", DIR_NAME)
+#: The same, as found in a command: ``guidelines`` only as a word of its own
+#: (not ``globalGuidelines``, not ``my-guidelines``).
+_MARKER_RE = re.compile(r"agents\.md|agents\.last\.md|(?<![\w-])guidelines(?![\w-])")
+
+
+def _rest_after_homes(folded: str, spellings: list[str]) -> str:
+    """``folded`` with every spelling of the home taken out: a marker must be
+    in what is left, never inside the home's own path (a home under a folder
+    named ``guidelines`` must not make every command naming it a touch)."""
+    for spelling in sorted({s.casefold() for s in spellings}, key=len, reverse=True):
+        folded = folded.replace(spelling, "\0")
+    return folded
 #: The most words of one command that are resolved on disk.
 _MAX_WORDS = 256
 
@@ -577,12 +589,13 @@ def command_names_it(text: str, *, home: Any, cwd: Any = None) -> bool:
         if guard.covers(word, cwd):
             return True
     folded = text.casefold()
-    if not any(marker in folded for marker in _MARKERS):
+    spellings = _home_spellings(home_path)
+    rest = _rest_after_homes(folded, spellings)
+    if not _MARKER_RE.search(rest):
         return False
-    for spelling in _home_spellings(home_path):
-        if spelling.casefold() in folded:
-            return True
-    if cwd and "agents.md" in folded:
+    if "\0" in rest:
+        return True  # the home, spelled some common way, and a marker outside it
+    if cwd and "agents.md" in rest:
         try:
             if pathcase.path_key(Path(os.path.realpath(os.fspath(cwd)))) == pathcase.path_key(
                     Path(os.path.realpath(home_path))):
@@ -781,6 +794,10 @@ def command_changes_settings(text: str, *, home: Any, cwd: Any = None) -> bool:
     if home is None or not text or _LEAF_WORD not in text.casefold():
         return False
     home_path = Path(os.path.expanduser(os.fspath(home)))
+    spellings = _home_spellings(home_path)
+    rest = _rest_after_homes(text.casefold(), spellings)
+    if _LEAF_WORD not in rest:
+        return False  # only inside the home's own path
     try:
         words = shlex.split(text, posix=True)
     except ValueError:
@@ -789,10 +806,9 @@ def command_changes_settings(text: str, *, home: Any, cwd: Any = None) -> bool:
         if word and len(word) <= 4096 and not word.startswith("-") and _is_settings(
                 word, home_path, cwd):
             return True
-    folded = text.casefold()
-    if SETTINGS_NAME not in folded:
+    if SETTINGS_NAME not in rest:
         return False
-    if any(spelling.casefold() in folded for spelling in _home_spellings(home_path)):
+    if "\0" in rest:
         return True
     if cwd:
         with contextlib.suppress(OSError, ValueError):
