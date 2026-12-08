@@ -519,10 +519,10 @@ A standing order lets a worker make one specific kind of write without asking yo
 
 - You create one by confirming a card. The card quotes your own message and shows, in plain words, the service, the tool and its limits. For example: recipients limited to your own addresses, a named calendar, or a title prefix.
 - A call outside those limits becomes an ordinary question to you.
-- The targets are your own addresses. Set them in **Settings › Jarvis** (`jarvis.person.addresses`). Without them, an order has no address to send to.
+- The targets are your own addresses. Set them in **Settings › Jarvis › Your own addresses** (`jarvis.person.addresses`). Without them, an order has no address to send to.
 - Each order has a daily cap on calls. It expires after 90 days by default, and no later than 180 days.
 - Every call is recorded in the ledger.
-- You can end an order at any time in **Decisions › Standing orders**, which lists each order with a **Revoke** button. In the terminal UI, `/jarvis orders` lists them and `/jarvis orders revoke <n>` revokes one. Its calls go back to you.
+- You can end an order at any time in **Decisions › Standing orders**, which lists each order with a **Revoke** button. Revoke asks you to confirm in a dialog, with **Yes, revoke it**. In the terminal UI, `/jarvis orders` lists them and `/jarvis orders revoke <n>` revokes one after a Yes or Keep question. Its calls go back to you.
 
 ## MCP actions (beta)
 
