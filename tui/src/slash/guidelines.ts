@@ -67,6 +67,8 @@ export interface GuidelinesInfo {
   enabled: boolean;
   changedOutside: boolean;
   previousText: string | null;
+  /** Why a file that is there is not used (a symbolic link, not UTF-8 …). */
+  notice: string | null;
 }
 
 export function readGuidelines(raw: unknown): GuidelinesInfo | null {
@@ -86,6 +88,7 @@ export function readGuidelines(raw: unknown): GuidelinesInfo | null {
     changedOutside: value.changedOutside === true,
     previousText:
       outside && typeof outside.previousText === "string" ? outside.previousText : null,
+    notice: typeof value.notice === "string" && value.notice ? value.notice : null,
   };
 }
 
@@ -99,13 +102,62 @@ export function guidelinesSummary(info: GuidelinesInfo): string {
 }
 
 /**
+ * The most cells of the line table {@link lineDiff} builds (P1 review, L15):
+ * past it — after the common head and tail are set aside — a summary is
+ * shown instead of a diff, so a large outside edit cannot stall the TUI.
+ */
+export const DIFF_CELL_LIMIT = 1_000_000;
+
+/**
  * A line diff of `before` → `after`: `-` removed, `+` added, `  ` kept, with
  * at most `context` unchanged lines around each change. `""` when equal.
+ * Bounded: the lines both share at the start and the end are not compared,
+ * and when what is left would need more than `cellLimit` table cells, a
+ * one-paragraph summary is returned instead.
  */
-export function lineDiff(before: string, after: string, context = 2): string {
+export function lineDiff(
+  before: string,
+  after: string,
+  context = 2,
+  cellLimit = DIFF_CELL_LIMIT,
+): string {
   if (before === after) return "";
-  const a = before.split("\n");
-  const b = after.split("\n");
+  const allA = before.split("\n");
+  const allB = after.split("\n");
+  let head = 0;
+  while (head < allA.length && head < allB.length && allA[head] === allB[head]) head += 1;
+  let tail = 0;
+  while (
+    tail < allA.length - head &&
+    tail < allB.length - head &&
+    allA[allA.length - 1 - tail] === allB[allB.length - 1 - tail]
+  ) {
+    tail += 1;
+  }
+  const middleA = allA.length - head - tail;
+  const middleB = allB.length - head - tail;
+  if ((middleA + 1) * (middleB + 1) > cellLimit) {
+    return (
+      `  (too large to compare line by line here: ${allA.length} lines before, ` +
+      `${allB.length} after; the first ${head} and last ${tail} lines are the same, ` +
+      `${middleA} lines in between were replaced by ${middleB}. Open the file to compare.)`
+    );
+  }
+  // Context lines from the shared head and tail, then the table on the rest.
+  const lead = Math.min(head, context);
+  const trail = Math.min(tail, context);
+  const a = allA.slice(head - lead, allA.length - tail + trail);
+  const b = allB.slice(head - lead, allB.length - tail + trail);
+  const skippedHead = head - lead > 0;
+  const skippedTail = tail - trail > 0;
+  const body = tableDiff(a, b, context);
+  const lines = body ? body.split("\n") : [];
+  if (skippedHead && lines[0] !== "  …") lines.unshift("  …");
+  if (skippedTail && lines[lines.length - 1] !== "  …") lines.push("  …");
+  return lines.join("\n");
+}
+
+function tableDiff(a: string[], b: string[], context: number): string {
   // Longest common subsequence table, from the end.
   const rows = a.length + 1;
   const cols = b.length + 1;

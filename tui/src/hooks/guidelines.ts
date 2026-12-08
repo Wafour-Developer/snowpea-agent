@@ -2,15 +2,18 @@
  * `/guidelines`, `/guidelines show`, `/guidelines diff` (M90 §17.3): the
  * person's global guidelines through `guidelines.get` / `guidelines.set`.
  *
- * The edit opens `$EDITOR` on a temporary copy in the session's scratch folder
- * (`session.paths` → `scratchDir`, else the system temp folder) and saves it
- * with the `sha256` it was opened at: a file changed meanwhile is refused by
- * the daemon (`guidelines_stale`), never written over, and the copy is kept so
+ * The edit opens `$EDITOR` on a temporary copy in a fresh private folder
+ * (`mkdtemp` in the system temp folder, mode 0700) — never the session's
+ * scratch folder or anything else an agent is pointed at (P1 review, H1). When
+ * the editor closes, the change is shown as a diff against the text that was
+ * loaded and saved only after the person confirms it (`confirm`), so a copy an
+ * agent changed meanwhile is seen before it is saved. The save carries the
+ * `sha256` the text was opened at: a file changed meanwhile is refused by the
+ * daemon (`guidelines_stale`), never written over, and the copy is kept so
  * nothing typed is lost. Written against small dependencies so the tests drive
  * it without a terminal.
  */
 
-import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,24 +36,21 @@ export interface GuidelinesDeps {
   editor?: EditorRunner;
   /** Hands the terminal to the editor and takes it back (the TUI draws nothing meanwhile). */
   suspend?: <T>(run: () => Promise<T>) => Promise<T>;
+  /**
+   * Asks the person to confirm the save (a keypress on a menu); resolves true
+   * only on an explicit yes. Without it nothing is saved.
+   */
+  confirm?: (question: string) => Promise<boolean>;
   note(text: string, warning?: boolean): void;
   toast(text: string): void;
   capabilities: readonly string[];
 }
 
-async function scratchFolder(deps: GuidelinesDeps): Promise<string> {
-  if (deps.sessionId) {
-    try {
-      const paths = await deps.call("session.paths", { sessionId: deps.sessionId });
-      if (typeof paths?.scratchDir === "string" && paths.scratchDir) {
-        await fs.mkdir(paths.scratchDir, { recursive: true });
-        return paths.scratchDir;
-      }
-    } catch {
-      // An older daemon or no workspace: the system temp folder will do.
-    }
-  }
-  return tmpdir();
+/** A new folder only this user can enter, outside every session and project. */
+export async function privateFolder(): Promise<string> {
+  const folder = await fs.mkdtemp(join(tmpdir(), "snowpea-guidelines-"));
+  await fs.chmod(folder, 0o700).catch(() => undefined);
+  return folder;
 }
 
 export async function runGuidelinesCommand(
@@ -77,7 +77,8 @@ export async function runGuidelinesCommand(
     return;
   }
   if (command.kind === "show") {
-    deps.note(`${guidelinesSummary(info)}\n\n${info.text || "(empty: /guidelines to write them)"}`);
+    const notice = info.notice ? `\n\nNote: ${info.notice}` : "";
+    deps.note(`${guidelinesSummary(info)}${notice}\n\n${info.text || "(empty: /guidelines to write them)"}`);
     return;
   }
   if (command.kind === "diff") {
@@ -94,13 +95,18 @@ export async function runGuidelinesCommand(
     deps.toast("no editor available in this terminal");
     return;
   }
+  if (!deps.confirm) {
+    deps.note("this terminal cannot ask you to confirm a save; nothing was opened", true);
+    return;
+  }
   const editor = deps.editor;
-  const folder = await scratchFolder(deps);
-  const temp = join(folder, `guidelines-${randomBytes(4).toString("hex")}.md`);
+  const confirm = deps.confirm;
+  const folder = await privateFolder();
+  const temp = join(folder, "AGENTS.md");
   await fs.writeFile(temp, info.text, { encoding: "utf-8", mode: 0o600, flag: "wx" });
   let keep = false;
   try {
-    deps.note(guidelinesSummary(info));
+    deps.note(guidelinesSummary(info) + (info.notice ? `\nNote: ${info.notice}` : ""));
     const code = deps.suspend ? await deps.suspend(() => editor.run(temp)) : await editor.run(temp);
     if (code !== 0) {
       deps.toast(`${editor.command()} exited with ${code}; nothing was saved`);
@@ -109,6 +115,12 @@ export async function runGuidelinesCommand(
     const after = await fs.readFile(temp, "utf-8");
     if (after === info.text) {
       deps.toast("global guidelines: no changes");
+      return;
+    }
+    // The person sees exactly what would be saved, against what was loaded.
+    deps.note(`Your change to the global guidelines (${info.path}):\n${lineDiff(info.text, after)}`);
+    if (!(await confirm("Save this change to your global guidelines?"))) {
+      deps.toast("global guidelines: not saved");
       return;
     }
     try {
@@ -131,7 +143,11 @@ export async function runGuidelinesCommand(
     }
     deps.toast(`saved the global guidelines (${after.length} characters)`);
   } finally {
-    if (!keep) await fs.unlink(temp).catch(() => undefined);
+    if (!keep) {
+      // Only what this command made, by its exact name.
+      await fs.unlink(temp).catch(() => undefined);
+      await fs.rmdir(folder).catch(() => undefined);
+    }
   }
 }
 

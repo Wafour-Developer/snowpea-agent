@@ -272,6 +272,12 @@ const UPDATE_OPTIONS: ConfirmOption<boolean>[] = [
   { label: "Not now", value: false, shortcut: "n", danger: true },
 ];
 
+/** `/guidelines`: save the change shown above, or not (P1 review, H1). */
+const GUIDELINES_SAVE_OPTIONS: ConfirmOption<boolean>[] = [
+  { label: "Save to my global guidelines", value: true, shortcut: "y" },
+  { label: "Don't save", value: false, shortcut: "n", danger: true },
+];
+
 /** How often the unattended queue is re-read while it is not empty. */
 export const APPROVAL_POLL_MS = 5000;
 
@@ -679,6 +685,11 @@ export function App({
   const [agentModels, setAgentModels] = useState<Record<string, string>>({});
   /** Options for the `/model` picker, or null while it is closed. */
   const [modelPicker, setModelPicker] = useState<ModelOption[] | null>(null);
+  /** `/guidelines`: the save waiting for the person's yes (P1 review, H1). */
+  const [guidelinesAsk, setGuidelinesAsk] = useState<{
+    question: string;
+    answer: (yes: boolean) => void;
+  } | null>(null);
   /** What the open picker chooses: the session's model, or the vision model. */
   const [pickerPurpose, setPickerPurpose] = useState<"model" | "vision">("model");
   /** `/skill create` with no arguments: the three questions are up. */
@@ -2258,6 +2269,16 @@ export function App({
             setSuspended(false);
           }
         },
+        confirm: (question) =>
+          new Promise<boolean>((resolve) => {
+            setGuidelinesAsk({
+              question,
+              answer: (yes) => {
+                setGuidelinesAsk(null);
+                resolve(yes);
+              },
+            });
+          }),
         note: (text, warning) => dispatch({ type: "note", text, ...(warning ? { warning: true } : {}) }),
         toast: showToast,
         capabilities: client.serverCapabilities?.() ?? [],
@@ -3236,6 +3257,7 @@ export function App({
       state.pendingQuestion ||
       state.pendingApproval ||
       update.phase === "confirm" ||
+      guidelinesAsk !== null ||
       modelPicker ||
       providers.ui !== null ||
       screens.ui !== null ||
@@ -3574,6 +3596,19 @@ export function App({
         />
       ) : null}
 
+      {guidelinesAsk !== null ? (
+        <Box flexDirection="column">
+          <Text bold>{guidelinesAsk.question}</Text>
+          <ConfirmMenu<boolean>
+            options={GUIDELINES_SAVE_OPTIONS}
+            initialIndex={1}
+            escapeValue={false}
+            onChoose={guidelinesAsk.answer}
+            isActive={state.pendingApproval === null && state.pendingQuestion === null}
+          />
+        </Box>
+      ) : null}
+
       {update.phase === "confirm" ? (
         <ConfirmMenu<boolean>
           options={UPDATE_OPTIONS}
@@ -3731,7 +3766,7 @@ export function App({
             setFocus(INPUT_FOCUS);
             void client.interrupt(sessionId).catch(() => undefined);
           }}
-          disabled={skillForm || mcpForm !== null || mcpCatalog !== null || mcpConfigure !== null || showHelp || update.phase === "confirm" || update.phase === "running" || update.phase === "done" || approvalActive || queueFocused || !isInput(focus) || openAgent !== null || externalViewOnly !== null && externalOpen !== null || screens.ui !== null || security.ui !== null || web.ui !== null || trust.ui !== null || trust.gate !== null || feedback.ui !== null || providers.ui !== null || disk.open}
+          disabled={skillForm || mcpForm !== null || mcpCatalog !== null || mcpConfigure !== null || showHelp || update.phase === "confirm" || guidelinesAsk !== null || update.phase === "running" || update.phase === "done" || approvalActive || queueFocused || !isInput(focus) || openAgent !== null || externalViewOnly !== null && externalOpen !== null || screens.ui !== null || security.ui !== null || web.ui !== null || trust.ui !== null || trust.gate !== null || feedback.ui !== null || providers.ui !== null || disk.open}
         />
       )}
     </>
