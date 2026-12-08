@@ -993,6 +993,31 @@ class HandoffStore:
             log.debug("jarvis ledger handoff line failed", exc_info=True)
 
 
+def looks_like_code(text: str) -> bool:
+    """A chat reply that carries a one-time code (the secure field takes 4-10
+    letters or digits, :data:`CODE_RE`): a short message (at most 40 characters,
+    four words) with a token of 4-10 ``[A-Za-z0-9]`` that has a digit (``482913``,
+    ``K7QX9P``, ``AB-12-CD`` with its dashes or spaces taken out), or is all
+    capitals (``QXWPRT``), or is the whole message and not an ordinary word
+    (``kQxwpr``; ``thanks`` / ``Done`` are words, not codes)."""
+    body = str(text or "").strip()
+    if not body or len(body) > 40 or len(body.split()) > 4:
+        return False
+    texts = [body]
+    if re.fullmatch(r"[0-9A-Za-z]+(?:[\s-][0-9A-Za-z]+)*", body):
+        texts.append(re.sub(r"[\s-]", "", body))  # "123 456", "AB-12-CD"
+    for candidate in texts:
+        for token in re.findall(r"(?<![0-9A-Za-z])[0-9A-Za-z]{4,10}(?![0-9A-Za-z])",
+                                candidate):
+            if any(ch.isdigit() for ch in token):
+                return True
+            if token.isupper() and len(token) >= 5:
+                return True
+            if token == body and not re.fullmatch(r"[A-Z]?[a-z]+", token):
+                return True
+    return False
+
+
 def _require_https(step: Step) -> None:
     """A secret (a password, a code) is answered only to an https step (review:
     core relied on the host alone to refuse a plain-http target).  The host

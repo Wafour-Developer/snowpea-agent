@@ -142,8 +142,8 @@ def normalize_origin(text: Any, *, stored: bool = False) -> str | None:
     non-transitional: a Unicode or mixed-script host becomes its punycode,
     which then only equals a credential origin listed literally that way); a
     trailing dot is kept (another origin); the default port 443 is dropped;
-    ``http``, a user part, and a bad port are ``None``.  ``stored``: a credential origin, which also must not carry a
-    path, query or fragment.
+    ``http``, a user part, and a bad port are ``None``.  ``stored``: a credential
+    origin, which also must not carry a path, query or fragment.
     """
     if not isinstance(text, str) or not text.strip() or len(text) > 2048:
         return None
@@ -183,6 +183,15 @@ def home_hash(home: Path) -> str:
     except OSError:
         resolved = str(home)
     return hashlib.sha256(resolved.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def _mac_ok(found: Any, wanted: str) -> bool:
+    """``found`` is exactly the 64-hex-digit MAC ``wanted``.  Anything else (another
+    type, non-ASCII, another length) is a mismatch of that row, never an error
+    (review round 2: a non-ASCII MAC raised and made the whole vault unreadable)."""
+    if not isinstance(found, str) or len(found) != 64 or not found.isascii():
+        return False
+    return hmac.compare_digest(found.encode("ascii"), wanted.encode("ascii"))
 
 
 def _now() -> datetime:
@@ -281,7 +290,8 @@ class Vault:
 
     def _write_json(self, path: Path, data: dict[str, Any]) -> None:
         self._ensure_dir()
-        write_atomic(path, json.dumps(data, ensure_ascii=False, indent=1) + "\n", mode=0o600)
+        write_atomic(path, json.dumps(data, ensure_ascii=False, indent=1) + "\n", mode=0o600,
+                     durable=True)
 
     def _rows(self) -> list[dict[str, Any]]:
         """The index rows, each checked against its policy MAC (see :meth:`_mac`).
@@ -302,8 +312,8 @@ class Vault:
             key = None
         out = []
         for row in rows:
-            mac = str(row.pop("mac", "") or "")
-            if key is None or not hmac.compare_digest(mac, self._mac(key, row)):
+            mac = row.pop("mac", None)
+            if key is None or not _mac_ok(mac, self._mac(key, row)):
                 if key is not None:
                     log.warning("Jarvis vault: the policy of credential %s does not match its "
                                 "MAC; it is suspect until the person re-confirms it",
@@ -463,7 +473,8 @@ class Vault:
             return None
         key = secrets.token_bytes(32)
         self._ensure_dir()
-        write_atomic(self.key_path, base64.b64encode(key).decode("ascii") + "\n", mode=0o600)
+        write_atomic(self.key_path, base64.b64encode(key).decode("ascii") + "\n", mode=0o600,
+                     durable=True)
         log.warning("Jarvis vault: %s", KEY_FILE_WARNING)
         return key
 
@@ -790,11 +801,18 @@ class Vault:
         return self.public(row)
 
     # -- the fill path only ---------------------------------------------------
-    def reveal(self, ref: str) -> tuple[str, str]:
-        """``(username, password)`` for the fill path (``vault_login``) only."""
+    def reveal(self, ref: str, *, expect_rev: int | None = None) -> tuple[str, str]:
+        """``(username, password)`` for the fill path (``vault_login``) only.
+
+        ``expect_rev``: the value revision the caller authorised; a value replaced
+        since (another revision) is refused, never revealed."""
         with self._lock:
             rows = self._rows()
             row = self._require(rows, ref)
+            if expect_rev is not None and int(row.get("rev") or 0) != expect_rev:
+                raise VaultError("credential_changed", (
+                    f"the login {row.get('handle')} was replaced since it was allowed; "
+                    "nothing was revealed"))
             return self._open(row["id"], list(row.get("origins") or []),
                               self._records().get(row["id"]), int(row.get("rev") or 0))
 

@@ -114,6 +114,15 @@ export interface ConnectOptions {
    * a browser process core launched; sent with `hostRole`. Never log it.
    */
   launchNonce?: string;
+  /**
+   * M90 (P3, round 2): the scoped transport token of a browser process core
+   * launched (`SNOWPEA_HOST_TOKEN` in its environment). When set, it is the
+   * hello token on every connect, and a reconnect's endpoint re-resolution
+   * (`resolveEndpoint`, by default daemon.json) may move the port or host but
+   * never replaces it with the daemon token. A `token` equal to this process's
+   * `SNOWPEA_HOST_TOKEN` is kept the same way. Never log it.
+   */
+  hostToken?: string;
 }
 
 /** A JSON-RPC error response. `code` is the protocol's string code. */
@@ -216,6 +225,7 @@ export class Client {
       "host" | "path" | "protocolVersion" | "clientKind" | "clientId" | "instanceId" | "keepAlive" | "locale"
       | "hostRole"
       | "launchNonce"
+      | "hostToken"
     >
   > &
     Pick<
@@ -223,6 +233,7 @@ export class Client {
       "host" | "path" | "protocolVersion" | "clientKind" | "clientId" | "instanceId" | "keepAlive" | "locale"
       | "hostRole"
       | "launchNonce"
+      | "hostToken"
     >;
 
   /** Filled in by the `system.hello` result. */
@@ -240,6 +251,8 @@ export class Client {
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private attempt = 0;
   private isReconnecting = false;
+  /** The launch's scoped token (`hostToken` / `SNOWPEA_HOST_TOKEN`): never replaced. */
+  private readonly scopedToken: string | undefined;
   private readonly reconnectWaiters = new Set<{
     resolve: () => void;
     reject: (err: Error) => void;
@@ -268,7 +281,16 @@ export class Client {
       locale: options.locale,
       hostRole: options.hostRole,
       launchNonce: options.launchNonce,
+      hostToken: options.hostToken,
     };
+    // Round 2: a launch's scoped token survives endpoint re-resolution.
+    const envScoped = typeof process !== "undefined" ? process.env?.SNOWPEA_HOST_TOKEN : undefined;
+    if (options.hostToken) {
+      this.scopedToken = options.hostToken;
+      this.options.token = options.hostToken;
+    } else if (envScoped && options.token === envScoped) {
+      this.scopedToken = envScoped;
+    }
   }
 
   get url(): string {
@@ -607,7 +629,9 @@ export class Client {
             const ep = await this.options.resolveEndpoint();
             if (ep && typeof ep.port === "number" && typeof ep.token === "string") {
               this.options.port = ep.port;
-              this.options.token = ep.token;
+              // A scoped host token stays: the resolver's token (daemon.json's)
+              // would turn a launched host into whatever that token is.
+              if (!this.scopedToken) this.options.token = ep.token;
               if (ep.host) this.options.host = ep.host;
             }
           } catch {

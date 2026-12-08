@@ -171,8 +171,34 @@ async def test_an_in_flight_login_rechecks_the_policy_right_before_it_fills(
 # ---------------------------------------------------------------------------
 
 
+class _Submitter:
+    """A form's submit control (a JS handle of the fake page)."""
+
+    def __init__(self) -> None:
+        self.connected = True
+        self.clicks = 0
+        self.on_click: Any = None
+
+    async def click(self) -> None:
+        self.clicks += 1
+        if self.on_click is not None:
+            await self.on_click()
+
+
+class _Form:
+    def __init__(self, submitter: Any = "default") -> None:
+        self.submitter = _Submitter() if submitter == "default" else submitter
+        self.request_submits = 0
+
+    async def evaluate(self, script: str, arg: Any = None) -> Any:
+        from snowpea_core.jarvis import vault_login as vl
+
+        assert script == getattr(vl, "_REQUEST_SUBMIT_JS", None)
+        self.request_submits += 1
+
+
 class _Handle:
-    def __init__(self, kind: str, name: str, page: Any = None) -> None:
+    def __init__(self, kind: str, name: str, page: Any = None, form: Any = "own") -> None:
         self.facts: dict[str, Any] = {
             "type": kind, "name": name, "ac": "", "visible": True, "enabled": True,
             "action": ORIGIN + "/login", "submitAction": None}
@@ -180,9 +206,28 @@ class _Handle:
         self.pressed: list[str] = []
         self.page = page
         self.on_fill: Any = None
+        self.form = _Form() if form == "own" else form
+        self.connected = True
 
-    async def evaluate(self, _script: str) -> dict[str, Any]:
-        return dict(self.facts)
+    async def evaluate(self, script: str, arg: Any = None) -> Any:
+        from snowpea_core.jarvis import vault_login as vl
+
+        if script == getattr(vl, "_BOUND_JS", None):
+            form, submitter = arg
+            return bool(self.connected and self.form is form and (
+                (submitter is None and form.submitter is None)
+                or (submitter is not None and submitter.connected
+                    and form.submitter is submitter)))
+        return {**self.facts, "hasForm": self.form is not None,
+                "hasSubmitter": self.form is not None and self.form.submitter is not None}
+
+    async def evaluate_handle(self, script: str) -> Any:
+        from snowpea_core.jarvis import vault_login as vl
+
+        if script == getattr(vl, "_FORM_JS", None):
+            return self.form
+        assert script == getattr(vl, "_SUBMITTER_JS", None)
+        return self.form.submitter if self.form is not None else None
 
     async def fill(self, value: str) -> None:
         self.filled.append(value)
@@ -254,6 +299,14 @@ class _Page:
     def set_default_timeout(self, _ms: int) -> None:
         return None
 
+    async def goto(self, url: str, **_: Any) -> None:
+        self.gotos = [*getattr(self, "gotos", []), url]
+        if getattr(self, "on_goto", None) is not None:
+            self.on_goto(url)
+        self.url = url
+        self.frames = [_Frame(url, [])]
+        self.main_frame = self.frames[0]
+
 
 class _Provider:
     def __init__(self, page: _Page) -> None:
@@ -282,7 +335,7 @@ async def test_chromium_fill_and_submit_are_bound_to_the_checked_form() -> None:
     assert password.pressed == [] and user.pressed == []
     password.facts["submitAction"] = ORIGIN + "/session"
     assert (await driver.submit("f1", None, None)) == {"submitted": True}
-    assert password.pressed == ["Enter"]
+    assert password.form.submitter.clicks == 1 and password.pressed == []
     # While the login is submitted, a credential-bearing request to another
     # site (a script's fetch) is blocked; the login's own origin goes on.
     assert page.routes, "no request guard during the submit"
@@ -291,7 +344,7 @@ async def test_chromium_fill_and_submit_are_bound_to_the_checked_form() -> None:
                         _Route("GET", "https://cdn.test/x.png"))
     for route in (evil, own, image):
         await guard(route)
-    assert (evil.done, own.done, image.done) == ("abort", "fallback", "fallback")
+    assert (evil.done, own.done, image.done) == ("abort", "fallback", "abort")
     await driver.check(None)
     await driver.finish()
     assert page.routes == []

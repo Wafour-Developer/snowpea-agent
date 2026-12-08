@@ -2131,21 +2131,17 @@ class GatewayRouter:
         return False
 
     async def _code_reply(self, binding: Binding, message: InboundMessage) -> bool:
-        """A short reply carrying a 4-10 digit code while a login step waits for a
-        code: taken out of the chat (deleted where the bot may), never routed,
-        never answered to the step; the person is pointed to the secure field."""
-        import re
-
+        """A short reply carrying a one-time code (4-10 letters or digits,
+        :func:`login_handoff.looks_like_code`) while a login step waits for a code:
+        taken out of the chat (deleted where the bot may), never routed, never
+        answered to the step; the person is pointed to the secure field."""
         from snowpea_core.jarvis import login_handoff
 
         store = getattr(self.core, "login_handoffs", None)
         if not isinstance(store, login_handoff.HandoffStore):
             return False
         waiting = [s for s in store.list() if s.need.get("kind") == "otp"]
-        text = message.text.strip()
-        if not waiting or len(text) > 40 or len(text.split()) > 4:
-            return False
-        if not re.search(r"(?<![0-9A-Za-z])\d(?:[\s-]?\d){3,9}(?![0-9A-Za-z])", text):
+        if not waiting or not login_handoff.looks_like_code(message.text):
             return False
         message.text = ""
         deleted = await self._delete_inbound(binding, message)

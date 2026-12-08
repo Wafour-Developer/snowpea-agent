@@ -1154,7 +1154,8 @@ async def _create_browser_session(
     if allowance:
         # M90 §9.6.4: the logins this task may use, bound to this task and to the
         # person's request that asked for them; browser_login.  A login the
-        # person's own words in this turn name (handle, label or site) is given
+        # person's own words in this turn name unambiguously (handle, label or exact
+        # host, the name of no other usable login) is given
         # now; any other waits for the person's one-press confirmation
         # (credential_confirm), and so does the task's start.
         from snowpea_core.jarvis import vault_login
@@ -1166,8 +1167,9 @@ async def _create_browser_session(
         message_id = str(user_turn.get("messageId") or "") or None
         words = vault_login.person_words(ctx.session)
         vault = vault_of(core)
-        named = frozenset(cred for cred in allowance
-                          if vault_login.named_in_words(words, vault.find(cred) or {}))
+        eligible = [r for r in vault.list() if vault.usable(r) is None]
+        named = frozenset(cred for cred in allowance if vault_login.named_unambiguously(
+            words, vault.find(cred) or {"id": cred}, eligible))
         unconfirmed = allowance - named
         vault_login.install(session)
         if named:

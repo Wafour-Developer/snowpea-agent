@@ -58,12 +58,17 @@ def refuse_link(path: str | os.PathLike[str]) -> None:
 
 
 def write_atomic(path: str | os.PathLike[str], data: bytes | str, *, mode: int = PRIVATE,
-                 replace_link: bool = False, encoding: str = "utf-8") -> os.stat_result:
+                 replace_link: bool = False, encoding: str = "utf-8",
+                 durable: bool = False) -> os.stat_result:
     """Write ``data`` to ``path`` atomically; returns the written file's ``fstat``.
 
     ``replace_link``: a symbolic link at ``path`` is replaced by the file
     (never written through) — only the tamper guard, which puts its own copy
     back, asks for that.  Otherwise a link there raises :class:`UnsafePath`.
+
+    ``durable``: after the rename, the folder is synced too (POSIX), so the
+    new name survives a power loss and writes ordered by the caller stay in
+    that order on disk (the vault's two files).
     """
     target = Path(os.fspath(path))
     if not replace_link:
@@ -90,6 +95,12 @@ def write_atomic(path: str | os.PathLike[str], data: bytes | str, *, mode: int =
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+    if durable and os.name != "nt":
+        folder = os.open(target.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _CLOEXEC)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
     return info
 
 

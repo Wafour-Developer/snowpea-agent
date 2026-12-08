@@ -234,15 +234,52 @@ def record(home: Path, nonce: str, *, role: str, pid: int, client_id: str | None
             prev = _digest(previous)
             entry["prev"] = prev
             parent = records.get(prev)
-            if parent is not None and parent.get("tokenSha") and "tokenSha" not in entry:
-                entry["tokenSha"] = parent["tokenSha"]
+            if parent is not None:
+                root = _root_of(prev, parent, records)
+                if root:
+                    entry["root"] = root
+                if parent.get("tokenSha") and "tokenSha" not in entry:
+                    entry["tokenSha"] = parent["tokenSha"]
             for key in [k for k, v in records.items() if v.get("prev") == prev]:
                 records.pop(key, None)
         records[_digest(nonce)] = entry
-        if len(records) > MAX_RECORDS:
-            for key in sorted(records, key=lambda k: records[k].get("at", 0))[:-MAX_RECORDS]:
-                records.pop(key, None)
+        _cap(records)
         _write(home, records)
+
+
+def _cap(records: dict[str, dict[str, Any]]) -> None:
+    """At most :data:`MAX_RECORDS`, the oldest dropped first."""
+    if len(records) > MAX_RECORDS:
+        for key in sorted(records, key=lambda k: records[k].get("at", 0))[:-MAX_RECORDS]:
+            records.pop(key, None)
+
+
+def _root_of(key: str, rec: dict[str, Any], records: dict[str, dict[str, Any]]) -> str | None:
+    """The immutable id (digest) of the launch nonce ``rec`` descends from.
+
+    A launch record is its own root.  A successor carries ``root`` from the
+    moment it is recorded (round 2); a record written before that has none and
+    is matched to the launch record of the same process (pid + start time).
+    """
+    if rec.get("launch"):
+        return key
+    root = rec.get("root")
+    if isinstance(root, str) and root:
+        return root
+    for other, cand in records.items():
+        if (cand.get("launch") and cand.get("pid") == rec.get("pid")
+                and cand.get("start") == rec.get("start")):
+            return other
+    return None
+
+
+def _same_launch(rec: dict[str, Any], root: str | None, launch: dict[str, Any] | None,
+                 key: str, records: dict[str, dict[str, Any]]) -> bool:
+    """``rec`` (stored under ``key``) belongs to the launch whose root is ``root``."""
+    if root is not None and _root_of(key, rec, records) == root:
+        return True
+    return (launch is not None and rec.get("pid") == launch.get("pid")
+            and rec.get("start") == launch.get("start"))
 
 
 def _prune(records: dict[str, dict[str, Any]],
@@ -261,14 +298,34 @@ def verify(home: Path, nonce: str | None, *, client_id: str | None = None,
     """The role a hello's nonce grants, or ``None`` (a plain host).
 
     Valid while the launched process lives, for any number of connects.  Every
-    record is compared (constant time per comparison, no early exit).  A
-    record whose process is gone is dropped.
+    record is compared (constant time per comparison, no early exit).
+
+    Read-only (round 2, Medium): checking a nonce never changes the chain, so
+    a hello refused by a later check (client id, peer, live connection, scoped
+    token) cannot disturb the genuine host's next reconnect.  The rotation is
+    :func:`commit`, called once every check passed.  The one write here drops
+    a record whose process is gone, which nobody can use any more.
     """
+    found = _lookup(home, nonce, start_of, drop_dead=True)
+    if found is None:
+        return None
+    _key, rec = found
+    return _grant(rec, client_id)
+
+
+def _lookup(home: Path, nonce: str | None, start_of: Callable[[int], str | None], *,
+            drop_dead: bool = False, records: dict[str, dict[str, Any]] | None = None
+            ) -> tuple[str, dict[str, Any]] | None:
+    """The live record of ``nonce`` (constant-time over every record)."""
     if not nonce or not isinstance(nonce, str) or not NONCE_RE.match(nonce):
         return None
     digest = _digest(nonce)
-    with _LOCK:
-        records = _read(home)
+    locked = records is None
+    if locked:
+        _LOCK.acquire()
+    try:
+        if records is None:
+            records = _read(home)
         match: tuple[str, dict[str, Any]] | None = None
         for key, rec in records.items():
             if hmac.compare_digest(key, digest):
@@ -278,42 +335,88 @@ def verify(home: Path, nonce: str | None, *, client_id: str | None = None,
         key, rec = match
         pid = rec.get("pid")
         if not isinstance(pid, int) or not rec.get("start") or start_of(pid) != rec["start"]:
-            records.pop(key, None)
-            with contextlib.suppress(OSError):
-                _write(home, _prune(records, start_of))
-            return None
-        prev = rec.get("prev")
-        if prev:
-            # The successor is in use.  An intermediate nonce it replaced grants
-            # nothing now; the launch nonce itself (the root, which the browser
-            # still holds for a host restart) is only "superseded": the caller
-            # grants it again only while no connection of that launch is live.
-            replaced = records.get(prev)
-            if replaced is not None and replaced.get("prev"):
-                records.pop(prev, None)
-            elif replaced is not None:
-                records[prev] = {**replaced, "superseded": True}
-            records[key] = {k: v for k, v in rec.items() if k != "prev"}
-            with contextlib.suppress(OSError):
-                _write(home, records)
-        elif rec.get("launch"):
-            # The launch nonce again (a host restart): the chain rotated from it
-            # before is dropped, so only what is issued from now on works.
-            stale = [k for k, v in records.items() if k != key and v.get("pid") == pid]
-            for other in stale:
-                records.pop(other, None)
-            if stale:
+            if drop_dead:
+                records.pop(key, None)
                 with contextlib.suppress(OSError):
-                    _write(home, records)
+                    _write(home, _prune(records, start_of))
+            return None
+        return key, rec
+    finally:
+        if locked:
+            _LOCK.release()
+
+
+def _grant(rec: dict[str, Any], client_id: str | None) -> LaunchRecord | None:
     if rec.get("role") not in ROLES:
         return None
     expected = rec.get("clientId")
     if expected and client_id != expected:
         return None
     return LaunchRecord(role=str(rec["role"]), profile_key=rec.get("profileKey"),
-                        client_id=expected, pid=pid, superseded=bool(rec.get("superseded")),
+                        client_id=expected, pid=int(rec["pid"]),
+                        superseded=bool(rec.get("superseded")),
                         token_sha=rec.get("tokenSha") if isinstance(rec.get("tokenSha"), str)
                         else None)
+
+
+def commit(home: Path, nonce: str, successor: str, *, client_id: str | None = None,
+           start_of: Callable[[int], str | None] = process_start) -> LaunchRecord | None:
+    """Rotate after a hello passed every check: ``nonce`` is in use, ``successor``
+    (handed to that connection only) is its reconnect credential.
+
+    Atomic (one locked read-modify-write).  ``nonce`` is looked up again and
+    must still grant the same thing (``None`` otherwise: nothing changed and
+    the hello gets no role).  Then, for that launch (round 2, Medium):
+
+    - the launch nonce (root) keeps its immutable id; used again (a host
+      restart) it drops every other record of the launch;
+    - a successor in use deletes every other non-root record of the launch
+      (each one is consumed or an unused sibling) and marks the root
+      "superseded" (granted again only while no connection of the launch is
+      live: :func:`snowpea_core.server.host_handlers.role_grant`);
+    - ``successor`` is recorded with the launch's root, role, client id,
+      profile and scoped token.
+
+    So a launch holds at most three records (root, the nonce in use, its
+    successor) and never pushes another launch out of :data:`MAX_RECORDS`.
+    """
+    if not NONCE_RE.match(successor or ""):
+        raise ValueError("not a launch nonce")
+    with _LOCK:
+        records = _prune(_read(home), start_of)
+        found = _lookup(home, nonce, start_of, records=records)
+        if found is None:
+            return None
+        key, rec = found
+        granted = _grant(rec, client_id)
+        if granted is None:
+            return None
+        root = _root_of(key, rec, records)
+        launch = records.get(root) if root else None
+        if launch is None and rec.get("launch"):
+            launch = rec
+        for other in list(records):
+            if other in (key, root):
+                continue
+            if _same_launch(records[other], root, launch or rec, other, records):
+                records.pop(other, None)
+        if not rec.get("launch"):
+            if root and root in records:
+                records[root] = {**records[root], "superseded": True}
+            records[key] = {k: v for k, v in rec.items() if k != "prev"}
+        entry: dict[str, Any] = {
+            "role": rec["role"], "profileKey": rec.get("profileKey"),
+            "clientId": rec.get("clientId"), "pid": rec["pid"], "start": rec["start"],
+            "at": int(time.time()), "prev": key,
+        }
+        if root:
+            entry["root"] = root
+        if isinstance(rec.get("tokenSha"), str):
+            entry["tokenSha"] = rec["tokenSha"]
+        records[_digest(successor)] = entry
+        _cap(records)
+        _write(home, records)
+        return granted
 
 
 # ---------------------------------------------------------------------------

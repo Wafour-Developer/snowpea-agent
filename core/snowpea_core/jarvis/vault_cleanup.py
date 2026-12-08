@@ -58,7 +58,7 @@ def _write(home: Path, rows: list[dict[str, Any]]) -> None:
     target = path(home)
     target.parent.mkdir(parents=True, exist_ok=True)
     write_atomic(target, json.dumps({"version": 1, "pending": rows[-MAX_ENTRIES:]},
-                                    indent=1) + "\n", mode=0o600)
+                                    indent=1) + "\n", mode=0o600, durable=True)
 
 
 def pending(home: Path) -> list[str]:
@@ -155,43 +155,72 @@ async def clear_chromium(context: Any, origins: list[str]) -> bool:
     return ok
 
 
-async def on_instance_ready(core: Any, inst: Any) -> None:
-    """A snowpea browser instance is up: forget what it still owes first."""
+class CleanupOwed(Exception):
+    """A profile still owes a revoked login's logout: it is not handed out."""
+
+
+async def on_instance_ready(core: Any, inst: Any) -> bool:
+    """A snowpea browser instance is up: forget what it still owes first.
+    ``False`` when it owes a logout it could not do (the caller does not hand
+    the browser out; the next start tries again)."""
     from snowpea_core.tools.host_tools import HOST_TOOLS
 
     home = Path(core.paths.home)
     profile = profile_id(inst.role, inst.key)
     origins = todo_for(home, profile)
     if not origins:
-        return
+        return True
     conn = HOST_TOOLS.connection(inst.surface) if inst.surface else None
     if conn is None or getattr(conn, "closed", False):
-        return
+        return False
     if await forget_on_host(conn, origins):
         done(home, profile, origins)
+        return True
+    return False
 
 
 def chromium_opener(core: Any) -> Any:
-    """The fallback's opener for Jarvis's persistent profile (see the module doc)."""
+    """The fallback's opener for Jarvis's persistent profile (see the module doc):
+    raises :class:`CleanupOwed` when an owed logout could not be done, so the
+    profile is not used."""
 
     async def opener(context: Any) -> None:
         home = Path(core.paths.home)
         origins = todo_for(home, "chromium")
-        if origins and await clear_chromium(context, origins):
-            done(home, "chromium", origins)
+        if not origins:
+            return
+        if not await clear_chromium(context, origins):
+            raise CleanupOwed("a revoked login's cookies could not be cleared")
+        done(home, "chromium", origins)
 
     return opener
 
 
+def intend(core: Any, origins: list[str]) -> None:
+    """Journal the logout of ``origins`` in every existing profile, durably, BEFORE
+    the credential is revoked (review round 2: a crash between the two left
+    signed-in profiles with no retry)."""
+    home = Path(core.paths.home)
+    record(home, origins, profiles(home))
+
+
+def withdraw(core: Any, origins: list[str]) -> None:
+    """The revoke did not happen: the journalled logout is not owed."""
+    home = Path(core.paths.home)
+    for profile in profiles(home):
+        done(home, profile, origins)
+
+
 async def logout(core: Any, origins: list[str]) -> bool:
-    """Forget ``origins`` everywhere now; what cannot be done now is recorded.
-    ``True`` when every profile forgot them now."""
+    """Forget ``origins`` now in every profile that is running; the journal
+    (:func:`intend`) keeps the rest for each profile's next start.
+    ``True`` when nothing is owed any more."""
     from snowpea_core import browser_agents
     from snowpea_core.tools import browser_providers
     from snowpea_core.tools.host_tools import HOST_TOOLS
 
     home = Path(core.paths.home)
-    todo = profiles(home)
+    record(home, origins, profiles(home))  # idempotent; for a caller without intend()
     service = browser_agents.service_of(core)
     for inst in list(service.instances.values()):
         if not inst.alive or inst.state != "ready" or not inst.surface:
@@ -199,18 +228,16 @@ async def logout(core: Any, origins: list[str]) -> bool:
         conn = HOST_TOOLS.connection(inst.surface)
         if conn is None or getattr(conn, "closed", False):
             continue
-        profile = profile_id(inst.role, inst.key)
         if await forget_on_host(conn, origins):
-            todo = [p for p in todo if p != profile]
+            done(home, profile_id(inst.role, inst.key), origins)
     provider = browser_providers.get("local_chromium")
     live = getattr(provider, "_persistent", {}) or {}
     context = live.get(str(browser_agents.chromium_profile_dir(home)))
     if context is not None and await clear_chromium(context, origins):
-        todo = [p for p in todo if p != "chromium"]
-    if todo:
-        record(home, origins, todo)
-        return False
-    return True
+        done(home, "chromium", origins)
+    owed = set(pending(home))
+    return not any(o in owed for o in origins)
 
 
-__all__ = ["chromium_opener", "logout", "on_instance_ready", "pending", "record"]
+__all__ = ["CleanupOwed", "chromium_opener", "intend", "logout", "on_instance_ready",
+           "pending", "record", "withdraw"]

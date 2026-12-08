@@ -199,9 +199,18 @@ async def vault_revoke_handler(conn: RpcConnection, params: Any, core: Core
     hook_events(core)
     if _remote(conn):
         await _remote_change(conn, core, params.reauth, "revoking a login")
+    from snowpea_core.jarvis import vault_cleanup
+
+    found = vault_of(core).find(params.id) if params.logout else None
+    origins = list((found or {}).get("origins") or [])
+    if origins:
+        # The logout is journalled before the credential goes (review round 2).
+        vault_cleanup.intend(core, origins)
     try:
         row = vault_of(core).revoke(params.id)
     except VaultError as exc:
+        if origins:
+            vault_cleanup.withdraw(core, origins)
         raise _rpc(exc) from None
     _ledger(core, "revoked", row, conn)
     out: dict[str, Any] = {"credential": row}
