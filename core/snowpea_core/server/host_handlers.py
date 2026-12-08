@@ -840,6 +840,13 @@ async def session_steer_handler(
         agent_loop.note_caller(session, session.current_turn or "", who)
         # 0.2.91: the person typing here now is who the turn asks from now on.
         agent_loop.note_asker(core, session, who)
+        from snowpea_core.jarvis import secret_scrub
+
+        # M90 §4.1: a secret steered into Jarvis's running turn is removed before it is queued.
+        text, removed = secret_scrub.scrub_text_for(session, text)
+        if removed:
+            text = f"{text}\n\n{secret_scrub.model_note(removed)}"
+            secret_scrub.record(core, removed)
         session.rpc_steers.append(text)
         session.user_waiting.set()
         return SessionSteerResult(ok=True, started=False)

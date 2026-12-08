@@ -55,12 +55,28 @@ class Rule:
 
     what: str
     pattern: re.Pattern[str]
-    #: The group holding the value to replace; ``None``: the whole match.
-    group: int | None = None
+    #: Named groups holding the value to replace (the one that matched); empty: the
+    #: whole match.
+    groups: tuple[str, ...] = ()
+    #: A named value is removed only when it looks like a secret (not prose).
+    named: bool = False
 
 
-#: Values that are a reference or a placeholder, not a secret.
-_NOT_A_VALUE = re.compile(r"^(?:\$|<|\{|x{3,}|\*{3,}|\.{3,})", re.IGNORECASE)
+#: A reference or a placeholder as a whole value, not a secret (matched exactly, so
+#: ``$realsecret`` or ``xxxreal`` is still removed).
+_NOT_A_VALUE = re.compile(
+    r"^(?:(?-i:\$\{[A-Z_][A-Z0-9_]*\}|\$[A-Z_][A-Z0-9_]*)|<[^<>\s]*>|x{3,}|\*{3,}|\.{3,}"
+    r"|\[removed:[^\]]*\])$",
+    re.IGNORECASE,
+)
+
+
+def looks_like_secret(value: str) -> bool:
+    """A value next to a secret's name that is not plain prose (``optional``, ``required``):
+    it has no whitespace and a digit, a symbol or enough length to be random."""
+    if re.search(r"\s", value) or len(value) < 6:
+        return False
+    return bool(re.search(r"[0-9_\-/+=~]", value)) or len(value) >= 20
 
 
 def _secret_names() -> list[str]:
@@ -81,10 +97,12 @@ def _build() -> tuple[Rule, ...]:
         Rule(
             "client secret",
             re.compile(
-                rf"(?i)(?<![A-Za-z0-9_])(?:{named})[\"']?\s*[:=]\s*[\"']?"
-                r"(?P<value>[^\s\"',;{}\[\]]{6,})",
+                rf"(?i)(?<![A-Za-z0-9_])(?:{named})[\"']?\s*[:=]\s*"
+                r"(?:\"(?P<dq>[^\"\n]{6,}?)\"|'(?P<sq>[^'\n]{6,}?)'"
+                r"|(?P<bare>\$\{[^}\s]*\}|[^\s\"',;{}\[\]]{6,}))",
             ),
-            group=1,
+            groups=("dq", "sq", "bare"),
+            named=True,
         ),
         Rule("Google client secret", re.compile(r"\bGOCSPX-[A-Za-z0-9_-]{8,}")),
         Rule(
@@ -115,16 +133,18 @@ def scrub(text: str | None) -> Scrubbed:
     for rule in RULES:
 
         def swap(match: re.Match[str], rule: Rule = rule) -> str:
-            value = match.group(rule.group) if rule.group is not None else match.group(0)
-            if _NOT_A_VALUE.match(value) or value.startswith("[removed:"):
+            name = next((g for g in rule.groups if match.group(g) is not None), None)
+            value = match.group(name) if name else match.group(0)
+            if _NOT_A_VALUE.match(value) or (rule.named and not looks_like_secret(value)):
                 return match.group(0)
             if rule.what not in found:
                 found.append(rule.what)
             mark = MARK.format(what=rule.what)
-            if rule.group is None:
+            if name is None:
                 return mark
-            start = match.start(rule.group) - match.start(0)
-            return match.group(0)[:start] + mark
+            whole = match.group(0)
+            start, end = match.start(name) - match.start(0), match.end(name) - match.start(0)
+            return whole[:start] + mark + whole[end:]
 
         body = rule.pattern.sub(swap, body)
     return Scrubbed(body, tuple(found))
@@ -144,6 +164,15 @@ def model_note(found: tuple[str, ...]) -> str:
 
 def is_jarvis(session: Any) -> bool:
     return getattr(session, "role", None) == "jarvis"
+
+
+def scrub_text_for(session: Any, text: str) -> tuple[str, tuple[str, ...]]:
+    """``text`` as the Jarvis session may keep or be sent it, with what was removed
+    (any other session: unchanged).  The note for the model is the caller's to add."""
+    if not is_jarvis(session):
+        return text, ()
+    clean = scrub(text)
+    return clean.text, clean.found
 
 
 def scrub_prompt(text: str, model_text: str) -> tuple[str, str, tuple[str, ...]]:

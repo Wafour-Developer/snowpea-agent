@@ -196,8 +196,11 @@ async def ask_user(
 
         from snowpea_core.jarvis import secret_scrub
 
+        # The queue scrubbed them already (before the record and the surfaces); this
+        # is the second layer, and ``answer.removed`` says what the first removed.
         cleaned = []
         for answer in answers:
+            removed = tuple(dict.fromkeys((*removed, *getattr(answer, "removed", ()))))
             clean = secret_scrub.scrub(answer.text)
             if clean.found:
                 removed = tuple(dict.fromkeys((*removed, *clean.found)))

@@ -21,7 +21,7 @@ import asyncio
 import contextlib
 import logging
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from snowpea_core.config.settings import Settings
@@ -70,6 +70,9 @@ class Answer:
     #: The checked answerer's connection kind (``person_gate.connection_kind``):
     #: a remote web login's answer keeps ``web.remote.maxMode`` (review 7).
     person_kind: str | None = None
+    #: What a Jarvis question's answer had removed before anything kept or sent it
+    #: (M90 ``secret_scrub``): ``("Google client secret",)``.
+    removed: tuple[str, ...] = ()
 
     @property
     def answered(self) -> bool:
@@ -262,6 +265,9 @@ class QuestionQueue:
                     await entry.task
         if not self.count(session.id):
             await self._announce_status(session.id, "running", host)
+        # M90 §4.1: a secret typed into Jarvis's question never reaches the record, the
+        # surfaces or the model (a selected label too: the wire takes any string).
+        answers = [_scrubbed(session, answer) for answer in answers]
         await self._resolve(request, answers)
         padded = _padded(answers, len(questions))
         await self._record(session.id, event_builders.question_answered(
@@ -490,6 +496,28 @@ class QuestionQueue:
         tell = getattr(self.hub, "tell_observers", None)
         if tell is not None:
             await tell("question.resolved", {"requestId": request.requestId, "by": by})
+
+
+def _scrubbed(session: Any, answer: Answer) -> Answer:
+    """``answer`` with pasted secrets removed when the question is Jarvis's."""
+    from snowpea_core.jarvis import secret_scrub
+
+    if not secret_scrub.is_jarvis(session):
+        return answer
+    removed: list[str] = []
+    text = answer.text
+    if text:
+        text, found = secret_scrub.scrub_text_for(session, text)
+        removed.extend(found)
+    selected = []
+    for label in answer.selected:
+        label, found = secret_scrub.scrub_text_for(session, label)
+        removed.extend(found)
+        selected.append(label)
+    if not removed:
+        return answer
+    return replace(answer, text=text, selected=selected,
+                   removed=tuple(dict.fromkeys((*answer.removed, *removed))))
 
 
 def person_refusal(conn: Any, session: Any, actor: str | None, *, by: str = "") -> str | None:

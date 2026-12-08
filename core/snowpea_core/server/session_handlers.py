@@ -930,6 +930,15 @@ async def session_prompt_handler(
             ),
             refs=[*prepared.refs, *page_refs],
         )
+    if getattr(session, "role", None) == "jarvis" and rendered_pages:
+        # M90 §4.1: a page attached after the prompt was prepared is model input too.
+        from snowpea_core.jarvis import secret_scrub
+
+        model_text, removed = secret_scrub.scrub_text_for(session, prepared.model_text)
+        if removed:
+            prepared = replace(
+                prepared, model_text=f"{model_text}\n\n{secret_scrub.model_note(removed)}")
+            secret_scrub.record(core, removed)
     # No marker is added to the text: the turn's content blocks carry one per
     # attachment (``[image: shot.png]``), so history, resume and a text-only
     # model all see it without the prompt being rewritten here.

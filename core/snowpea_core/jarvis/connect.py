@@ -142,9 +142,11 @@ async def signed_in(core: Core, preset: str) -> bool:
     when its sign-in cannot be read)."""
     from snowpea_core.jarvis import presets
 
-    if preset not in presets.load_book(core):
-        return False
-    result = await presets.check(core, preset)
+    return signed_in_from(await presets.check(core, preset))
+
+
+def signed_in_from(result: Any) -> bool:
+    """:func:`signed_in` from one ``mcp.preset.check`` result (one check, one answer)."""
     rows = list(result.servers or [])
     return bool(result.applied and rows and all(
         row.authenticated is True or (row.authenticated is None and row.connected)
@@ -294,7 +296,7 @@ async def connect_status(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
                 f"{server.server}: {'connected' if server.connected else 'not connected'}, "
                 f"{server.detail}{account}")
         text = f"{row['id']}: applied\n" + "\n".join(lines)
-    ok = await signed_in(service.core, row["id"])
+    ok = signed_in_from(result)
     text += f"\nsigned in: {'yes' if ok else 'no'}"
     if args.get("guide"):
         text += "\n\n" + guide_text(load_guide(row["id"], _locale(args)))

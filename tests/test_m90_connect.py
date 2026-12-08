@@ -484,6 +484,129 @@ async def test_the_onboarding_step_names_tools_jarvis_really_has(rig: Rig) -> No
     assert "Use: connect_propose, connect_status." in state.output
 
 
+# -- P2 review #3 / #15: scrub before anything is recorded, emitted or sent ----------------------
+
+
+def test_scrub_leaves_prose_alone_and_matches_placeholders_exactly() -> None:
+    from snowpea_core.jarvis.secret_scrub import scrub
+
+    for prose in ("client_secret: optional", "client_secret: required", "the client_secret = unset",
+                  'client_secret: "not set yet"', "GOOGLE_OAUTH_CLIENT_SECRET: your own value"):
+        assert scrub(prose).text == prose and not scrub(prose), prose
+    # A placeholder is exempt only as a whole; text that merely starts like one is not.
+    for kept in ("client_secret=${MY_SECRET_NAME}", "client_secret=<your-secret>",
+                 "client_secret=xxxxxxxx", "client_secret=********"):
+        assert scrub(kept).text == kept, kept
+    for leaked in ("client_secret=$realSecret12345", "client_secret=<abc123def456",
+                   "client_secret=xxxreal12345"):
+        assert "12345" not in scrub(leaked).text and "123def456" not in scrub(leaked).text, leaked
+    # A quoted value is removed whole, separators and all.
+    got = scrub('{"client_secret": "ab1,cd2;ef3]gh4"} and client_secret: \'zz9;yy8,xx7\'')
+    assert "ab1" not in got.text and "gh4" not in got.text and "zz9" not in got.text
+    assert "xx7" not in got.text and got.text.count("[removed: client secret]") == 2
+    assert got.text.endswith("'")
+
+
+async def _answer_ask_user(rig: Rig, answer: list[dict[str, Any]]) -> Any:
+    jarvis = rig.turn("system")
+    ctx = ToolContext(session=jarvis, core=rig.core, backend=None)  # type: ignore[arg-type]
+    ask = asyncio.ensure_future(jarvis.session_tools["ask_user"].run(ctx, {
+        "question": "What is the client secret?", "options": [{"label": "Yes"},
+                                                              {"label": "No"}]}))
+    for _ in range(int(TIMEOUT / 0.02)):
+        listed = rig.core.questions.list(rig.service.session_id)
+        if listed:
+            break
+        await asyncio.sleep(0.02)
+    await rig.core.questions.respond(listed[0].requestId, answer, by="tui-s", conn=_person())
+    return await asyncio.wait_for(ask, TIMEOUT)
+
+
+async def test_a_secret_answer_is_removed_before_the_record_the_surfaces_and_the_disk(
+        rig: Rig) -> None:
+    await rig.jarvis_on()
+    seen: list[str] = []
+    hub = rig.core.questions.hub
+    emit, notify = hub.emit_event, rig.core.hub.notify
+
+    async def spy_emit(session_id: str, event: Any) -> Any:
+        seen.append(repr(event))
+        return await emit(session_id, event)
+
+    async def spy_notify(method: str, params: Any = None, **kw: Any) -> Any:
+        seen.append(f"{method} {params!r}")
+        return await notify(method, params, **kw)
+
+    hub.emit_event = spy_emit  # type: ignore[method-assign]
+    rig.core.hub.notify = spy_notify  # type: ignore[method-assign]
+    # The wire takes any string as a "selected" label, so a secret can ride there too.
+    result = await _answer_ask_user(
+        rig, [{"selected": [f"GOOGLE_OAUTH_CLIENT_SECRET={SECRET}"], "text": f"it is {SECRET}"}])
+    assert result.ok
+    blob = "\n".join(seen) + f"\n{result.output}\n{result.meta}\n{rig.everything_on_disk()}"
+    assert SECRET not in blob
+    assert any("question.answered" in line or "QuestionAnswered" in line for line in seen)
+    assert "[removed:" in result.output and "settings window" in result.output
+
+
+async def test_a_secret_steered_into_a_running_jarvis_turn_is_removed(
+        rig: Rig, http: aiohttp.ClientSession) -> None:
+    session = await rig.jarvis_on()
+    client = await connect(http, rig.daemon)
+    session.current_turn = "t-running"  # a turn is running: the steer is queued, not prompted
+    try:
+        await client.ok("session.steer", {"sessionId": session.id,
+                                          "text": f"use this: {SECRET}"})
+        queued = "\n".join(session.rpc_steers)
+    finally:
+        session.current_turn = None
+    assert SECRET not in queued and "[removed: Google client secret]" in queued
+    assert "settings window" in queued
+
+
+async def test_a_secret_in_an_attached_page_is_removed_before_the_model(
+        rig: Rig, http: aiohttp.ClientSession) -> None:
+    session = await rig.jarvis_on()
+    client = await connect(http, rig.daemon)
+    await client.ok("session.prompt", {
+        "sessionId": session.id, "text": "read this",
+        "attachments": [{"kind": "page", "url": "https://example.com/x", "title": "x",
+                         "snapshot": f"client_secret = {SECRET}"}]})
+    await rig.wait_for_model()
+    assert all(SECRET not in call for call in rig.model.calls)
+    assert any("[removed:" in call for call in rig.model.calls)
+
+
+async def test_connect_status_asks_for_the_check_once(rig: Rig) -> None:
+    from snowpea_core.jarvis import presets
+
+    await rig.jarvis_on()
+    calls: list[str] = []
+
+    async def check(_core: Any, preset_id: str) -> Any:
+        calls.append(preset_id)
+        return protocol.McpPresetCheckResult(id=preset_id, applied=True, servers=[
+            protocol.McpPresetServerCheck(server="google-gmail", connected=True,
+                                          authenticated=True, detail="signed in")])
+
+    real = presets.check
+    presets.check = check  # type: ignore[assignment]
+    try:
+        got = await rig.tool("connect_status", {"preset": "google"})
+    finally:
+        presets.check = real  # type: ignore[assignment]
+    assert got.ok and got.meta["signedIn"] is True and calls == ["google"]
+
+
+def test_the_guide_does_not_promise_what_the_integration_cannot_do() -> None:
+    from snowpea_core.jarvis import connect as jc
+
+    for language in ("en", "ko"):
+        text = jc.guide_text(jc.load_guide("google", language))
+        assert "partly masked" not in text and "일부 가림" not in text
+        assert "does not keep it" not in text and "저장하지 않습니다" not in text
+
+
 # -- the wire ----------------------------------------------------------------------------
 
 

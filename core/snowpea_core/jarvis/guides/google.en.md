@@ -32,7 +32,7 @@ Open https://console.cloud.google.com/apis/credentials, choose "Create credentia
 
 The redirect snowpea uses when you sign in on your PC (the snowpea desktop app, the terminal app, or snowpea web opened on the PC itself) is `{loopback_redirect}`. The port is a free one that your computer picks each time you press Connect, which is why Google's Desktop app type is the right one: it accepts any port on 127.0.0.1.
 
-If you open snowpea web from a different computer, snowpea would instead use `{remote_redirect}` on that web address. A Desktop app client does not accept that address, and a remote web login cannot finish this sign-in anyway. Do the connect on the PC where snowpea runs.
+If you open snowpea web from a different computer, the web page normally asks for `{remote_redirect}` on the address you opened it at instead. A Desktop app client does not accept that address, and a remote web login cannot finish this sign-in anyway. Do the connect on the PC where snowpea runs.
 
 When Google shows the client ID and the client secret, keep that window open. Do not copy them into this chat.
 
@@ -40,8 +40,8 @@ When Google shows the client ID and the client secret, keep that window open. Do
 
 This step has to be done at your PC. Open **{settings_path}** in the snowpea app. Paste the client ID and the client secret there, then press Connect. snowpea saves the secret in its own credential store, adds the Gmail and Calendar servers, and opens Google's sign-in in your browser. Sign in with the account you added as a test user and allow the access Google lists.
 
-Never type the client ID or the client secret into a chat. If you paste one here by mistake, snowpea removes it before I see it and does not keep it, but the message may stay in the chat history of Telegram or Discord, so delete that message there.
+Never type the client ID or the client secret into a chat. If you paste one here by mistake, snowpea removes it before I see it and before it is saved in this conversation. Copies can still exist where you typed it: the chat history of Telegram or Discord, the app's input box, your clipboard. Delete them there, and if the secret was ever shown outside the settings window, create a new one in Google.
 
 ## 6. Check that it worked
 
-Tell me when you are done and I will check the sign-in. I will report which of Gmail and Calendar are signed in and the account, partly masked. Reading mail and the calendar then runs without asking; drafting, labelling and every calendar change still ask you first.
+Tell me when you are done and I will check the sign-in. I will report which of Gmail and Calendar are signed in. Google's sign-in does not tell snowpea the account name, so I will not name one. Reading mail and the calendar then runs without asking; drafting, labelling and every calendar change still ask you first.
