@@ -934,6 +934,8 @@ REMOTE_LOGIN_ALLOWED: frozenset[str] = REMOTE_LOGIN_METHODS | frozenset({
     "guidelines.get",
     # M90 §3: Jarvis's proposal history (answered through approval.respond).
     "jarvis.proposal.list",
+    # M90 §2: Jarvis's setup steps (none applies a setting; the proposals do).
+    "jarvis.onboarding.get", "jarvis.onboarding.restart", "jarvis.onboarding.set",
     # external CLIs (the external manager's own trust and ownership rules apply)
     "external.clis", "external.list", "external.get", "external.read", "external.open",
     "external.send", "external.setMode", "external.interrupt", "external.create",

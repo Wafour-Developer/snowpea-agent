@@ -1034,6 +1034,11 @@ def build_dispatcher(core: Core) -> RpcDispatcher:
     from snowpea_core.server.jarvis_proposal_handlers import register_jarvis_proposal_handlers
 
     register_jarvis_proposal_handlers(dispatcher)
+    from snowpea_core.server.jarvis_onboarding_handlers import (
+        register_jarvis_onboarding_handlers,
+    )
+
+    register_jarvis_onboarding_handlers(dispatcher)
     dispatcher.register("provider.configure", provider_configure_handler)
     dispatcher.register("provider.remove", provider_remove_handler)
     dispatcher.register("provider.loginWeb", provider_login_web_handler)

@@ -337,6 +337,15 @@ class QuestionQueue:
                     ])
                 return
             answers = _answers_from(reply.get("answers"), by="origin")
+            if entry.private and not request.personOnly:
+                # M90 §2: a private question's answer from the asking surface
+                # counts as the person's only when that surface is a person's.
+                actor = reply.get("actor") if isinstance(reply, dict) else None
+                checked = person_refusal(entry.origin_conn, entry.session,
+                                         actor if isinstance(actor, str) else None,
+                                         by="origin") is None
+                for answer in answers:
+                    answer.person = checked
             if request.personOnly:
                 actor = reply.get("actor") if isinstance(reply, dict) else None
                 why = person_refusal(entry.origin_conn, entry.session,
@@ -423,6 +432,7 @@ class QuestionQueue:
         *,
         conn: Any = None,
         actor: str | None = None,
+        bound_person: bool = False,
     ) -> bool:
         """Resolve a pending question (``question.respond``); False when it already was.
 
@@ -430,6 +440,12 @@ class QuestionQueue:
         approval, it carries no authority.  A ``personOnly`` one (a mode picker)
         only a person: refused with ``jarvis_person_only`` (``details.reason:
         "mode_raise"`` for ``kind: "mode"``), and the card stays.
+
+        A ``private`` one (M90 §2, Jarvis's setup questions) is answered as
+        before, but its answers carry ``person`` only when the answerer was
+        checked as the person: a person's connection (:func:`person_refusal`),
+        or the messenger's bound person (``bound_person``, set by the gateway).
+        Nothing is refused for it.
         """
         entry = self._pending.get(request_id)
         if entry is None:
@@ -447,6 +463,12 @@ class QuestionQueue:
                      "kind": entry.request.kind},
                 )
             person = True
+        elif entry.private:
+            if by.startswith("gateway:"):
+                person = bool(bound_person)
+            else:
+                person = conn is not None and person_refusal(
+                    conn, entry.session, actor, by=by) is None
         if entry.future.done():
             return False
         count = len(entry.request.questions)

@@ -255,6 +255,10 @@ PERSON_METHODS: dict[str, bool] = {
     "guidelines.set": True,
     # M90 §3: people read Jarvis's proposal history (a remote web login too).
     "jarvis.proposal.list": False,
+    # M90 §2: Jarvis's setup steps are the person's (a remote web login too).
+    "jarvis.onboarding.get": False,
+    "jarvis.onboarding.restart": False,
+    "jarvis.onboarding.set": False,
     # Remote web access (1.54.0): who may reach this machine from elsewhere and
     # with what — a local person's only (a remote login may not widen its own door).
     "web.remote.status": True,

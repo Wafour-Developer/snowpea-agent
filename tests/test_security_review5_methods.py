@@ -153,6 +153,8 @@ TABLE: dict[str, tuple[str, ...]] = {
         "guidelines.get",
         # M90 §3: people read Jarvis's proposal history (a remote login too).
         "jarvis.proposal.list",
+        # M90 §2: Jarvis's setup steps are the person's (a remote login too).
+        "jarvis.onboarding.get", "jarvis.onboarding.restart", "jarvis.onboarding.set",
     ),
     # A local person only.
     "ynnnnn": (

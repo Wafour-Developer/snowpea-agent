@@ -3327,6 +3327,98 @@ export interface JarvisLedgerResult {
   nextBefore?: string | null;
 }
 
+/** `jarvis.onboarding.get` params. Jarvis setup (M90 §2, capability jarvisOnboarding): every step and its state from $SNOWPEA_HOME/jarvis/onboarding.json, with the conditions checked now (a step whose condition holds becomes 'done' by itself). People only; a remote web login too. */
+export type JarvisOnboardingGetParams = Record<string, unknown>;
+
+/** `jarvis.onboarding.get` result. */
+export interface JarvisOnboardingGetResult {
+  /** 'later' steps whose remindAfter has passed (Jarvis may bring them up). */
+  due?: ("projects" | "messenger" | "google" | "briefing" | "browser" | "notify")[];
+  /** When no step was pending any more (UTC ISO); null while open. */
+  finishedAt?: string | null;
+  /** The step Jarvis asks about next; null when none is pending. */
+  next?: "projects" | "messenger" | "google" | "briefing" | "browser" | "notify" | null;
+  /** When setup first started (UTC ISO). */
+  startedAt?: string | null;
+  /** Step name -> its state, in setup order. */
+  steps?: Record<string, {
+    /** When the state last changed (UTC ISO). */
+    at?: string | null;
+    /** 'done' by itself: the step's condition already held (e.g. a messenger is bound, Google is applied and signed in). */
+    auto?: boolean;
+    /** With 'later': when the step may come back as a reminder (UTC ISO). */
+    remindAfter?: string | null;
+    /** The step's condition as checked now (messenger bound, Google signed in, a briefing on, a browser available); null for a step that is the person's call only (projects, notify). */
+    satisfied?: boolean | null;
+    /** Where the step stands. */
+    state: "pending" | "done" | "skipped" | "later";
+  }>;
+}
+
+/** `jarvis.onboarding.restart` params. Jarvis setup (M90 §2.3): run setup again. 'skipped' and 'later' steps (and with reviewAll the 'done' ones too) go back to pending; a running Jarvis is woken to continue. Emits jarvis.onboarding.changed. People only; a remote web login too. */
+export interface JarvisOnboardingRestartParams {
+  /** Also put 'done' steps back to pending (review everything). Otherwise only 'skipped' and 'later' steps return. */
+  reviewAll?: boolean;
+}
+
+/** `jarvis.onboarding.restart` result. */
+export interface JarvisOnboardingRestartResult {
+  /** 'later' steps whose remindAfter has passed (Jarvis may bring them up). */
+  due?: ("projects" | "messenger" | "google" | "briefing" | "browser" | "notify")[];
+  /** When no step was pending any more (UTC ISO); null while open. */
+  finishedAt?: string | null;
+  /** The step Jarvis asks about next; null when none is pending. */
+  next?: "projects" | "messenger" | "google" | "briefing" | "browser" | "notify" | null;
+  /** When setup first started (UTC ISO). */
+  startedAt?: string | null;
+  /** Step name -> its state, in setup order. */
+  steps?: Record<string, {
+    /** When the state last changed (UTC ISO). */
+    at?: string | null;
+    /** 'done' by itself: the step's condition already held (e.g. a messenger is bound, Google is applied and signed in). */
+    auto?: boolean;
+    /** With 'later': when the step may come back as a reminder (UTC ISO). */
+    remindAfter?: string | null;
+    /** The step's condition as checked now (messenger bound, Google signed in, a briefing on, a browser available); null for a step that is the person's call only (projects, notify). */
+    satisfied?: boolean | null;
+    /** Where the step stands. */
+    state: "pending" | "done" | "skipped" | "later";
+  }>;
+}
+
+/** `jarvis.onboarding.set` params. Jarvis setup (M90 §2): set one step (Settings' skip toggles). 'done' only when the step's condition holds (invalid_params otherwise). Emits jarvis.onboarding.changed. People only; a remote web login too. */
+export interface JarvisOnboardingSetParams {
+  /** The new state. 'done' for messenger, google, briefing or browser only when its condition holds (invalid_params otherwise). */
+  state: "pending" | "done" | "skipped" | "later";
+  /** The step to set. */
+  step: "projects" | "messenger" | "google" | "briefing" | "browser" | "notify";
+}
+
+/** `jarvis.onboarding.set` result. */
+export interface JarvisOnboardingSetResult {
+  /** 'later' steps whose remindAfter has passed (Jarvis may bring them up). */
+  due?: ("projects" | "messenger" | "google" | "briefing" | "browser" | "notify")[];
+  /** When no step was pending any more (UTC ISO); null while open. */
+  finishedAt?: string | null;
+  /** The step Jarvis asks about next; null when none is pending. */
+  next?: "projects" | "messenger" | "google" | "briefing" | "browser" | "notify" | null;
+  /** When setup first started (UTC ISO). */
+  startedAt?: string | null;
+  /** Step name -> its state, in setup order. */
+  steps?: Record<string, {
+    /** When the state last changed (UTC ISO). */
+    at?: string | null;
+    /** 'done' by itself: the step's condition already held (e.g. a messenger is bound, Google is applied and signed in). */
+    auto?: boolean;
+    /** With 'later': when the step may come back as a reminder (UTC ISO). */
+    remindAfter?: string | null;
+    /** The step's condition as checked now (messenger bound, Google signed in, a briefing on, a browser available); null for a step that is the person's call only (projects, notify). */
+    satisfied?: boolean | null;
+    /** Where the step stands. */
+    state: "pending" | "done" | "skipped" | "later";
+  }>;
+}
+
 /** `jarvis.overview` params. Jarvis mode (1.53.0, WP3): one row per supervised session, snowpea and external. Since 1.56.0 (jarvisSessionSwitch) only sessions whose Jarvis switch is on; hiddenCount says how many are not shared. */
 export interface JarvisOverviewParams {
   /** Include external CLI sessions. */
@@ -12069,6 +12161,34 @@ export interface JarvisEscalationDismissedPayload {
   ids: string[];
 }
 
+/** `jarvis.onboarding.changed` notification payload. */
+export interface JarvisOnboardingChangedPayload {
+  /** Setup as it stands now. */
+  onboarding: {
+    /** 'later' steps whose remindAfter has passed (Jarvis may bring them up). */
+    due?: ("projects" | "messenger" | "google" | "briefing" | "browser" | "notify")[];
+    /** When no step was pending any more (UTC ISO); null while open. */
+    finishedAt?: string | null;
+    /** The step Jarvis asks about next; null when none is pending. */
+    next?: "projects" | "messenger" | "google" | "briefing" | "browser" | "notify" | null;
+    /** When setup first started (UTC ISO). */
+    startedAt?: string | null;
+    /** Step name -> its state, in setup order. */
+    steps?: Record<string, {
+      /** When the state last changed (UTC ISO). */
+      at?: string | null;
+      /** 'done' by itself: the step's condition already held (e.g. a messenger is bound, Google is applied and signed in). */
+      auto?: boolean;
+      /** With 'later': when the step may come back as a reminder (UTC ISO). */
+      remindAfter?: string | null;
+      /** The step's condition as checked now (messenger bound, Google signed in, a briefing on, a browser available); null for a step that is the person's call only (projects, notify). */
+      satisfied?: boolean | null;
+      /** Where the step stands. */
+      state: "pending" | "done" | "skipped" | "later";
+    }>;
+  };
+}
+
 /** `jarvis.proposal.changed` notification payload. */
 export interface JarvisProposalChangedPayload {
   /** The proposal as it stands now. */
@@ -13746,6 +13866,9 @@ export interface MethodMap {
   "jarvis.escalations.list": { params: JarvisEscalationsListParams; result: JarvisEscalationsListResult };
   "jarvis.handback": { params: JarvisHandbackParams; result: JarvisHandbackResult };
   "jarvis.ledger": { params: JarvisLedgerParams; result: JarvisLedgerResult };
+  "jarvis.onboarding.get": { params: JarvisOnboardingGetParams; result: JarvisOnboardingGetResult };
+  "jarvis.onboarding.restart": { params: JarvisOnboardingRestartParams; result: JarvisOnboardingRestartResult };
+  "jarvis.onboarding.set": { params: JarvisOnboardingSetParams; result: JarvisOnboardingSetResult };
   "jarvis.overview": { params: JarvisOverviewParams; result: JarvisOverviewResult };
   "jarvis.project.alias": { params: JarvisProjectAliasParams; result: JarvisProjectAliasResult };
   "jarvis.project.list": { params: JarvisProjectListParams; result: JarvisProjectListResult };
@@ -14021,6 +14144,9 @@ export type ClientMethod =
   | "jarvis.escalations.list"
   | "jarvis.handback"
   | "jarvis.ledger"
+  | "jarvis.onboarding.get"
+  | "jarvis.onboarding.restart"
+  | "jarvis.onboarding.set"
   | "jarvis.overview"
   | "jarvis.project.alias"
   | "jarvis.project.list"
@@ -14236,6 +14362,7 @@ export interface EventMap {
   "jarvis.delegation.changed": JarvisDelegationChangedPayload;
   "jarvis.escalation": JarvisEscalationPayload;
   "jarvis.escalation.dismissed": JarvisEscalationDismissedPayload;
+  "jarvis.onboarding.changed": JarvisOnboardingChangedPayload;
   "jarvis.proposal.changed": JarvisProposalChangedPayload;
   "jarvis.session.changed": JarvisSessionChangedPayload;
   "jarvis.state": JarvisStatePayload;
@@ -14285,6 +14412,7 @@ export const EVENT_NAMES: readonly EventName[] = [
   "jarvis.delegation.changed",
   "jarvis.escalation",
   "jarvis.escalation.dismissed",
+  "jarvis.onboarding.changed",
   "jarvis.proposal.changed",
   "jarvis.session.changed",
   "jarvis.state",

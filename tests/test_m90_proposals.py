@@ -230,7 +230,7 @@ def test_the_wire_is_additive_and_the_p2_capabilities_are_declared() -> None:
     assert {"choices", "action"} <= set(ApprovalRespondParams.model_fields)
     assert "action" in protocol.ApprovalResolvedNotification.model_fields
     assert "jarvisProposals" in protocol.CAPABILITIES
-    for pending in ("jarvisOnboarding", "jarvisProjectExposure"):
+    for pending in ("jarvisProjectExposure",):
         assert pending in protocol.PENDING_CAPABILITIES and pending not in protocol.CAPABILITIES
     assert "jarvisProjectBriefings" in protocol.CAPABILITIES  # WP5
     assert "jarvis.proposal.list" in protocol.METHODS

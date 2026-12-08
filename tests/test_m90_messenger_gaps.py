@@ -521,9 +521,9 @@ async def _says(rig: Rig, text: str, *, user: str = PERSON) -> str:
 
 async def test_g7_jarvis_setup_browser_and_login_answer_the_bound_person(rig: Rig) -> None:
     await rig.jarvis_on()
-    assert "Jarvis setup from a chat is coming in a later update" in await _says(
-        rig, "/jarvis setup"
-    )
+    # M90 WP2: /jarvis setup runs setup again (tests/test_m90_onboarding.py covers it).
+    setup = await _says(rig, "/jarvis setup")
+    assert "Jarvis is running setup again" in setup or "nothing left to ask" in setup
     assert "logged-in sites are coming in a later update" in await _says(rig, "/jarvis browser")
     reply = await _says(rig, "/jarvis login example.com")
     assert reply.startswith("example.com:") and "coming in a later update" in reply

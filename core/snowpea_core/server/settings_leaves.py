@@ -232,7 +232,7 @@ PLAIN: dict[str, str] = {
         "external.view "
         "folder messenger.allowGrants messenger.route model notify.inApp notify.messenger "
         "notify.os proactive.decided proactive.error proactive.finished proactive.needsYou "
-        "proposals.proactive quietMinutes stallMinutes"
+        "onboarding.remindDays proposals.proactive quietMinutes stallMinutes"
     ),
     "lsp": "autoInstall disabled enable enabled idleTimeoutSec",
     "mcp": "enabled permissions.*",

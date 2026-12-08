@@ -1117,6 +1117,13 @@ class JarvisProposalsSettings(_Model):
     proactive: bool = True
 
 
+class JarvisOnboardingSettings(_Model):
+    """Jarvis's setup conversation (M90 §2, jarvis/onboarding.py)."""
+
+    #: A step the person put off ("later") comes back after this many days.
+    remindDays: int = Field(default=3, ge=1, le=90)
+
+
 class JarvisSettings(_Model):
     """Jarvis mode (M19, beta, 1.53.0): one supervising session per daemon.
 
@@ -1152,6 +1159,8 @@ class JarvisSettings(_Model):
     notify: JarvisNotifySettings = Field(default_factory=JarvisNotifySettings)
     #: M90 §3: proposals (jarvis/proposals.py).
     proposals: JarvisProposalsSettings = Field(default_factory=JarvisProposalsSettings)
+    #: M90 §2: the setup conversation (jarvis/onboarding.py).
+    onboarding: JarvisOnboardingSettings = Field(default_factory=JarvisOnboardingSettings)
     external: JarvisExternalSettings = Field(default_factory=JarvisExternalSettings)
 
     @field_validator("folder")

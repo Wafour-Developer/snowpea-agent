@@ -165,8 +165,14 @@ def _describe(question: _Question, answer: Any) -> str:
     return "\n".join(lines)
 
 
-async def ask_user(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
-    """Put one or more questions to the human and block until they answer."""
+async def ask_user(
+    ctx: ToolContext, args: dict[str, Any], *, private: bool = False
+) -> ToolResult:
+    """Put one or more questions to the human and block until they answer.
+
+    ``private`` (M90 §2, Jarvis's own ``ask_user``): a messenger asks it only
+    in the bound person's private chat (``QuestionQueue.ask(private=True)``).
+    """
     try:
         questions = _questions(args)
     except AskUserError as exc:
@@ -180,6 +186,7 @@ async def ask_user(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         ctx.session,
         [question.item() for question in questions],
         cancel_event=getattr(ctx.session, "interrupt", None),
+        **({"private": True} if private else {}),
     )
 
     payload: list[dict[str, Any]] = []
@@ -197,6 +204,9 @@ async def ask_user(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         )
         if getattr(answer, "by", None) == "jarvis":
             payload[-1]["answeredBy"] = "jarvis"
+        if private:
+            # M90 §2: the answerer was checked as the person (QuestionQueue.respond).
+            payload[-1]["person"] = bool(getattr(answer, "person", False))
         by_question[question.text] = list(answer.selected)
 
     first = answers[0]

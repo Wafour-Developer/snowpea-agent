@@ -129,12 +129,17 @@ COMMANDS_HELP = (
     "/jarvis — overview · /jarvis on|off · /jarvis takeover <name> · /jarvis handback <name>"
     " · /jarvis setup · /jarvis browser · /jarvis login <site>"
 )
-#: M90 G7: the commands exist now; what they drive arrives with later phases.
-SETUP_LATER_TEXT = (
-    "자비스 설정 대화는 다음 업데이트에서 이 채팅으로도 할 수 있습니다 — 지금은 앱의 자비스 "
-    "설정을 쓰세요 / Jarvis setup from a chat is coming in a later update; for now use the "
-    "Jarvis settings in the app."
+#: M90 §2.3: ``/jarvis setup`` runs Jarvis's setup again; Jarvis asks here.
+SETUP_TEXT = (
+    "자비스가 설정을 다시 시작합니다 — 이 채팅에서 하나씩 물어봅니다 / Jarvis is running setup "
+    "again and will ask you here, one step at a time."
 )
+SETUP_NOTHING_TEXT = (
+    "자비스 설정에 남은 단계가 없습니다 — 모두 다시 보려면 앱의 자비스 설정에서 '설정 다시 하기'를 "
+    "쓰세요 / Jarvis setup has nothing left to ask; to review every step, use 'Run setup again' "
+    "in the app's Jarvis settings."
+)
+#: M90 G7: the commands exist now; what they drive arrives with later phases.
 BROWSER_LATER_TEXT = (
     "자비스 브라우저 상태와 로그인된 사이트는 다음 업데이트에서 볼 수 있습니다 / Jarvis's "
     "browser status and logged-in sites are coming in a later update."
@@ -811,7 +816,7 @@ class MessengerBridge:
         if word in ("handback", "back", "return", "반환"):
             return await self._pause(service, binding, rest, handback=True)
         if word in ("setup", "설정"):
-            return SETUP_LATER_TEXT
+            return await self._setup(service)
         if word in ("browser", "브라우저"):
             return BROWSER_LATER_TEXT
         if word in ("login", "로그인"):
@@ -820,6 +825,19 @@ class MessengerBridge:
                 return LOGIN_USAGE_TEXT
             return LOGIN_LATER_TEXT.format(site=clip(site, 80))
         return COMMANDS_HELP
+
+    async def _setup(self, service: JarvisService) -> str:
+        """``/jarvis setup`` (M90 §2.3): put-off and skipped steps return; Jarvis asks."""
+        from snowpea_core.jarvis.onboarding import onboarding_of
+
+        if not service.running:
+            return "자비스 모드가 꺼져 있습니다 / Jarvis mode is off. /jarvis on turns it on."
+        steps = onboarding_of(service)
+        view = await steps.restart(False)
+        if view.next is None:
+            return SETUP_NOTHING_TEXT
+        await steps.wake_for_restart()
+        return SETUP_TEXT
 
     async def _switch(self, service: JarvisService, on: bool) -> str:
         from snowpea_core.jarvis.service import JarvisError

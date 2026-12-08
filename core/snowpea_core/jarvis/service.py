@@ -225,6 +225,9 @@ class JarvisService:
         self.hooks.tools.append(_proposal_tools)
         #: M90 §3: the proposal desk (jarvis/proposals.py), made on first use.
         self.proposals: Any = None
+        self.hooks.tools.append(_onboarding_tools)
+        #: M90 §2: the setup steps (jarvis/onboarding.py), made on first use.
+        self.onboarding: Any = None
         self.projects = ProjectBook(core, self.home / "projects.json")
         self.escalations = EscalationBook(self.home / "escalations.json")
         self.intake: Intake | None = None
@@ -255,6 +258,9 @@ class JarvisService:
         ]
         HOST_TOOLS.drop_listeners.append(self._host_dropped)
         overview.register_context_provider()
+        from snowpea_core.jarvis import onboarding as onboarding_steps
+
+        onboarding_steps.register_context_provider()
         from snowpea_core.jarvis import external as external_sessions
 
         external_sessions.attach(self)
@@ -361,6 +367,16 @@ class JarvisService:
             await self.route_pending()
         if started:
             await self._preapproved_notice()
+            await self._onboarding_wake()
+
+    async def _onboarding_wake(self) -> None:
+        """M90 §2.3: on turning Jarvis on, wake it once for setup when that is due."""
+        from snowpea_core.jarvis.onboarding import onboarding_of
+
+        try:
+            await onboarding_of(self).on_enable()
+        except Exception:  # noqa: BLE001 - setup must never keep Jarvis from starting
+            log.warning("could not start Jarvis's setup conversation", exc_info=True)
 
     async def _preapproved_notice(self) -> None:
         """When Jarvis mode comes on: what already runs unasked (browser-team design).
@@ -1830,6 +1846,13 @@ def _proposal_tools(service: JarvisService) -> list[Any]:
     from snowpea_core.jarvis import proposal_tools
 
     return proposal_tools.factory(service)
+
+
+def _onboarding_tools(service: JarvisService) -> list[Any]:
+    """The setup tools and Jarvis's private ask_user (M90 §2), built with the session's."""
+    from snowpea_core.jarvis import onboarding
+
+    return onboarding.factory(service)
 
 
 def service_of(core: Core) -> JarvisService:

@@ -82,6 +82,7 @@ Server capabilities advertised in the `system.hello` result:
 - `jarvis`
 - `jarvisBriefing`
 - `jarvisDelegation`
+- `jarvisOnboarding`
 - `jarvisProjectBriefings`
 - `jarvisProposals`
 - `jarvisRemote`
@@ -255,6 +256,9 @@ Server capabilities advertised in the `system.hello` result:
 | [`jarvis.escalations.list`](#jarvisescalationslist) | client → server | Jarvis mode (1.53.0): the open escalations that are not a waiting approval or question (finished, error, stalled, budget, jarvis), newest first, paged. They persist until dismissed, across client reloads and daemon restarts. |
 | [`jarvis.handback`](#jarvishandback) | client → server | Jarvis mode (1.53.0, WP2): give one session back to Jarvis now, ending a takeover or a typing pause. Human connections only (else jarvis_person_only). |
 | [`jarvis.ledger`](#jarvisledger) | client → server | Jarvis mode (1.53.0, WP2): decisions made for supervised sessions, newest first, by Jarvis, the person or the engine alone, with classification, rule and grant. |
+| [`jarvis.onboarding.get`](#jarvisonboardingget) | client → server | Jarvis setup (M90 §2, capability jarvisOnboarding): every step and its state from $SNOWPEA_HOME/jarvis/onboarding.json, with the conditions checked now (a step whose condition holds becomes 'done' by itself). People only; a remote web login too. |
+| [`jarvis.onboarding.restart`](#jarvisonboardingrestart) | client → server | Jarvis setup (M90 §2.3): run setup again. 'skipped' and 'later' steps (and with reviewAll the 'done' ones too) go back to pending; a running Jarvis is woken to continue. Emits jarvis.onboarding.changed. People only; a remote web login too. |
+| [`jarvis.onboarding.set`](#jarvisonboardingset) | client → server | Jarvis setup (M90 §2): set one step (Settings' skip toggles). 'done' only when the step's condition holds (invalid_params otherwise). Emits jarvis.onboarding.changed. People only; a remote web login too. |
 | [`jarvis.overview`](#jarvisoverview) | client → server | Jarvis mode (1.53.0, WP3): one row per supervised session, snowpea and external. Since 1.56.0 (jarvisSessionSwitch) only sessions whose Jarvis switch is on; hiddenCount says how many are not shared. |
 | [`jarvis.project.alias`](#jarvisprojectalias) | client → server | Jarvis mode (1.53.0, WP3): add or remove a project's aliases. |
 | [`jarvis.project.list`](#jarvisprojectlist) | client → server | Jarvis mode (1.53.0, WP3): projects with the name, aliases and exposure Jarvis and clients use in conversation. |
@@ -2126,6 +2130,71 @@ Jarvis mode (1.53.0, WP2): decisions made for supervised sessions, newest first,
 |---|---|---|---|
 | `entries` | `({ classification?: "safe" \| "risky" \| "guarded" \| "never" \| null; decidedBy: "jarvis" \| "person" \| "auto"; decision?: string \| null; external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; grantId?: string \| null; guardedClass?: "deploy" \| "outside_destructive" \| "secret_send" \| null; id: string; importance?: "low" \| "normal" \| "high" \| "urgent"; kind: "approval" \| "question" \| "continue" \| "prompt" \| "interrupt" \| "escalate" \| "unrestricted"; project?: string \| null; readOnly?: boolean \| null; reason?: string; requestId?: string \| null; rule?: string \| null; sessionId?: string \| null; summary: string; tool?: string \| null; ts: string; })[]` | no | Newest first. |
 | `nextBefore` | `string \| null` | no | Cursor for the next page; null at the end. |
+
+### `jarvis.onboarding.get`
+
+*Direction:* client → server
+
+Jarvis setup (M90 §2, capability jarvisOnboarding): every step and its state from $SNOWPEA_HOME/jarvis/onboarding.json, with the conditions checked now (a step whose condition holds becomes 'done' by itself). People only; a remote web login too.
+
+**Params**
+
+_No params (send `{}`)._
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `due` | `("projects" \| "messenger" \| "google" \| "briefing" \| "browser" \| "notify")[]` | no | 'later' steps whose remindAfter has passed (Jarvis may bring them up). |
+| `finishedAt` | `string \| null` | no | When no step was pending any more (UTC ISO); null while open. |
+| `next` | `"projects" \| "messenger" \| "google" \| "briefing" \| "browser" \| "notify" \| null` | no | The step Jarvis asks about next; null when none is pending. |
+| `startedAt` | `string \| null` | no | When setup first started (UTC ISO). |
+| `steps` | `Record<string, { at?: string \| null; auto?: boolean; remindAfter?: string \| null; satisfied?: boolean \| null; state: "pending" \| "done" \| "skipped" \| "later"; }>` | no | Step name -> its state, in setup order. |
+
+### `jarvis.onboarding.restart`
+
+*Direction:* client → server
+
+Jarvis setup (M90 §2.3): run setup again. 'skipped' and 'later' steps (and with reviewAll the 'done' ones too) go back to pending; a running Jarvis is woken to continue. Emits jarvis.onboarding.changed. People only; a remote web login too.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `reviewAll` | `boolean` | no | Also put 'done' steps back to pending (review everything). Otherwise only 'skipped' and 'later' steps return. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `due` | `("projects" \| "messenger" \| "google" \| "briefing" \| "browser" \| "notify")[]` | no | 'later' steps whose remindAfter has passed (Jarvis may bring them up). |
+| `finishedAt` | `string \| null` | no | When no step was pending any more (UTC ISO); null while open. |
+| `next` | `"projects" \| "messenger" \| "google" \| "briefing" \| "browser" \| "notify" \| null` | no | The step Jarvis asks about next; null when none is pending. |
+| `startedAt` | `string \| null` | no | When setup first started (UTC ISO). |
+| `steps` | `Record<string, { at?: string \| null; auto?: boolean; remindAfter?: string \| null; satisfied?: boolean \| null; state: "pending" \| "done" \| "skipped" \| "later"; }>` | no | Step name -> its state, in setup order. |
+
+### `jarvis.onboarding.set`
+
+*Direction:* client → server
+
+Jarvis setup (M90 §2): set one step (Settings' skip toggles). 'done' only when the step's condition holds (invalid_params otherwise). Emits jarvis.onboarding.changed. People only; a remote web login too.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `state` | `"pending" \| "done" \| "skipped" \| "later"` | yes | The new state. 'done' for messenger, google, briefing or browser only when its condition holds (invalid_params otherwise). |
+| `step` | `"projects" \| "messenger" \| "google" \| "briefing" \| "browser" \| "notify"` | yes | The step to set. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `due` | `("projects" \| "messenger" \| "google" \| "briefing" \| "browser" \| "notify")[]` | no | 'later' steps whose remindAfter has passed (Jarvis may bring them up). |
+| `finishedAt` | `string \| null` | no | When no step was pending any more (UTC ISO); null while open. |
+| `next` | `"projects" \| "messenger" \| "google" \| "briefing" \| "browser" \| "notify" \| null` | no | The step Jarvis asks about next; null when none is pending. |
+| `startedAt` | `string \| null` | no | When setup first started (UTC ISO). |
+| `steps` | `Record<string, { at?: string \| null; auto?: boolean; remindAfter?: string \| null; satisfied?: boolean \| null; state: "pending" \| "done" \| "skipped" \| "later"; }>` | no | Step name -> its state, in setup order. |
 
 ### `jarvis.overview`
 
@@ -6663,6 +6732,12 @@ Set the sidebar order (1.47.0).
 | field | type | required | description |
 |---|---|---|---|
 | `ids` | `string[]` | yes | Dismissed escalation ids. |
+
+### `jarvis.onboarding.changed`
+
+| field | type | required | description |
+|---|---|---|---|
+| `onboarding` | `{ due?: ("projects" \| "messenger" \| "google" \| "briefing" \| "browser" \| "notify")[]; finishedAt?: string \| null; next?: "projects" \| "messenger" \| "google" \| "briefing" \| "browser" \| "notify" \| null; startedAt?: string \| null; steps?: Record<string, { at?: string \| null; auto?: boolean; remindAfter?: string \| null; satisfied?: boolean \| null; state: "pending" \| "done" \| "skipped" \| "later"; }>; }` | yes | Setup as it stands now. |
 
 ### `jarvis.proposal.changed`
 

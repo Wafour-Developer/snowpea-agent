@@ -1965,8 +1965,11 @@ class GatewayRouter:
         if self.core is None:
             return
         by = f"gateway:{binding.platform}:{message.user_id}"
+        # M90 §2: a private question's answer counts as the person's only from
+        # the bound person themselves.
+        bound = bool(binding.user_id) and str(message.user_id) == str(binding.user_id)
         try:
-            await self.core.questions.respond(request_id, answers, by=by)
+            await self.core.questions.respond(request_id, answers, by=by, bound_person=bound)
         except Exception as exc:  # noqa: BLE001 - already answered or gone
             log.info("question %s from %s was not applied: %s", request_id, by, exc)
 

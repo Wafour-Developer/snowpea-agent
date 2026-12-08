@@ -154,6 +154,11 @@ async def test_tools_exist_only_on_the_jarvis_session(tmp_path: Path) -> None:
             "briefing_propose",
             "notify_propose",
             "proposal_list",
+            # M90 §2: setup (hooks.tools); ask_user gains 'private' on Jarvis's session
+            "onboarding_state",
+            "onboarding_mark",
+            "onboarding_restart",
+            "ask_user",
             # terminal sessions (1.73.0, hooks.tools)
             "terminal_list",
             "terminal_read",
@@ -168,8 +173,8 @@ async def test_tools_exist_only_on_the_jarvis_session(tmp_path: Path) -> None:
         } == own
         # schedule_list / schedule_create are also the daemon's own tools of those names
         # (the plain scheduler ones); Jarvis's replace them on its session only.  So do
-        # grep and glob, filtered (security review M1).
-        shared = {"schedule_list", "schedule_create", "grep", "glob"}
+        # grep and glob, filtered (security review M1), and ask_user (M90 §2: private).
+        shared = {"schedule_list", "schedule_create", "grep", "glob", "ask_user"}
         assert all(core.tools.get(name) is None for name in own - shared)
         assert all(core.tools.get(name, worker) is None for name in own - shared)
         for name in shared:

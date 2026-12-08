@@ -320,14 +320,15 @@ def share_everything(core: Any, engine: Any = None) -> None:
     engine.switch = switch  # type: ignore[method-assign]
 
 
-async def make_shared_daemon(home: Path, settings: dict[str, Any] | None = None) -> Daemon:
+async def make_shared_daemon(home: Path, settings: dict[str, Any] | None = None, *,
+                             onboarding: bool = False) -> Daemon:
     """:func:`make_daemon` with :func:`share_everything`: new sessions start on
     (``jarvis.sessions.default: "on"``) and one with no stored switch reads on."""
     if settings is not None or not (home / "settings.json").exists():
         # (A restart on an existing home keeps its settings file as it is.)
         settings = json.loads(json.dumps(settings or {}))
         settings.setdefault("jarvis", {}).setdefault("sessions", {}).setdefault("default", "on")
-    daemon = await make_daemon(home, settings)
+    daemon = await make_daemon(home, settings, onboarding=onboarding)
     share_everything(daemon.core)
     return daemon
 
@@ -339,9 +340,35 @@ def undelegate(core: Any, grant: Any) -> None:
     engine_for(core).revoke(grant.id, caller=Caller(kind="connection", surface="ide"))
 
 
-async def make_daemon(home: Path, settings: dict[str, Any] | None = None) -> Daemon:
-    """Start a daemon on an ephemeral port, optionally with a settings file."""
+def skip_onboarding(home: Path) -> None:
+    """Mark Jarvis's setup (M90 §2) finished in ``home``, unless it has a record.
+
+    Turning Jarvis on for the first time wakes it for setup; the tests written
+    before setup existed expect no such turn.  ``tests/test_m90_onboarding.py``
+    starts without this.
+    """
+    path = home / "jarvis" / "onboarding.json"
+    if path.exists():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    at = "2026-01-01T00:00:00.000Z"
+    steps = ("projects", "messenger", "google", "briefing", "browser", "notify")
+    path.write_text(json.dumps({
+        "version": 1, "startedAt": at, "finishedAt": at,
+        "steps": {name: {"state": "skipped", "at": at} for name in steps},
+    }), encoding="utf-8")
+
+
+async def make_daemon(home: Path, settings: dict[str, Any] | None = None, *,
+                      onboarding: bool = False) -> Daemon:
+    """Start a daemon on an ephemeral port, optionally with a settings file.
+
+    ``onboarding``: leave Jarvis's setup unstarted (by default it is marked
+    finished, so turning Jarvis on starts no setup turn).
+    """
     home.mkdir(parents=True, exist_ok=True)
+    if not onboarding:
+        skip_onboarding(home)
     if settings:
         (home / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
     daemon = Daemon(port=0, home=home)

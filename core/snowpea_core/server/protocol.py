@@ -12782,6 +12782,92 @@ class JarvisProposalChangedNotification(Payload):
 
 
 # --------------------------------------------------------------------------
+# Jarvis onboarding (M90 §2, capability jarvisOnboarding)
+# --------------------------------------------------------------------------
+
+#: The setup steps, in the order Jarvis walks through them (M90 §2.2).
+OnboardingStepName = Literal["projects", "messenger", "google", "briefing", "browser", "notify"]
+#: ``pending``: not handled yet; ``done``; ``skipped`` (not raised again unless
+#: setup is run again); ``later`` (may come back after ``remindAfter``).
+OnboardingStepState = Literal["pending", "done", "skipped", "later"]
+
+
+class JarvisOnboardingStep(Payload):
+    """One setup step as $SNOWPEA_HOME/jarvis/onboarding.json keeps it (M90 §2.1)."""
+
+    state: OnboardingStepState = Field(description="Where the step stands.")
+    at: str | None = Field(default=None, description="When the state last changed (UTC ISO).")
+    remindAfter: str | None = Field(
+        default=None,
+        description="With 'later': when the step may come back as a reminder (UTC ISO).",
+    )
+    auto: bool = Field(
+        default=False,
+        description=(
+            "'done' by itself: the step's condition already held (e.g. a messenger is bound, "
+            "Google is applied and signed in)."
+        ),
+    )
+    satisfied: bool | None = Field(
+        default=None,
+        description=(
+            "The step's condition as checked now (messenger bound, Google signed in, a "
+            "briefing on, a browser available); null for a step that is the person's call only "
+            "(projects, notify)."
+        ),
+    )
+
+
+class JarvisOnboardingState(Payload):
+    """Jarvis's setup conversation (M90 §2): every step and where setup stands."""
+
+    steps: dict[str, JarvisOnboardingStep] = Field(
+        default_factory=dict, description="Step name -> its state, in setup order."
+    )
+    startedAt: str | None = Field(default=None, description="When setup first started (UTC ISO).")
+    finishedAt: str | None = Field(
+        default=None, description="When no step was pending any more (UTC ISO); null while open."
+    )
+    next: OnboardingStepName | None = Field(
+        default=None, description="The step Jarvis asks about next; null when none is pending."
+    )
+    due: list[OnboardingStepName] = Field(
+        default_factory=list,
+        description="'later' steps whose remindAfter has passed (Jarvis may bring them up).",
+    )
+
+
+class JarvisOnboardingGetParams(Payload):
+    pass
+
+
+class JarvisOnboardingRestartParams(Payload):
+    reviewAll: bool = Field(
+        default=False,
+        description=(
+            "Also put 'done' steps back to pending (review everything). Otherwise only "
+            "'skipped' and 'later' steps return."
+        ),
+    )
+
+
+class JarvisOnboardingSetParams(Payload):
+    step: OnboardingStepName = Field(description="The step to set.")
+    state: OnboardingStepState = Field(
+        description=(
+            "The new state. 'done' for messenger, google, briefing or browser only when its "
+            "condition holds (invalid_params otherwise)."
+        )
+    )
+
+
+class JarvisOnboardingChangedNotification(Payload):
+    """``jarvis.onboarding.changed``: a setup step changed (person-only event)."""
+
+    onboarding: JarvisOnboardingState = Field(description="Setup as it stands now.")
+
+
+# --------------------------------------------------------------------------
 # registries
 # --------------------------------------------------------------------------
 
@@ -14215,6 +14301,38 @@ METHODS: dict[str, RpcMethod] = {
             ),
         ),
         _m(
+            "jarvis.onboarding.get",
+            JarvisOnboardingGetParams,
+            JarvisOnboardingState,
+            (
+                "Jarvis setup (M90 §2, capability jarvisOnboarding): every step and its state "
+                "from $SNOWPEA_HOME/jarvis/onboarding.json, with the conditions checked now (a "
+                "step whose condition holds becomes 'done' by itself). People only; a remote "
+                "web login too."
+            ),
+        ),
+        _m(
+            "jarvis.onboarding.restart",
+            JarvisOnboardingRestartParams,
+            JarvisOnboardingState,
+            (
+                "Jarvis setup (M90 §2.3): run setup again. 'skipped' and 'later' steps (and "
+                "with reviewAll the 'done' ones too) go back to pending; a running Jarvis is "
+                "woken to continue. Emits jarvis.onboarding.changed. People only; a remote web "
+                "login too."
+            ),
+        ),
+        _m(
+            "jarvis.onboarding.set",
+            JarvisOnboardingSetParams,
+            JarvisOnboardingState,
+            (
+                "Jarvis setup (M90 §2): set one step (Settings' skip toggles). 'done' only when "
+                "the step's condition holds (invalid_params otherwise). Emits "
+                "jarvis.onboarding.changed. People only; a remote web login too."
+            ),
+        ),
+        _m(
             "security.presets.list",
             SecurityPresetsListParams,
             SecurityPresetsListResult,
@@ -14560,6 +14678,8 @@ EVENTS: dict[str, type[BaseModel]] = {
     "guidelines.changed": GuidelinesChangedNotification,
     # M90 §3 (jarvisProposals): a proposal was made or settled; person-only.
     "jarvis.proposal.changed": JarvisProposalChangedNotification,
+    # M90 §2 (jarvisOnboarding): a setup step changed; person-only.
+    "jarvis.onboarding.changed": JarvisOnboardingChangedNotification,
 }
 
 CAPABILITIES: list[str] = [
@@ -14829,6 +14949,9 @@ CAPABILITIES: list[str] = [
     # M90 §6: per-project briefings (jarvis.briefing.get {projects}, jarvis.briefing.set
     # {project, remove}, the briefing proposal kind, settings jarvis.briefings.projects).
     "jarvisProjectBriefings",
+    # M90 §2 (P2): jarvis.onboarding.get/restart/set, jarvis.onboarding.changed,
+    # settings jarvis.onboarding.remindDays.
+    "jarvisOnboarding",
 ]
 
 #: M19 capabilities (1.53.0) declared with the contract but not advertised in
@@ -14838,8 +14961,6 @@ CAPABILITIES: list[str] = [
 PENDING_CAPABILITIES: dict[str, str] = {
     # M37 (1.73.0): each moves into CAPABILITIES when its work package lands.
     # M90 P2 skeleton: each moves into CAPABILITIES when its work package lands.
-    "jarvisOnboarding": "M90 WP2: jarvis.onboarding.get/restart/set, "
-                        "jarvis.onboarding.changed, the onboarding_* tools (§2)",
     "jarvisProjectExposure": "M90 WP4: hidden project names, the project_expose proposal, "
                              "jarvis.project.expose, jarvis/exposure.json (§5)",
 }
@@ -15127,6 +15248,10 @@ IMPLEMENTED_METHODS: frozenset[str] = frozenset(
         "guidelines.set",
         # M90 §3 (capability jarvisProposals)
         "jarvis.proposal.list",
+        # M90 §2 (capability jarvisOnboarding)
+        "jarvis.onboarding.get",
+        "jarvis.onboarding.restart",
+        "jarvis.onboarding.set",
     }
 )
 
