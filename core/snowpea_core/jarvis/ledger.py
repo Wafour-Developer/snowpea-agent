@@ -244,6 +244,18 @@ class Ledger:
                 record[key] = value
         return self.append(record)
 
+    def record_handoff(self, action: str, *, handoff: str, origin: str, session: str,
+                       need: str, detail: str | None = None) -> dict[str, Any]:
+        """M90 §8.6 / §9 (WP8): a human step of the Jarvis browser ``opened``, got a
+        ``code`` or ``credential`` answer, or ``ended`` (``detail``: the outcome or the
+        code's source).  Never a code, a value or an account name."""
+        record: dict[str, Any] = {"type": "browser", "action": f"handoff_{action}",
+                                  "role": "jarvis", "handoff": handoff, "origin": origin,
+                                  "sessionId": session, "need": need}
+        if detail is not None:
+            record["detail"] = detail
+        return self.append(record)
+
     def record_grant(self, action: str, grant: JarvisGrant, *, by: str) -> dict[str, Any]:
         """A grant ``set``, ``replaced``, ``revoked`` or ``expired``."""
         return self.append(

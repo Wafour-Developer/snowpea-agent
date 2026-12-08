@@ -552,6 +552,9 @@ class MessengerBridge:
                 str(params.get("project") or ""),
             )
             return
+        if kind == "login_step":
+            await self._login_step(params)
+            return
         if kind == "escalation":
             if params.get("requestId"):
                 return  # the approval or question itself is in the chat
@@ -595,6 +598,32 @@ class MessengerBridge:
         line goes to those people only, never to every bound person.
         """
         await self.notify("routine", {"title": title, "text": text, "audience": list(audience)})
+
+    async def _login_step(self, params: dict[str, Any]) -> None:
+        """M90 §9.5 (WP8): a Jarvis browser step waits on the person.
+
+        Sent at once (not coalesced) and only to each bound person's private chat,
+        never a group.  It carries no ticket and no code field: codes are typed
+        only into core's secure form (V5), and the view needs the remote web
+        login plus a ticket the person gets there.
+        """
+        origin = literal(clip(str(params.get("origin") or ""), 120))
+        kind = str(params.get("kind") or "unknown")
+        what_ko, what_en = {
+            "otp": ("인증 코드 입력", "enter a one-time code"),
+            "device_approval": ("기기에서 승인", "approve on your device"),
+            "passkey": ("패스키 확인", "confirm with your passkey"),
+            "captcha": ("화면에서 확인(캡차)", "solve a check on the page"),
+        }.get(kind, ("로그인 확인", "finish the login"))
+        link = str(params.get("link") or "")
+        where = (f"\n열기 / open: {link}" if link
+                 else "\nsnowpea 앱(데스크톱 또는 웹)에서 이어서 하세요. / Continue in the "
+                      "snowpea app (desktop or web).")
+        text = (f"\U0001f510 {origin}: {what_ko}이 필요해요. / Jarvis needs you to "
+                f"{what_en}.\n비밀번호와 코드는 채팅에 쓰지 마세요. / Never type passwords or "
+                f"codes in this chat.{where}")
+        for binding, channel in await self._private_targets():
+            await self.router.send(binding, channel, text)
 
     async def _briefing(self, text: str, report: str, project: str = "") -> None:
         text = text.strip()

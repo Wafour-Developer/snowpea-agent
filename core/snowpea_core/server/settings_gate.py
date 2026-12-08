@@ -961,6 +961,11 @@ REMOTE_LOGIN_ALLOWED: frozenset[str] = REMOTE_LOGIN_METHODS | frozenset({
     "browser.module.status",
     # M90 §7.2: Jarvis's browser's status, and stopping it (starting it is local).
     "jarvis.browser.status", "jarvis.browser.stop",
+    # M90 §9 (WP8): answering a browser's human step; the view needs the step's
+    # ticket and, through the tunnel, the terminal unlock (judged by the handlers).
+    "browser.login.list", "browser.login.open", "browser.login.code", "browser.login.done",
+    "browser.login.cancel", "browser.view.open", "browser.view.input", "browser.view.ack",
+    "browser.view.close",
     # external CLIs (the external manager's own trust and ownership rules apply)
     "external.clis", "external.list", "external.get", "external.read", "external.open",
     "external.send", "external.setMode", "external.interrupt", "external.create",

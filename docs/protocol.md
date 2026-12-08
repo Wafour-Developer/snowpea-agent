@@ -45,10 +45,12 @@ Server capabilities advertised in the `system.hello` result:
 - `audio`
 - `batchedFileTools`
 - `browserActor`
+- `browserLoginHandoff`
 - `browserMemoryList`
 - `browserModule`
 - `browserPersonApprovals`
 - `browserProjectTrust`
+- `browserRemoteView`
 - `byteExactEdits`
 - `checkpoints`
 - `cliIntegrations`
@@ -74,6 +76,7 @@ Server capabilities advertised in the `system.hello` result:
 - `goals`
 - `hiddenModels`
 - `holdSec`
+- `hostHumanSteps`
 - `hostRole`
 - `hostToolKind`
 - `hostToolManuals`
@@ -205,11 +208,20 @@ Server capabilities advertised in the `system.hello` result:
 | [`audio.speak`](#audiospeak) | client → server | Synthesise speech, optionally playing it on the daemon's machine. |
 | [`audio.transcribe`](#audiotranscribe) | client → server | Transcribe recorded audio to text. |
 | [`audio.voices`](#audiovoices) | client → server | List the voices one speech engine offers here. |
+| [`browser.login.cancel`](#browserlogincancel) | client → server | M90 §9.2: cancel the step; its view stops and the agent is told. People only. |
+| [`browser.login.code`](#browserlogincode) | client → server | M90 §9.6.6 (V5): the one-time code the person typed into core's secure code field, for an 'otp' step; sent once to the browser as host.human.answer {type:'otp', code}. Never stored, logged or shown to a model. People only. |
+| [`browser.login.done`](#browserlogindone) | client → server | M90 §9.2: the person finished the step (in the view, or on their device); the browser checks the wall again. People only. |
+| [`browser.login.list`](#browserloginlist) | client → server | The open human steps of core-launched browsers (M90 §9): login walls, codes, CAPTCHAs, device approvals. People only (a remote web login too). |
+| [`browser.login.open`](#browserloginopen) | client → server | M90 §9.3/§9.4: 'view' says the person opens the view in this app (then browser.view.open); 'remote' issues a single-use 15-minute ticket bound to the step and its phone link (needs web.remote with the listener running and jarvis.browser.remoteView). People only. |
 | [`browser.module.apparmor`](#browsermoduleapparmor) | client → server | Headless browser module (M90 §16.7): the AppArmor profile for the installed module (its template filled with the resolved versions folder; a symbolic link there is refused) and the root commands the PERSON runs. Core never runs them. A local person only. |
 | [`browser.module.install`](#browsermoduleinstall) | client → server | Headless browser module (M90 §16): install the newest module whose core range holds this core (or exactly version). The feed's ed25519 signature, its expiry and the archive's SHA-256 are checked first. Runs as a job: browser.module.progress events, the last one done or failed. Already installed: probes the sandbox again (after the AppArmor step). A local person only. |
 | [`browser.module.status`](#browsermodulestatus) | client → server | Headless browser module (M90 §16, capability browserModule): what core installed under $SNOWPEA_HOME/browser, whether this core may launch it, and the latest version from the last feed read (no network). People only; a remote web login may read it. |
 | [`browser.module.uninstall`](#browsermoduleuninstall) | client → server | Headless browser module (M90 §16): delete the version folders core recorded and its records. Profiles are kept. Refused while a module process runs (browser_module_busy): stop it first. A local person only. |
 | [`browser.module.update`](#browsermoduleupdate) | client → server | Headless browser module (M90 §16): update to the newest compatible module (check: report only; forCore: stage it for a core not running yet). While a module process runs, the switch waits (pending_restart_of_browser). Not installed: not_found. A local person only. |
+| [`browser.view.ack`](#browserviewack) | client → server | Acknowledge a frame of an open view (at most 2 are unacknowledged). |
+| [`browser.view.close`](#browserviewclose) | client → server | Close an open view (the step stays open). |
+| [`browser.view.input`](#browserviewinput) | client → server | Pointer, wheel, key and text input for an open view, from the connection that opened it only. Relayed, never logged or stored. |
+| [`browser.view.open`](#browserviewopen) | client → server | Open the view of a step's tab (B6). A local person needs no ticket; a remote web login needs the step's ticket and, through the tunnel, the terminal unlock (web.tunnel.unlock). Frames (browser.view.frame) go to this connection only and are never stored; another open replaces the view. |
 | [`checkpoint.delete`](#checkpointdelete) | client → server | Delete one checkpoint, or all checkpoints for a session. |
 | [`checkpoint.diff`](#checkpointdiff) | client → server | Show what restoring a checkpoint would change from the current workdir. |
 | [`checkpoint.list`](#checkpointlist) | client → server | List restore checkpoints for a session, newest first. |
@@ -255,7 +267,17 @@ Server capabilities advertised in the `system.hello` result:
 | [`goal.set`](#goalset) | client → server | Give the session a goal and arm it; rounds run until goal_update completes or blocks it, or the round cap (1.43.0, capability 'goals'). A delegated child or a scheduled run is refused with goal_not_allowed (1.50.0). |
 | [`guidelines.get`](#guidelinesget) | client → server | Global guidelines (M90 §17, capability globalGuidelines): the person's $SNOWPEA_HOME/AGENTS.md, merged before every project's own files in every session's prompt (never in an external CLI's). People only; a remote web login may read it. |
 | [`guidelines.set`](#guidelinesset) | client → server | Global guidelines (M90 §17, capability globalGuidelines): replace the file. Refused when baseSha256 is not the file's SHA-256 now (guidelines_stale, details.sha256) or the text is over agent.globalGuidelinesMaxChars (too_large, details {chars, maxChars}); a symbolic link there is protected. A local person only. Emits guidelines.changed {by: 'set'}. |
+| [`host.human.answer`](#hosthumananswer) | server → client | Core -> browser: the person's answer to a step (15 s at most). |
+| [`host.human.ended`](#hosthumanended) | client → server | Notification from a core-launched browser: a step ended. |
+| [`host.human.needed`](#hosthumanneeded) | client → server | Notification from a core-launched browser: a step needs the person. Only from the host that serves the step's session. |
+| [`host.human.status`](#hosthumanstatus) | server → client | Core -> browser: the open steps (after a reconnect). |
 | [`host.turnContext`](#hostturncontext) | server → client | At turn start, ask the session's host-tools connection for a note for the turn's first model call (1.31.0). Only on a browser connection that sent tool.register {capabilities: ['turnContext']}; 300 ms deadline, fail-open. |
+| [`host.view.ack`](#hostviewack) | server → client | Core -> browser (notification): the viewer received frame seq. |
+| [`host.view.ended`](#hostviewended) | client → server | Notification from a core-launched browser: a view stopped. |
+| [`host.view.frame`](#hostviewframe) | client → server | Notification from a core-launched browser: one view frame (JPEG, <= 200 KB, <= 5 fps); relayed to the viewer only, never stored. |
+| [`host.view.input`](#hostviewinput) | server → client | Core -> browser (notification): the viewer's input, in frame pixels. |
+| [`host.view.start`](#hostviewstart) | server → client | Core -> browser: start the view of a step's tab (B6). |
+| [`host.view.stop`](#hostviewstop) | server → client | Core -> browser (notification): stop a view. |
 | [`integration.install`](#integrationinstall) | client → server | Install the hook entries into a CLI's config; human connection only (1.73.0). |
 | [`integration.list`](#integrationlist) | client → server | Hook integration status per CLI (1.73.0, cliIntegrations). |
 | [`integration.uninstall`](#integrationuninstall) | client → server | Remove exactly what install added; human connection only (1.73.0). |
@@ -890,6 +912,112 @@ List the voices one speech engine offers here.
 |---|---|---|---|
 | `voices` | `({ gender?: string \| null; id: string; installed?: boolean; label: string; language?: string; sample?: boolean; sizeBytes?: number \| null; })[]` | no | Installed voices first, then by language and id. |
 
+### `browser.login.cancel`
+
+*Direction:* client → server
+
+M90 §9.2: cancel the step; its view stops and the agent is told. People only.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `id` | `string` | yes | The hand-off id. |
+| `reason` | `string \| null` | no |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `filled` | `string[] \| null` | no |  |
+| `id` | `string` | yes |  |
+| `state` | `"waiting" \| "viewing" \| "filling" \| "verifying" \| "resolved" \| "failed" \| "cancelled" \| "expired"` | yes |  |
+| `wall` | `boolean \| null` | no | The browser still sees the login wall (after an answer). |
+
+### `browser.login.code`
+
+*Direction:* client → server
+
+M90 §9.6.6 (V5): the one-time code the person typed into core's secure code field, for an 'otp' step; sent once to the browser as host.human.answer {type:'otp', code}. Never stored, logged or shown to a model. People only.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `code` | `string` | yes | The one-time code the person typed into core's secure code field (V5). Sent once to the browser; never stored, logged or shown to a model. |
+| `id` | `string` | yes | The hand-off id. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `filled` | `string[] \| null` | no |  |
+| `id` | `string` | yes |  |
+| `state` | `"waiting" \| "viewing" \| "filling" \| "verifying" \| "resolved" \| "failed" \| "cancelled" \| "expired"` | yes |  |
+| `wall` | `boolean \| null` | no | The browser still sees the login wall (after an answer). |
+
+### `browser.login.done`
+
+*Direction:* client → server
+
+M90 §9.2: the person finished the step (in the view, or on their device); the browser checks the wall again. People only.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `id` | `string` | yes | The hand-off id. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `filled` | `string[] \| null` | no |  |
+| `id` | `string` | yes |  |
+| `state` | `"waiting" \| "viewing" \| "filling" \| "verifying" \| "resolved" \| "failed" \| "cancelled" \| "expired"` | yes |  |
+| `wall` | `boolean \| null` | no | The browser still sees the login wall (after an answer). |
+
+### `browser.login.list`
+
+*Direction:* client → server
+
+The open human steps of core-launched browsers (M90 §9): login walls, codes, CAPTCHAs, device approvals. People only (a remote web login too).
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `sessionId` | `string \| null` | no | Only this session's steps. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `handoffs` | `({ attempt?: number; canView?: boolean; expiresAt: string; id: string; modes?: ("code" \| "done" \| "view" \| "remote" \| "cancel")[]; need: { fields?: string[] \| null; hint?: string \| null; kind: "credential" \| "otp" \| "captcha" \| "passkey" \| "device_approval" \| "confirm" \| "unknown"; otpChannel?: string \| null; otpLength?: number \| null; }; openedAt: string; origin: string; role: "jarvis" \| "agents"; sessionId: string; state: "waiting" \| "viewing" \| "filling" \| "verifying" \| "resolved" \| "failed" \| "cancelled" \| "expired"; viewing?: boolean; wallKind?: string \| null; })[]` | no |  |
+
+### `browser.login.open`
+
+*Direction:* client → server
+
+M90 §9.3/§9.4: 'view' says the person opens the view in this app (then browser.view.open); 'remote' issues a single-use 15-minute ticket bound to the step and its phone link (needs web.remote with the listener running and jarvis.browser.remoteView). People only.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `id` | `string` | yes | The hand-off id. |
+| `mode` | `"view" \| "window" \| "remote"` | yes | 'view' (or the older 'window'): open the view in this app on this PC, then call browser.view.open. 'remote': a single-use 15-minute ticket and the phone link. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `expiresAt` | `string \| null` | no | When the ticket expires (ISO). |
+| `link` | `string \| null` | no | The full link through the tunnel, when the tunnel runs. |
+| `mode` | `"view" \| "remote"` | yes |  |
+| `ticket` | `string \| null` | no | Single use, 15 minutes, bound to this hand-off (remote). |
+| `webPath` | `string \| null` | no | /web/#/jarvis/login/<id>?ticket=<ticket> (remote). |
+
 ### `browser.module.apparmor`
 
 *Direction:* client → server
@@ -999,6 +1127,85 @@ Headless browser module (M90 §16): update to the newest compatible module (chec
 | `reason` | `string \| null` | no | Why nothing started or nothing is available. |
 | `started` | `boolean` | yes | A job runs; its browser.module.progress events follow. |
 | `version` | `string \| null` | no | The version the job installs. |
+
+### `browser.view.ack`
+
+*Direction:* client → server
+
+Acknowledge a frame of an open view (at most 2 are unacknowledged).
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `seq` | `number` | yes |  |
+| `viewId` | `string` | yes |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `ok` | `boolean` | no | True when the call succeeded. |
+
+### `browser.view.close`
+
+*Direction:* client → server
+
+Close an open view (the step stays open).
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `viewId` | `string` | yes |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `ok` | `boolean` | no | True when the call succeeded. |
+
+### `browser.view.input`
+
+*Direction:* client → server
+
+Pointer, wheel, key and text input for an open view, from the connection that opened it only. Relayed, never logged or stored.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `events` | `({ button?: "left" \| "middle" \| "right" \| "none" \| null; clickCount?: number \| null; code?: string \| null; deltaX?: number \| null; deltaY?: number \| null; key?: string \| null; kind: "pointer" \| "wheel" \| "key" \| "text"; modifiers?: number \| null; text?: string \| null; type?: "down" \| "up" \| "move" \| "press" \| null; x?: number \| null; y?: number \| null; })[]` | yes |  |
+| `viewId` | `string` | yes |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `ok` | `boolean` | no | True when the call succeeded. |
+
+### `browser.view.open`
+
+*Direction:* client → server
+
+Open the view of a step's tab (B6). A local person needs no ticket; a remote web login needs the step's ticket and, through the tunnel, the terminal unlock (web.tunnel.unlock). Frames (browser.view.frame) go to this connection only and are never stored; another open replaces the view.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `handoffId` | `string` | yes |  |
+| `maxWidth` | `number \| null` | no |  |
+| `ticket` | `string \| null` | no | Required from a remote web login (browser.login.open {mode:'remote'}). |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `height` | `number` | yes |  |
+| `maxFps` | `number` | no | Frames per second at most. |
+| `viewId` | `string` | yes |  |
+| `width` | `number` | yes |  |
 
 ### `checkpoint.delete`
 
@@ -1933,6 +2140,83 @@ Global guidelines (M90 §17, capability globalGuidelines): replace the file. Ref
 |---|---|---|---|
 | `sha256` | `string` | yes | SHA-256 of the file as saved. |
 
+### `host.human.answer`
+
+*Direction:* server → client
+
+Core -> browser: the person's answer to a step (15 s at most).
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `answer` | `Record<string, unknown>` | yes | {type:'otp', code} \| {type:'done'} \| {type:'cancel', reason?} \| {type:'credential', ref?, values:{username?, password?}} (only from core's secure forms). Never logged. |
+| `stepId` | `string` | yes |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `filled` | `string[] \| null` | no |  |
+| `state` | `string` | no |  |
+| `wall` | `{ kind?: string \| null; present?: boolean; } \| null` | no |  |
+
+### `host.human.ended`
+
+*Direction:* client → server
+
+Notification from a core-launched browser: a step ended.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `outcome` | `string` | yes | 'resolved', 'cancelled', 'expired', 'tab_closed', 'session_ended' or 'navigated_away' (anything else is read as 'failed'). |
+| `stepId` | `string` | yes |  |
+| `wall` | `{ kind?: string \| null; present?: boolean; } \| boolean \| null` | no |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `ok` | `boolean` | no | True when the call succeeded. |
+
+### `host.human.needed`
+
+*Direction:* client → server
+
+Notification from a core-launched browser: a step needs the person. Only from the host that serves the step's session.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `step` | `{ attempt?: number; canView?: boolean; expiresAt?: string \| number \| null; need?: { fields?: string[] \| null; hint?: string \| null; kind?: "credential" \| "otp" \| "captcha" \| "passkey" \| "device_approval" \| "confirm" \| "unknown"; otpChannel?: "totp" \| "email" \| "sms" \| "app" \| "unknown" \| null; otpLength?: number \| null; }; openedAt?: string \| number \| null; origin?: string; sessionId: string; state?: "waiting" \| "viewing" \| "filling" \| "verifying" \| "resolved" \| "failed" \| "cancelled" \| "expired"; stepId: string; targetId?: string; url?: string \| null; viewId?: string \| null; wallKind?: string \| null; }` | yes | The browser's step object (browser reply §6). |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `ok` | `boolean` | no | True when the call succeeded. |
+
+### `host.human.status`
+
+*Direction:* server → client
+
+Core -> browser: the open steps (after a reconnect).
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `sessionId` | `string \| null` | no |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `steps` | `({ attempt?: number; canView?: boolean; expiresAt?: string \| number \| null; need?: { fields?: string[] \| null; hint?: string \| null; kind?: "credential" \| "otp" \| "captcha" \| "passkey" \| "device_approval" \| "confirm" \| "unknown"; otpChannel?: "totp" \| "email" \| "sms" \| "app" \| "unknown" \| null; otpLength?: number \| null; }; openedAt?: string \| number \| null; origin?: string; sessionId: string; state?: "waiting" \| "viewing" \| "filling" \| "verifying" \| "resolved" \| "failed" \| "cancelled" \| "expired"; stepId: string; targetId?: string; url?: string \| null; viewId?: string \| null; wallKind?: string \| null; })[]` | no |  |
+
 ### `host.turnContext`
 
 *Direction:* server → client
@@ -1956,6 +2240,127 @@ At turn start, ask the session's host-tools connection for a note for the turn's
 |---|---|---|---|
 | `coversSkills` | `string[] \| null` | no | Names of skills this note already carries (1.37.0). Core does not auto-inject them on the turn this answer belongs to (a 'compaction' answer: the next turn), and does not count them as injected, so a later turn without this cover can still bring them in. At most 16 names, not counted in the 4000-character limit. |
 | `text` | `string` | no | Site memory for the first call, or '' for nothing. Core keeps at most 4000 characters (cut at a line boundary), drops control characters but newlines, and adds it to the turn's user message as an untrusted <host-context> block. After a compaction (reason 'compaction') it is kept with the summary instead and the summariser never reads it. |
+
+### `host.view.ack`
+
+*Direction:* server → client
+
+Core -> browser (notification): the viewer received frame seq.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `seq` | `number` | yes |  |
+| `viewId` | `string` | yes |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `ok` | `boolean` | no | True when the call succeeded. |
+
+### `host.view.ended`
+
+*Direction:* client → server
+
+Notification from a core-launched browser: a view stopped.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `reason` | `string` | no | 'stopped', 'idle', 'step_closed', 'tab_closed' or 'navigation_refused'. |
+| `viewId` | `string` | yes |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `ok` | `boolean` | no | True when the call succeeded. |
+
+### `host.view.frame`
+
+*Direction:* client → server
+
+Notification from a core-launched browser: one view frame (JPEG, <= 200 KB, <= 5 fps); relayed to the viewer only, never stored.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `data` | `string` | yes | Base64 JPEG, at most 200 KB decoded; never stored. |
+| `height` | `number` | yes |  |
+| `seq` | `number` | yes |  |
+| `ts` | `number \| null` | no |  |
+| `viewId` | `string` | yes |  |
+| `width` | `number` | yes |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `ok` | `boolean` | no | True when the call succeeded. |
+
+### `host.view.input`
+
+*Direction:* server → client
+
+Core -> browser (notification): the viewer's input, in frame pixels.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `events` | `({ button?: "left" \| "middle" \| "right" \| "none" \| null; clickCount?: number \| null; code?: string \| null; deltaX?: number \| null; deltaY?: number \| null; key?: string \| null; kind: "pointer" \| "wheel" \| "key" \| "text"; modifiers?: number \| null; text?: string \| null; type?: "down" \| "up" \| "move" \| "press" \| null; x?: number \| null; y?: number \| null; })[]` | yes |  |
+| `viewId` | `string` | yes |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `ok` | `boolean` | no | True when the call succeeded. |
+
+### `host.view.start`
+
+*Direction:* server → client
+
+Core -> browser: start the view of a step's tab (B6).
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `maxFps` | `number` | no |  |
+| `maxWidth` | `number` | no |  |
+| `quality` | `number` | no |  |
+| `stepId` | `string` | yes |  |
+| `viewId` | `string` | yes |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `height` | `number` | yes |  |
+| `width` | `number` | yes |  |
+
+### `host.view.stop`
+
+*Direction:* server → client
+
+Core -> browser (notification): stop a view.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `viewId` | `string` | yes |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `ok` | `boolean` | no | True when the call succeeded. |
 
 ### `integration.install`
 
@@ -6282,6 +6687,7 @@ Ask the client to run one of its host tools.
 | `downloadsDir` | `string \| null` | no | 1.72.0: where downloaded files go: <resultsDir>/.snowpea-downloads (made when used, with a .gitignore of '*'). |
 | `guard` | `string \| null` | no | 'agent-switch' while session.setAgent {guardTurn} guards this session or one it was delegated from (1.25.0): a host asks before its own acting tools, whatever tag they were registered with. |
 | `hasProject` | `boolean \| null` | no | 1.72.0: false when session.create had noProject true. |
+| `humanStepTtlMs` | `number \| null` | no | M90 §9 (capability hostHumanSteps): to a core-launched browser only, the lifetime of a human step this call opens (jarvis.browser.loginTimeoutMinutes, default 20 minutes). |
 | `job` | `{ createdVia: "rpc" \| "tool"; fingerprint: string; id: string; meta?: Record<string, unknown> \| null; ownerClientId?: string \| null; runId: string; scheduledAt: string; trigger: "schedule" \| "runNow"; } \| null` | no | The scheduled run behind the root's running turn (1.23.0); set only when origin is 'schedule'. A delegated child reports its root's. |
 | `mode` | `"plan" \| "accept" \| "auto"` | no | The session's mode. A code-running tool registered as 'read' must refuse mutations in plan mode itself and escalate the rest with approval.ask. |
 | `model` | `{ canSee: boolean; contextWindow?: number \| null; localStyle: boolean; } \| null` | no | 1.55.0: the session's current model, so a host can shape what it returns (a screenshot only for a model that can see, a shorter snapshot for a small window). Absent from older daemons. |
@@ -6939,6 +7345,21 @@ Set the sidebar order (1.47.0).
 | `running` | `number` | no | Agents processes running now. |
 | `state` | `"starting" \| "ready" \| "stopping" \| "stopped" \| "crashed" \| "failed" \| "unavailable"` | yes | As JarvisBrowserStatusResult.state. |
 
+### `browser.login.pending`
+
+| field | type | required | description |
+|---|---|---|---|
+| `handoff` | `{ attempt?: number; canView?: boolean; expiresAt: string; id: string; modes?: ("code" \| "done" \| "view" \| "remote" \| "cancel")[]; need: { fields?: string[] \| null; hint?: string \| null; kind: "credential" \| "otp" \| "captcha" \| "passkey" \| "device_approval" \| "confirm" \| "unknown"; otpChannel?: string \| null; otpLength?: number \| null; }; openedAt: string; origin: string; role: "jarvis" \| "agents"; sessionId: string; state: "waiting" \| "viewing" \| "filling" \| "verifying" \| "resolved" \| "failed" \| "cancelled" \| "expired"; viewing?: boolean; wallKind?: string \| null; }` | yes | One open human step (M90 §9, browser.login.*). |
+
+### `browser.login.resolved`
+
+| field | type | required | description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `origin` | `string` | yes |  |
+| `outcome` | `string` | yes | resolved, cancelled, expired, tab_closed, session_ended, navigated_away, host_gone or failed. |
+| `sessionId` | `string` | yes |  |
+
 ### `browser.module.progress`
 
 | field | type | required | description |
@@ -6952,6 +7373,23 @@ Set the sidebar order (1.47.0).
 | `sandbox` | `string \| null` | no | With done: --version-json's sandbox. |
 | `total` | `number` | no | Of this many. |
 | `version` | `string \| null` | no | The module version. |
+
+### `browser.view.ended`
+
+| field | type | required | description |
+|---|---|---|---|
+| `reason` | `string` | yes | stopped, idle, step_closed, tab_closed, navigation_refused, replaced, host_gone or closed. |
+| `viewId` | `string` | yes |  |
+
+### `browser.view.frame`
+
+| field | type | required | description |
+|---|---|---|---|
+| `data` | `string` | yes | Base64 JPEG (at most 200 KB decoded). |
+| `height` | `number` | yes |  |
+| `seq` | `number` | yes |  |
+| `viewId` | `string` | yes |  |
+| `width` | `number` | yes |  |
 
 ### `commands.changed`
 

@@ -237,7 +237,7 @@ PLAIN: dict[str, str] = {
         "briefings.projects.[].project briefings.projects.[].schedule "
         "briefings.projects.[].sections briefings.projects.[].timezone "
         "budget.dailyTokens budget.wakesPerHour delegation.default "
-        "browser.idleMinutes browser.maxDownloadMB "
+        "browser.idleMinutes browser.loginTimeoutMinutes browser.maxDownloadMB browser.remoteView "
         "delegation.projectTtlHours enabled exposeBrowser external.clis.*.defaultMode "
         "external.clis.*.enabled external.enabled external.idleSec external.maxProcesses "
         "external.view "

@@ -273,6 +273,17 @@ PERSON_METHODS: dict[str, bool] = {
     "jarvis.browser.status": False,
     "jarvis.browser.start": True,
     "jarvis.browser.stop": False,
+    # M90 §9 (WP8): a browser's human steps and their view are the person's (a
+    # remote web login too: the view also needs the ticket and the tunnel unlock).
+    "browser.login.list": False,
+    "browser.login.open": False,
+    "browser.login.code": False,
+    "browser.login.done": False,
+    "browser.login.cancel": False,
+    "browser.view.open": False,
+    "browser.view.input": False,
+    "browser.view.ack": False,
+    "browser.view.close": False,
     # M90 §3: people read Jarvis's proposal history (a remote web login too).
     "jarvis.proposal.list": False,
     # M90 §2: Jarvis's setup steps are the person's (a remote web login too).

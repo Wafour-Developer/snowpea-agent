@@ -931,6 +931,123 @@ export interface AudioVoicesResult {
   })[];
 }
 
+/** `browser.login.cancel` params. M90 §9.2: cancel the step; its view stops and the agent is told. People only. */
+export interface BrowserLoginCancelParams {
+  /** The hand-off id. */
+  id: string;
+  reason?: string | null;
+}
+
+/** `browser.login.cancel` result. */
+export interface BrowserLoginCancelResult {
+  filled?: string[] | null;
+  id: string;
+  state: "waiting" | "viewing" | "filling" | "verifying" | "resolved" | "failed" | "cancelled" | "expired";
+  /** The browser still sees the login wall (after an answer). */
+  wall?: boolean | null;
+}
+
+/** `browser.login.code` params. M90 §9.6.6 (V5): the one-time code the person typed into core's secure code field, for an 'otp' step; sent once to the browser as host.human.answer {type:'otp', code}. Never stored, logged or shown to a model. People only. */
+export interface BrowserLoginCodeParams {
+  /** The one-time code the person typed into core's secure code field (V5). Sent once to the browser; never stored, logged or shown to a model. */
+  code: string;
+  /** The hand-off id. */
+  id: string;
+}
+
+/** `browser.login.code` result. */
+export interface BrowserLoginCodeResult {
+  filled?: string[] | null;
+  id: string;
+  state: "waiting" | "viewing" | "filling" | "verifying" | "resolved" | "failed" | "cancelled" | "expired";
+  /** The browser still sees the login wall (after an answer). */
+  wall?: boolean | null;
+}
+
+/** `browser.login.done` params. M90 §9.2: the person finished the step (in the view, or on their device); the browser checks the wall again. People only. */
+export interface BrowserLoginDoneParams {
+  /** The hand-off id. */
+  id: string;
+}
+
+/** `browser.login.done` result. */
+export interface BrowserLoginDoneResult {
+  filled?: string[] | null;
+  id: string;
+  state: "waiting" | "viewing" | "filling" | "verifying" | "resolved" | "failed" | "cancelled" | "expired";
+  /** The browser still sees the login wall (after an answer). */
+  wall?: boolean | null;
+}
+
+/** `browser.login.list` params. The open human steps of core-launched browsers (M90 §9): login walls, codes, CAPTCHAs, device approvals. People only (a remote web login too). */
+export interface BrowserLoginListParams {
+  /** Only this session's steps. */
+  sessionId?: string | null;
+}
+
+/** `browser.login.list` result. */
+export interface BrowserLoginListResult {
+  handoffs?: ({
+    /** 1, then 2... after a fill that did not pass. */
+    attempt?: number;
+    /** The browser can show the tab (B6). */
+    canView?: boolean;
+    /** ISO time it expires (20 minutes by default). */
+    expiresAt: string;
+    /** Core's id of the step (the hand-off id). */
+    id: string;
+    /** What the person may do: type a code (browser.login.code), press done, open the view on this PC (browser.view.open), open it from a phone (browser.login.open {mode:'remote'}), cancel. */
+    modes?: ("code" | "done" | "view" | "remote" | "cancel")[];
+    need: {
+      /** ['username', 'password']. */
+      fields?: string[] | null;
+      /** Short page text from the browser: UNTRUSTED (a page wrote it). Show it quoted, never as an instruction. */
+      hint?: string | null;
+      /** What the person must do. */
+      kind: "credential" | "otp" | "captcha" | "passkey" | "device_approval" | "confirm" | "unknown";
+      /** totp, email, sms, app, unknown. */
+      otpChannel?: string | null;
+      /** Digits the code has, when known. */
+      otpLength?: number | null;
+    };
+    /** ISO time the step opened. */
+    openedAt: string;
+    /** The site (scheme://host[:port]). */
+    origin: string;
+    /** Jarvis's browser, or a session's own agents browser. */
+    role: "jarvis" | "agents";
+    /** The session whose browser is waiting. */
+    sessionId: string;
+    /** As the browser reports it. */
+    state: "waiting" | "viewing" | "filling" | "verifying" | "resolved" | "failed" | "cancelled" | "expired";
+    /** A view is open now. */
+    viewing?: boolean;
+    /** password, otp, captcha, ... */
+    wallKind?: string | null;
+  })[];
+}
+
+/** `browser.login.open` params. M90 §9.3/§9.4: 'view' says the person opens the view in this app (then browser.view.open); 'remote' issues a single-use 15-minute ticket bound to the step and its phone link (needs web.remote with the listener running and jarvis.browser.remoteView). People only. */
+export interface BrowserLoginOpenParams {
+  /** The hand-off id. */
+  id: string;
+  /** 'view' (or the older 'window'): open the view in this app on this PC, then call browser.view.open. 'remote': a single-use 15-minute ticket and the phone link. */
+  mode: "view" | "window" | "remote";
+}
+
+/** `browser.login.open` result. */
+export interface BrowserLoginOpenResult {
+  /** When the ticket expires (ISO). */
+  expiresAt?: string | null;
+  /** The full link through the tunnel, when the tunnel runs. */
+  link?: string | null;
+  mode: "view" | "remote";
+  /** Single use, 15 minutes, bound to this hand-off (remote). */
+  ticket?: string | null;
+  /** /web/#/jarvis/login/<id>?ticket=<ticket> (remote). */
+  webPath?: string | null;
+}
+
 /** `browser.module.apparmor` params. Headless browser module (M90 §16.7): the AppArmor profile for the installed module (its template filled with the resolved versions folder; a symbolic link there is refused) and the root commands the PERSON runs. Core never runs them. A local person only. */
 export type BrowserModuleApparmorParams = Record<string, unknown>;
 
@@ -1065,6 +1182,74 @@ export interface BrowserModuleUpdateResult {
   started: boolean;
   /** The version the job installs. */
   version?: string | null;
+}
+
+/** `browser.view.ack` params. Acknowledge a frame of an open view (at most 2 are unacknowledged). */
+export interface BrowserViewAckParams {
+  seq: number;
+  viewId: string;
+}
+
+/** `browser.view.ack` result. */
+export interface BrowserViewAckResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
+}
+
+/** `browser.view.close` params. Close an open view (the step stays open). */
+export interface BrowserViewCloseParams {
+  viewId: string;
+}
+
+/** `browser.view.close` result. */
+export interface BrowserViewCloseResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
+}
+
+/** `browser.view.input` params. Pointer, wheel, key and text input for an open view, from the connection that opened it only. Relayed, never logged or stored. */
+export interface BrowserViewInputParams {
+  events: ({
+    button?: "left" | "middle" | "right" | "none" | null;
+    clickCount?: number | null;
+    code?: string | null;
+    deltaX?: number | null;
+    deltaY?: number | null;
+    key?: string | null;
+    kind: "pointer" | "wheel" | "key" | "text";
+    modifiers?: number | null;
+    /** Typed text; never logged or stored. */
+    text?: string | null;
+    /** pointer: down/up/move; key: down/up/press. */
+    type?: "down" | "up" | "move" | "press" | null;
+    /** In frame pixels. */
+    x?: number | null;
+    y?: number | null;
+  })[];
+  viewId: string;
+}
+
+/** `browser.view.input` result. */
+export interface BrowserViewInputResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
+}
+
+/** `browser.view.open` params. Open the view of a step's tab (B6). A local person needs no ticket; a remote web login needs the step's ticket and, through the tunnel, the terminal unlock (web.tunnel.unlock). Frames (browser.view.frame) go to this connection only and are never stored; another open replaces the view. */
+export interface BrowserViewOpenParams {
+  handoffId: string;
+  maxWidth?: number | null;
+  /** Required from a remote web login (browser.login.open {mode:'remote'}). */
+  ticket?: string | null;
+}
+
+/** `browser.view.open` result. */
+export interface BrowserViewOpenResult {
+  height: number;
+  /** Frames per second at most. */
+  maxFps?: number;
+  viewId: string;
+  width: number;
 }
 
 /** `checkpoint.delete` params. Delete one checkpoint, or all checkpoints for a session. */
@@ -2893,6 +3078,108 @@ export interface GuidelinesSetResult {
   sha256: string;
 }
 
+/** `host.human.answer` params. Core -> browser: the person's answer to a step (15 s at most). */
+export interface HostHumanAnswerParams {
+  /** {type:'otp', code} | {type:'done'} | {type:'cancel', reason?} | {type:'credential', ref?, values:{username?, password?}} (only from core's secure forms). Never logged. */
+  answer: Record<string, unknown>;
+  stepId: string;
+}
+
+/** `host.human.answer` result. */
+export interface HostHumanAnswerResult {
+  filled?: string[] | null;
+  state?: string;
+  wall?: {
+    kind?: string | null;
+    present?: boolean;
+  } | null;
+}
+
+/** `host.human.ended` params. Notification from a core-launched browser: a step ended. */
+export interface HostHumanEndedParams {
+  /** 'resolved', 'cancelled', 'expired', 'tab_closed', 'session_ended' or 'navigated_away' (anything else is read as 'failed'). */
+  outcome: string;
+  stepId: string;
+  wall?: {
+    kind?: string | null;
+    present?: boolean;
+  } | boolean | null;
+}
+
+/** `host.human.ended` result. */
+export interface HostHumanEndedResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
+}
+
+/** `host.human.needed` params. Notification from a core-launched browser: a step needs the person. Only from the host that serves the step's session. */
+export interface HostHumanNeededParams {
+  /** The browser's step object (browser reply §6). */
+  step: {
+    attempt?: number;
+    canView?: boolean;
+    expiresAt?: string | number | null;
+    need?: {
+      /** ['username', 'password']. */
+      fields?: string[] | null;
+      /** Short page text; untrusted, never a field value. */
+      hint?: string | null;
+      /** What the person must do. */
+      kind?: "credential" | "otp" | "captcha" | "passkey" | "device_approval" | "confirm" | "unknown";
+      otpChannel?: "totp" | "email" | "sms" | "app" | "unknown" | null;
+      otpLength?: number | null;
+    };
+    openedAt?: string | number | null;
+    origin?: string;
+    sessionId: string;
+    state?: "waiting" | "viewing" | "filling" | "verifying" | "resolved" | "failed" | "cancelled" | "expired";
+    stepId: string;
+    targetId?: string;
+    url?: string | null;
+    viewId?: string | null;
+    wallKind?: string | null;
+  };
+}
+
+/** `host.human.needed` result. */
+export interface HostHumanNeededResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
+}
+
+/** `host.human.status` params. Core -> browser: the open steps (after a reconnect). */
+export interface HostHumanStatusParams {
+  sessionId?: string | null;
+}
+
+/** `host.human.status` result. */
+export interface HostHumanStatusResult {
+  steps?: ({
+    attempt?: number;
+    canView?: boolean;
+    expiresAt?: string | number | null;
+    need?: {
+      /** ['username', 'password']. */
+      fields?: string[] | null;
+      /** Short page text; untrusted, never a field value. */
+      hint?: string | null;
+      /** What the person must do. */
+      kind?: "credential" | "otp" | "captcha" | "passkey" | "device_approval" | "confirm" | "unknown";
+      otpChannel?: "totp" | "email" | "sms" | "app" | "unknown" | null;
+      otpLength?: number | null;
+    };
+    openedAt?: string | number | null;
+    origin?: string;
+    sessionId: string;
+    state?: "waiting" | "viewing" | "filling" | "verifying" | "resolved" | "failed" | "cancelled" | "expired";
+    stepId: string;
+    targetId?: string;
+    url?: string | null;
+    viewId?: string | null;
+    wallKind?: string | null;
+  })[];
+}
+
 /** `host.turnContext` params. At turn start, ask the session's host-tools connection for a note for the turn's first model call (1.31.0). Only on a browser connection that sent tool.register {capabilities: ['turnContext']}; 300 ms deadline, fail-open. */
 export interface HostTurnContextParams {
   /** The turn's user text, at most 4000 characters. Use it to pick sites; keep none of it. */
@@ -2915,6 +3202,102 @@ export interface HostTurnContextResult {
   coversSkills?: string[] | null;
   /** Site memory for the first call, or '' for nothing. Core keeps at most 4000 characters (cut at a line boundary), drops control characters but newlines, and adds it to the turn's user message as an untrusted <host-context> block. After a compaction (reason 'compaction') it is kept with the summary instead and the summariser never reads it. */
   text?: string;
+}
+
+/** `host.view.ack` params. Core -> browser (notification): the viewer received frame seq. */
+export interface HostViewAckParams {
+  seq: number;
+  viewId: string;
+}
+
+/** `host.view.ack` result. */
+export interface HostViewAckResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
+}
+
+/** `host.view.ended` params. Notification from a core-launched browser: a view stopped. */
+export interface HostViewEndedParams {
+  /** 'stopped', 'idle', 'step_closed', 'tab_closed' or 'navigation_refused'. */
+  reason?: string;
+  viewId: string;
+}
+
+/** `host.view.ended` result. */
+export interface HostViewEndedResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
+}
+
+/** `host.view.frame` params. Notification from a core-launched browser: one view frame (JPEG, <= 200 KB, <= 5 fps); relayed to the viewer only, never stored. */
+export interface HostViewFrameParams {
+  /** Base64 JPEG, at most 200 KB decoded; never stored. */
+  data: string;
+  height: number;
+  seq: number;
+  ts?: number | null;
+  viewId: string;
+  width: number;
+}
+
+/** `host.view.frame` result. */
+export interface HostViewFrameResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
+}
+
+/** `host.view.input` params. Core -> browser (notification): the viewer's input, in frame pixels. */
+export interface HostViewInputParams {
+  events: ({
+    button?: "left" | "middle" | "right" | "none" | null;
+    clickCount?: number | null;
+    code?: string | null;
+    deltaX?: number | null;
+    deltaY?: number | null;
+    key?: string | null;
+    kind: "pointer" | "wheel" | "key" | "text";
+    modifiers?: number | null;
+    /** Typed text; never logged or stored. */
+    text?: string | null;
+    /** pointer: down/up/move; key: down/up/press. */
+    type?: "down" | "up" | "move" | "press" | null;
+    /** In frame pixels. */
+    x?: number | null;
+    y?: number | null;
+  })[];
+  viewId: string;
+}
+
+/** `host.view.input` result. */
+export interface HostViewInputResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
+}
+
+/** `host.view.start` params. Core -> browser: start the view of a step's tab (B6). */
+export interface HostViewStartParams {
+  maxFps?: number;
+  maxWidth?: number;
+  quality?: number;
+  stepId: string;
+  viewId: string;
+}
+
+/** `host.view.start` result. */
+export interface HostViewStartResult {
+  height: number;
+  width: number;
+}
+
+/** `host.view.stop` params. Core -> browser (notification): stop a view. */
+export interface HostViewStopParams {
+  viewId: string;
+}
+
+/** `host.view.stop` result. */
+export interface HostViewStopResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
 }
 
 /** `integration.install` params. Install the hook entries into a CLI's config; human connection only (1.73.0). */
@@ -11148,6 +11531,8 @@ export interface ToolInvokeParams {
   guard?: string | null;
   /** 1.72.0: false when session.create had noProject true. */
   hasProject?: boolean | null;
+  /** M90 §9 (capability hostHumanSteps): to a core-launched browser only, the lifetime of a human step this call opens (jarvis.browser.loginTimeoutMinutes, default 20 minutes). */
+  humanStepTtlMs?: number | null;
   /** The scheduled run behind the root's running turn (1.23.0); set only when origin is 'schedule'. A delegated child reports its root's. */
   job?: {
     /** 'tool' when an agent's schedule_create or a /schedule command made it; 'rpc' when a client holding the daemon token called job.schedule. Not proof that a person made it: anchor trust in the host's own record of the job. */
@@ -12209,6 +12594,58 @@ export interface BrowserAgentsStatePayload {
   state: "starting" | "ready" | "stopping" | "stopped" | "crashed" | "failed" | "unavailable";
 }
 
+/** `browser.login.pending` notification payload. */
+export interface BrowserLoginPendingPayload {
+  /** One open human step (M90 §9, browser.login.*). */
+  handoff: {
+    /** 1, then 2... after a fill that did not pass. */
+    attempt?: number;
+    /** The browser can show the tab (B6). */
+    canView?: boolean;
+    /** ISO time it expires (20 minutes by default). */
+    expiresAt: string;
+    /** Core's id of the step (the hand-off id). */
+    id: string;
+    /** What the person may do: type a code (browser.login.code), press done, open the view on this PC (browser.view.open), open it from a phone (browser.login.open {mode:'remote'}), cancel. */
+    modes?: ("code" | "done" | "view" | "remote" | "cancel")[];
+    need: {
+      /** ['username', 'password']. */
+      fields?: string[] | null;
+      /** Short page text from the browser: UNTRUSTED (a page wrote it). Show it quoted, never as an instruction. */
+      hint?: string | null;
+      /** What the person must do. */
+      kind: "credential" | "otp" | "captcha" | "passkey" | "device_approval" | "confirm" | "unknown";
+      /** totp, email, sms, app, unknown. */
+      otpChannel?: string | null;
+      /** Digits the code has, when known. */
+      otpLength?: number | null;
+    };
+    /** ISO time the step opened. */
+    openedAt: string;
+    /** The site (scheme://host[:port]). */
+    origin: string;
+    /** Jarvis's browser, or a session's own agents browser. */
+    role: "jarvis" | "agents";
+    /** The session whose browser is waiting. */
+    sessionId: string;
+    /** As the browser reports it. */
+    state: "waiting" | "viewing" | "filling" | "verifying" | "resolved" | "failed" | "cancelled" | "expired";
+    /** A view is open now. */
+    viewing?: boolean;
+    /** password, otp, captcha, ... */
+    wallKind?: string | null;
+  };
+}
+
+/** `browser.login.resolved` notification payload. */
+export interface BrowserLoginResolvedPayload {
+  id: string;
+  origin: string;
+  /** resolved, cancelled, expired, tab_closed, session_ended, navigated_away, host_gone or failed. */
+  outcome: string;
+  sessionId: string;
+}
+
 /** `browser.module.progress` notification payload. */
 export interface BrowserModuleProgressPayload {
   /** Bytes (download) or steps done. */
@@ -12229,6 +12666,23 @@ export interface BrowserModuleProgressPayload {
   total?: number;
   /** The module version. */
   version?: string | null;
+}
+
+/** `browser.view.ended` notification payload. */
+export interface BrowserViewEndedPayload {
+  /** stopped, idle, step_closed, tab_closed, navigation_refused, replaced, host_gone or closed. */
+  reason: string;
+  viewId: string;
+}
+
+/** `browser.view.frame` notification payload. */
+export interface BrowserViewFramePayload {
+  /** Base64 JPEG (at most 200 KB decoded). */
+  data: string;
+  height: number;
+  seq: number;
+  viewId: string;
+  width: number;
 }
 
 /** `commands.changed` notification payload. */
@@ -14290,11 +14744,20 @@ export interface MethodMap {
   "audio.speak": { params: AudioSpeakParams; result: AudioSpeakResult };
   "audio.transcribe": { params: AudioTranscribeParams; result: AudioTranscribeResult };
   "audio.voices": { params: AudioVoicesParams; result: AudioVoicesResult };
+  "browser.login.cancel": { params: BrowserLoginCancelParams; result: BrowserLoginCancelResult };
+  "browser.login.code": { params: BrowserLoginCodeParams; result: BrowserLoginCodeResult };
+  "browser.login.done": { params: BrowserLoginDoneParams; result: BrowserLoginDoneResult };
+  "browser.login.list": { params: BrowserLoginListParams; result: BrowserLoginListResult };
+  "browser.login.open": { params: BrowserLoginOpenParams; result: BrowserLoginOpenResult };
   "browser.module.apparmor": { params: BrowserModuleApparmorParams; result: BrowserModuleApparmorResult };
   "browser.module.install": { params: BrowserModuleInstallParams; result: BrowserModuleInstallResult };
   "browser.module.status": { params: BrowserModuleStatusParams; result: BrowserModuleStatusResult };
   "browser.module.uninstall": { params: BrowserModuleUninstallParams; result: BrowserModuleUninstallResult };
   "browser.module.update": { params: BrowserModuleUpdateParams; result: BrowserModuleUpdateResult };
+  "browser.view.ack": { params: BrowserViewAckParams; result: BrowserViewAckResult };
+  "browser.view.close": { params: BrowserViewCloseParams; result: BrowserViewCloseResult };
+  "browser.view.input": { params: BrowserViewInputParams; result: BrowserViewInputResult };
+  "browser.view.open": { params: BrowserViewOpenParams; result: BrowserViewOpenResult };
   "checkpoint.delete": { params: CheckpointDeleteParams; result: CheckpointDeleteResult };
   "checkpoint.diff": { params: CheckpointDiffParams; result: CheckpointDiffResult };
   "checkpoint.list": { params: CheckpointListParams; result: CheckpointListResult };
@@ -14340,7 +14803,17 @@ export interface MethodMap {
   "goal.set": { params: GoalSetParams; result: GoalSetResult };
   "guidelines.get": { params: GuidelinesGetParams; result: GuidelinesGetResult };
   "guidelines.set": { params: GuidelinesSetParams; result: GuidelinesSetResult };
+  "host.human.answer": { params: HostHumanAnswerParams; result: HostHumanAnswerResult };
+  "host.human.ended": { params: HostHumanEndedParams; result: HostHumanEndedResult };
+  "host.human.needed": { params: HostHumanNeededParams; result: HostHumanNeededResult };
+  "host.human.status": { params: HostHumanStatusParams; result: HostHumanStatusResult };
   "host.turnContext": { params: HostTurnContextParams; result: HostTurnContextResult };
+  "host.view.ack": { params: HostViewAckParams; result: HostViewAckResult };
+  "host.view.ended": { params: HostViewEndedParams; result: HostViewEndedResult };
+  "host.view.frame": { params: HostViewFrameParams; result: HostViewFrameResult };
+  "host.view.input": { params: HostViewInputParams; result: HostViewInputResult };
+  "host.view.start": { params: HostViewStartParams; result: HostViewStartResult };
+  "host.view.stop": { params: HostViewStopParams; result: HostViewStopResult };
   "integration.install": { params: IntegrationInstallParams; result: IntegrationInstallResult };
   "integration.list": { params: IntegrationListParams; result: IntegrationListResult };
   "integration.uninstall": { params: IntegrationUninstallParams; result: IntegrationUninstallResult };
@@ -14581,11 +15054,20 @@ export type ClientMethod =
   | "audio.speak"
   | "audio.transcribe"
   | "audio.voices"
+  | "browser.login.cancel"
+  | "browser.login.code"
+  | "browser.login.done"
+  | "browser.login.list"
+  | "browser.login.open"
   | "browser.module.apparmor"
   | "browser.module.install"
   | "browser.module.status"
   | "browser.module.uninstall"
   | "browser.module.update"
+  | "browser.view.ack"
+  | "browser.view.close"
+  | "browser.view.input"
+  | "browser.view.open"
   | "checkpoint.delete"
   | "checkpoint.diff"
   | "checkpoint.list"
@@ -14631,6 +15113,10 @@ export type ClientMethod =
   | "goal.set"
   | "guidelines.get"
   | "guidelines.set"
+  | "host.human.ended"
+  | "host.human.needed"
+  | "host.view.ended"
+  | "host.view.frame"
   | "integration.install"
   | "integration.list"
   | "integration.uninstall"
@@ -14848,7 +15334,13 @@ export type ClientMethod =
 /** Methods the server calls on the client (bidirectional JSON-RPC). */
 export type ServerMethod =
   | "approval.request"
+  | "host.human.answer"
+  | "host.human.status"
   | "host.turnContext"
+  | "host.view.ack"
+  | "host.view.input"
+  | "host.view.start"
+  | "host.view.stop"
   | "question.request"
   | "tool.invoke";
 
@@ -14859,7 +15351,11 @@ export interface EventMap {
   "approval.route.changed": ApprovalRouteChangedPayload;
   "audio.install.progress": AudioInstallProgressPayload;
   "browser.agents.state": BrowserAgentsStatePayload;
+  "browser.login.pending": BrowserLoginPendingPayload;
+  "browser.login.resolved": BrowserLoginResolvedPayload;
   "browser.module.progress": BrowserModuleProgressPayload;
+  "browser.view.ended": BrowserViewEndedPayload;
+  "browser.view.frame": BrowserViewFramePayload;
   "commands.changed": CommandsChangedPayload;
   "external.clis.changed": ExternalClisChangedPayload;
   "external.event": ExternalEventPayload;
@@ -14913,7 +15409,11 @@ export const EVENT_NAMES: readonly EventName[] = [
   "approval.route.changed",
   "audio.install.progress",
   "browser.agents.state",
+  "browser.login.pending",
+  "browser.login.resolved",
   "browser.module.progress",
+  "browser.view.ended",
+  "browser.view.frame",
   "commands.changed",
   "external.clis.changed",
   "external.event",

@@ -2494,6 +2494,14 @@ class ToolInvokeRequest(Payload):
             "window). Absent from older daemons."
         ),
     )
+    humanStepTtlMs: int | None = Field(
+        default=None,
+        description=(
+            "M90 §9 (capability hostHumanSteps): to a core-launched browser only, the "
+            "lifetime of a human step this call opens (jarvis.browser.loginTimeoutMinutes, "
+            "default 20 minutes)."
+        ),
+    )
 
 
 class ToolInvokeResult(Payload):
@@ -13097,6 +13105,337 @@ class BrowserAgentsStateNotification(Payload):
     running: int = Field(default=0, description="Agents processes running now.")
 
 
+# --------------------------------------------------------------------------
+# M90 §9 (WP8): human steps (browser reply §6, host.human.*) and the view (B6,
+# host.view.*), and their client wire browser.login.* / browser.view.*.
+# --------------------------------------------------------------------------
+
+HumanNeedKind = Literal[
+    "credential", "otp", "captcha", "passkey", "device_approval", "confirm", "unknown"
+]
+HumanStepState = Literal[
+    "waiting", "viewing", "filling", "verifying", "resolved", "failed", "cancelled", "expired"
+]
+
+
+class HostPayload(Payload):
+    """A host -> core payload: unknown keys are ignored (a newer browser may add some)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+
+class HostHumanNeed(HostPayload):
+    kind: HumanNeedKind = Field(default="unknown", description="What the person must do.")
+    fields: list[str] | None = Field(default=None, description="['username', 'password'].")
+    otpChannel: Literal["totp", "email", "sms", "app", "unknown"] | None = Field(default=None)
+    otpLength: int | None = Field(default=None, ge=1, le=16)
+    hint: str | None = Field(
+        default=None, description="Short page text; untrusted, never a field value."
+    )
+
+
+class HostHumanStep(HostPayload):
+    """The browser's step object (browser reply §6)."""
+
+    stepId: str = Field(min_length=1, max_length=128)
+    sessionId: str = Field(min_length=1, max_length=128)
+    targetId: str = Field(default="", max_length=256)
+    origin: str = Field(default="", max_length=512)
+    url: str | None = Field(default=None, max_length=4096)
+    state: HumanStepState = "waiting"
+    need: HostHumanNeed = Field(default_factory=HostHumanNeed)
+    wallKind: str | None = Field(default=None, max_length=64)
+    attempt: int = Field(default=1, ge=0, le=1000)
+    openedAt: str | float | None = None
+    expiresAt: str | float | None = None
+    canView: bool = False
+    viewId: str | None = None
+
+
+class HostHumanNeededParams(HostPayload):
+    """host.human.needed (notification, browser -> core)."""
+
+    step: HostHumanStep
+
+
+class HostHumanWall(HostPayload):
+    present: bool = False
+    kind: str | None = None
+
+
+class HostHumanEndedParams(HostPayload):
+    """host.human.ended (notification, browser -> core)."""
+
+    stepId: str = Field(min_length=1, max_length=128)
+    outcome: str = Field(
+        description=(
+            "'resolved', 'cancelled', 'expired', 'tab_closed', 'session_ended' or "
+            "'navigated_away' (anything else is read as 'failed')."
+        )
+    )
+    wall: HostHumanWall | bool | None = None
+
+
+class HostHumanAnswerRequest(Payload):
+    """host.human.answer (core -> browser): one answer to one step."""
+
+    stepId: str
+    answer: dict[str, Any] = Field(
+        description=(
+            "{type:'otp', code} | {type:'done'} | {type:'cancel', reason?} | "
+            "{type:'credential', ref?, values:{username?, password?}} (only from core's "
+            "secure forms). Never logged."
+        )
+    )
+
+
+class HostHumanAnswerResult(HostPayload):
+    state: str = Field(default="waiting")
+    filled: list[str] | None = None
+    wall: HostHumanWall | None = None
+
+
+class HostHumanStatusRequest(Payload):
+    """host.human.status (core -> browser): the open steps, after a reconnect."""
+
+    sessionId: str | None = None
+
+
+class HostHumanStatusResult(HostPayload):
+    steps: list[HostHumanStep] = Field(default_factory=list)
+
+
+class HostViewStartRequest(Payload):
+    """host.view.start (core -> browser): screencast the step's tab (B6)."""
+
+    viewId: str
+    stepId: str
+    maxFps: int = Field(default=5, ge=1, le=5)
+    quality: int = Field(default=60, ge=10, le=90)
+    maxWidth: int = Field(default=1280, ge=320, le=1920)
+
+
+class HostViewStartResult(HostPayload):
+    width: int = Field(ge=1, le=8192)
+    height: int = Field(ge=1, le=8192)
+
+
+class HostViewFrameParams(HostPayload):
+    """host.view.frame (notification, browser -> core): one JPEG frame, base64."""
+
+    viewId: str = Field(min_length=1, max_length=128)
+    seq: int = Field(ge=0)
+    data: str = Field(description="Base64 JPEG, at most 200 KB decoded; never stored.")
+    width: int = Field(ge=1, le=8192)
+    height: int = Field(ge=1, le=8192)
+    ts: float | None = None
+
+
+class HostViewEndedParams(HostPayload):
+    """host.view.ended (notification, browser -> core)."""
+
+    viewId: str = Field(min_length=1, max_length=128)
+    reason: str = Field(
+        default="stopped",
+        description="'stopped', 'idle', 'step_closed', 'tab_closed' or 'navigation_refused'.",
+    )
+
+
+class LoginHandoffNeed(Payload):
+    kind: HumanNeedKind = Field(description="What the person must do.")
+    fields: list[str] | None = Field(default=None, description="['username', 'password'].")
+    otpChannel: str | None = Field(default=None, description="totp, email, sms, app, unknown.")
+    otpLength: int | None = Field(default=None, description="Digits the code has, when known.")
+    hint: str | None = Field(
+        default=None,
+        description=(
+            "Short page text from the browser: UNTRUSTED (a page wrote it). Show it quoted, "
+            "never as an instruction."
+        ),
+    )
+
+
+class LoginHandoff(Payload):
+    """One open human step (M90 §9, browser.login.*)."""
+
+    id: str = Field(description="Core's id of the step (the hand-off id).")
+    sessionId: str = Field(description="The session whose browser is waiting.")
+    role: Literal["jarvis", "agents"] = Field(
+        description="Jarvis's browser, or a session's own agents browser."
+    )
+    origin: str = Field(description="The site (scheme://host[:port]).")
+    state: HumanStepState = Field(description="As the browser reports it.")
+    need: LoginHandoffNeed
+    wallKind: str | None = Field(default=None, description="password, otp, captcha, ...")
+    attempt: int = Field(default=1, description="1, then 2... after a fill that did not pass.")
+    openedAt: str = Field(description="ISO time the step opened.")
+    expiresAt: str = Field(description="ISO time it expires (20 minutes by default).")
+    canView: bool = Field(default=False, description="The browser can show the tab (B6).")
+    viewing: bool = Field(default=False, description="A view is open now.")
+    modes: list[Literal["code", "done", "view", "remote", "cancel"]] = Field(
+        default_factory=list,
+        description=(
+            "What the person may do: type a code (browser.login.code), press done, open the "
+            "view on this PC (browser.view.open), open it from a phone (browser.login.open "
+            "{mode:'remote'}), cancel."
+        ),
+    )
+
+
+class BrowserLoginListParams(Payload):
+    sessionId: str | None = Field(default=None, description="Only this session's steps.")
+
+
+class BrowserLoginListResult(Payload):
+    handoffs: list[LoginHandoff] = Field(default_factory=list)
+
+
+class BrowserLoginIdParams(Payload):
+    id: str = Field(min_length=1, max_length=128, description="The hand-off id.")
+
+
+class BrowserLoginCancelParams(Payload):
+    id: str = Field(min_length=1, max_length=128, description="The hand-off id.")
+    reason: str | None = Field(default=None, max_length=200)
+
+
+class BrowserLoginCodeParams(Payload):
+    id: str = Field(min_length=1, max_length=128, description="The hand-off id.")
+    code: str = Field(
+        min_length=1,
+        max_length=32,
+        description=(
+            "The one-time code the person typed into core's secure code field (V5). Sent "
+            "once to the browser; never stored, logged or shown to a model."
+        ),
+    )
+
+
+class BrowserLoginOpenParams(Payload):
+    id: str = Field(min_length=1, max_length=128, description="The hand-off id.")
+    mode: Literal["view", "window", "remote"] = Field(
+        description=(
+            "'view' (or the older 'window'): open the view in this app on this PC, then call "
+            "browser.view.open. 'remote': a single-use 15-minute ticket and the phone link."
+        )
+    )
+
+
+class BrowserLoginOpenResult(Payload):
+    mode: Literal["view", "remote"]
+    webPath: str | None = Field(
+        default=None, description="/web/#/jarvis/login/<id>?ticket=<ticket> (remote)."
+    )
+    link: str | None = Field(
+        default=None, description="The full link through the tunnel, when the tunnel runs."
+    )
+    ticket: str | None = Field(
+        default=None, description="Single use, 15 minutes, bound to this hand-off (remote)."
+    )
+    expiresAt: str | None = Field(default=None, description="When the ticket expires (ISO).")
+
+
+class BrowserLoginStateResult(Payload):
+    id: str
+    state: HumanStepState
+    wall: bool | None = Field(
+        default=None, description="The browser still sees the login wall (after an answer)."
+    )
+    filled: list[str] | None = None
+
+
+class BrowserLoginPendingNotification(Payload):
+    """browser.login.pending: a step opened or changed (person-only)."""
+
+    handoff: LoginHandoff
+
+
+class BrowserLoginResolvedNotification(Payload):
+    """browser.login.resolved: a step ended (person-only)."""
+
+    id: str
+    sessionId: str
+    origin: str
+    outcome: str = Field(
+        description=(
+            "resolved, cancelled, expired, tab_closed, session_ended, navigated_away, "
+            "host_gone or failed."
+        )
+    )
+
+
+class BrowserViewOpenParams(Payload):
+    handoffId: str = Field(min_length=1, max_length=128)
+    ticket: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Required from a remote web login (browser.login.open {mode:'remote'}).",
+    )
+    maxWidth: int | None = Field(default=None, ge=320, le=1920)
+
+
+class BrowserViewOpenResult(Payload):
+    viewId: str
+    width: int
+    height: int
+    maxFps: int = Field(default=5, description="Frames per second at most.")
+
+
+class BrowserViewInputEvent(Payload):
+    kind: Literal["pointer", "wheel", "key", "text"]
+    type: Literal["down", "up", "move", "press"] | None = Field(
+        default=None, description="pointer: down/up/move; key: down/up/press."
+    )
+    x: float | None = Field(default=None, ge=0, le=8192, description="In frame pixels.")
+    y: float | None = Field(default=None, ge=0, le=8192)
+    button: Literal["left", "middle", "right", "none"] | None = None
+    clickCount: int | None = Field(default=None, ge=0, le=3)
+    deltaX: float | None = Field(default=None, ge=-10000, le=10000)
+    deltaY: float | None = Field(default=None, ge=-10000, le=10000)
+    key: str | None = Field(default=None, max_length=32)
+    code: str | None = Field(default=None, max_length=32)
+    modifiers: int | None = Field(default=None, ge=0, le=15)
+    text: str | None = Field(
+        default=None, max_length=256, description="Typed text; never logged or stored."
+    )
+
+
+class BrowserViewInputParams(Payload):
+    viewId: str = Field(min_length=1, max_length=128)
+    events: list[BrowserViewInputEvent] = Field(min_length=1, max_length=50)
+
+
+class BrowserViewAckParams(Payload):
+    viewId: str = Field(min_length=1, max_length=128)
+    seq: int = Field(ge=0)
+
+
+class BrowserViewCloseParams(Payload):
+    viewId: str = Field(min_length=1, max_length=128)
+
+
+class BrowserViewFrameNotification(Payload):
+    """browser.view.frame: to the one viewing connection only; never stored or logged."""
+
+    viewId: str
+    seq: int
+    data: str = Field(description="Base64 JPEG (at most 200 KB decoded).")
+    width: int
+    height: int
+
+
+class BrowserViewEndedNotification(Payload):
+    """browser.view.ended: to the viewing connection."""
+
+    viewId: str
+    reason: str = Field(
+        description=(
+            "stopped, idle, step_closed, tab_closed, navigation_refused, replaced, "
+            "host_gone or closed."
+        )
+    )
+
+
 class BrowserModuleInstance(Payload):
     role: str = Field(description="'jarvis' or 'agents'.")
     state: str = Field(description="What the launcher reports.")
@@ -14953,6 +15292,158 @@ METHODS: dict[str, RpcMethod] = {
                 "process group after 5 s). Its Jarvis browser sessions end. People only."
             ),
         ),
+        # M90 §9 (WP8, capability browserLoginHandoff): the person answers a human step.
+        _m(
+            "browser.login.list",
+            BrowserLoginListParams,
+            BrowserLoginListResult,
+            (
+                "The open human steps of core-launched browsers (M90 §9): login walls, codes, "
+                "CAPTCHAs, device approvals. People only (a remote web login too)."
+            ),
+        ),
+        _m(
+            "browser.login.open",
+            BrowserLoginOpenParams,
+            BrowserLoginOpenResult,
+            (
+                "M90 §9.3/§9.4: 'view' says the person opens the view in this app (then "
+                "browser.view.open); 'remote' issues a single-use 15-minute ticket bound to the "
+                "step and its phone link (needs web.remote with the listener running and "
+                "jarvis.browser.remoteView). People only."
+            ),
+        ),
+        _m(
+            "browser.login.code",
+            BrowserLoginCodeParams,
+            BrowserLoginStateResult,
+            (
+                "M90 §9.6.6 (V5): the one-time code the person typed into core's secure code "
+                "field, for an 'otp' step; sent once to the browser as host.human.answer "
+                "{type:'otp', code}. Never stored, logged or shown to a model. People only."
+            ),
+        ),
+        _m(
+            "browser.login.done",
+            BrowserLoginIdParams,
+            BrowserLoginStateResult,
+            (
+                "M90 §9.2: the person finished the step (in the view, or on their device); the "
+                "browser checks the wall again. People only."
+            ),
+        ),
+        _m(
+            "browser.login.cancel",
+            BrowserLoginCancelParams,
+            BrowserLoginStateResult,
+            "M90 §9.2: cancel the step; its view stops and the agent is told. People only.",
+        ),
+        # M90 §9.4 (WP8, capability browserRemoteView): the view relay.
+        _m(
+            "browser.view.open",
+            BrowserViewOpenParams,
+            BrowserViewOpenResult,
+            (
+                "Open the view of a step's tab (B6). A local person needs no ticket; a remote "
+                "web login needs the step's ticket and, through the tunnel, the terminal unlock "
+                "(web.tunnel.unlock). Frames (browser.view.frame) go to this connection only "
+                "and are never stored; another open replaces the view."
+            ),
+        ),
+        _m(
+            "browser.view.input",
+            BrowserViewInputParams,
+            Ok,
+            (
+                "Pointer, wheel, key and text input for an open view, from the connection that "
+                "opened it only. Relayed, never logged or stored."
+            ),
+        ),
+        _m(
+            "browser.view.ack",
+            BrowserViewAckParams,
+            Ok,
+            "Acknowledge a frame of an open view (at most 2 are unacknowledged).",
+        ),
+        _m(
+            "browser.view.close",
+            BrowserViewCloseParams,
+            Ok,
+            "Close an open view (the step stays open).",
+        ),
+        # M90 §9 / browser reply §6 (capability hostHumanSteps): the browser's side.
+        _m(
+            "host.human.needed",
+            HostHumanNeededParams,
+            Ok,
+            (
+                "Notification from a core-launched browser: a step needs the person. Only from "
+                "the host that serves the step's session."
+            ),
+        ),
+        _m(
+            "host.human.ended",
+            HostHumanEndedParams,
+            Ok,
+            "Notification from a core-launched browser: a step ended.",
+        ),
+        _m(
+            "host.view.frame",
+            HostViewFrameParams,
+            Ok,
+            (
+                "Notification from a core-launched browser: one view frame (JPEG, <= 200 KB, "
+                "<= 5 fps); relayed to the viewer only, never stored."
+            ),
+        ),
+        _m(
+            "host.view.ended",
+            HostViewEndedParams,
+            Ok,
+            "Notification from a core-launched browser: a view stopped.",
+        ),
+        _m(
+            "host.human.answer",
+            HostHumanAnswerRequest,
+            HostHumanAnswerResult,
+            "Core -> browser: the person's answer to a step (15 s at most).",
+            "s2c",
+        ),
+        _m(
+            "host.human.status",
+            HostHumanStatusRequest,
+            HostHumanStatusResult,
+            "Core -> browser: the open steps (after a reconnect).",
+            "s2c",
+        ),
+        _m(
+            "host.view.start",
+            HostViewStartRequest,
+            HostViewStartResult,
+            "Core -> browser: start the view of a step's tab (B6).",
+            "s2c",
+        ),
+        _m(
+            "host.view.input",
+            BrowserViewInputParams,
+            Ok,
+            "Core -> browser (notification): the viewer's input, in frame pixels.",
+            "s2c",
+        ),
+        _m(
+            "host.view.ack",
+            BrowserViewAckParams,
+            Ok,
+            "Core -> browser (notification): the viewer received frame seq.",
+            "s2c",
+        ),
+        _m(
+            "host.view.stop",
+            BrowserViewCloseParams,
+            Ok,
+            "Core -> browser (notification): stop a view.",
+            "s2c",
+        ),
         _m(
             "jarvis.proposal.list",
             JarvisProposalListParams,
@@ -15352,6 +15843,12 @@ EVENTS: dict[str, type[BaseModel]] = {
     "jarvis.browser.state": JarvisBrowserStateNotification,
     # M90 §7.8 (agentBrowserDefault): an agents process up/down; person-only.
     "browser.agents.state": BrowserAgentsStateNotification,
+    # M90 §9 (browserLoginHandoff): human steps opening, changing and ending; person-only.
+    "browser.login.pending": BrowserLoginPendingNotification,
+    "browser.login.resolved": BrowserLoginResolvedNotification,
+    # M90 §9.4 (browserRemoteView): to the one viewing connection only, never stored.
+    "browser.view.frame": BrowserViewFrameNotification,
+    "browser.view.ended": BrowserViewEndedNotification,
 }
 
 CAPABILITIES: list[str] = [
@@ -15654,6 +16151,16 @@ CAPABILITIES: list[str] = [
     # browser.provider 'snowpea', SessionSummary.agentBrowser, browser.agents.state,
     # settings browser.agents.* and browser.providerChosenBy.
     "agentBrowserDefault",
+    # M90 §9 (WP8): the browser's human steps (host.human.needed/answer/ended/status,
+    # browser reply §6) and tool.invoke humanStepTtlMs; HumanStepPending resumes the
+    # session with session.continue semantics when the step resolves later.
+    "hostHumanSteps",
+    # M90 §9 (WP8): browser.login.list/open/code/done/cancel, browser.login.pending /
+    # resolved, settings jarvis.browser.loginTimeoutMinutes.
+    "browserLoginHandoff",
+    # M90 §9.4 (WP8): browser.view.open/input/ack/close, browser.view.frame / ended,
+    # host.view.*; settings jarvis.browser.remoteView.
+    "browserRemoteView",
 ]
 
 #: M19 capabilities (1.53.0) declared with the contract but not advertised in
@@ -15968,6 +16475,20 @@ IMPLEMENTED_METHODS: frozenset[str] = frozenset(
         "jarvis.browser.status",
         "jarvis.browser.start",
         "jarvis.browser.stop",
+        # M90 §9 (capabilities hostHumanSteps, browserLoginHandoff, browserRemoteView)
+        "browser.login.list",
+        "browser.login.open",
+        "browser.login.code",
+        "browser.login.done",
+        "browser.login.cancel",
+        "browser.view.open",
+        "browser.view.input",
+        "browser.view.ack",
+        "browser.view.close",
+        "host.human.needed",
+        "host.human.ended",
+        "host.view.frame",
+        "host.view.ended",
     }
 )
 

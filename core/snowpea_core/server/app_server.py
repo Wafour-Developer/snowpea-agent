@@ -1067,6 +1067,9 @@ def build_dispatcher(core: Core) -> RpcDispatcher:
     from snowpea_core.server.jarvis_browser_handlers import register_jarvis_browser_handlers
 
     register_jarvis_browser_handlers(dispatcher)
+    from snowpea_core.server.login_handoff_handlers import register_login_handoff_handlers
+
+    register_login_handoff_handlers(dispatcher)
     dispatcher.register("provider.configure", provider_configure_handler)
     dispatcher.register("provider.remove", provider_remove_handler)
     dispatcher.register("provider.loginWeb", provider_login_web_handler)
@@ -1342,6 +1345,10 @@ class Daemon:
 
             # M90 §7.2 / §7.8: the launcher of the jarvis and agents processes.
             browser_agents.service_of(core).attach()
+            from snowpea_core.jarvis import login_handoff
+
+            # M90 §9 (WP8): human steps end with their host, session or deadline.
+            login_handoff.store_of(core).attach()
         except Exception:  # noqa: BLE001 - the module never keeps the daemon from starting
             log.warning("browser module start check failed", exc_info=True)
         # 1.75.0: ask the vendors about stored keys nobody has checked, in the
@@ -1601,6 +1608,10 @@ class Daemon:
             if agents is not None:
                 with contextlib.suppress(Exception):
                     await agents.shutdown()
+            handoffs = getattr(self.core, "login_handoffs", None)
+            if handoffs is not None:
+                with contextlib.suppress(Exception):
+                    handoffs.detach()
             if self.core.extensions is not None:
                 # Their on_dispose hooks close what they opened (M16 Phase 3).
                 with contextlib.suppress(Exception):

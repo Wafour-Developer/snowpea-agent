@@ -1188,6 +1188,11 @@ class JarvisBrowserSettings(_Model):
     idleMinutes: float = Field(default=10, gt=0, le=24 * 60)
     #: Largest download the Jarvis browser saves (``tool.invoke maxDownloadBytes``).
     maxDownloadMB: int = Field(default=50, ge=1, le=4096)
+    #: M90 §9.2 (WP8): a human step's lifetime (``tool.invoke humanStepTtlMs``);
+    #: core expires it at this deadline too.  Fractions are for tests.
+    loginTimeoutMinutes: float = Field(default=20, gt=0, le=120)
+    #: M90 §9.4: offer the view from a phone (remote web) when the listener runs.
+    remoteView: bool = True
 
 
 class JarvisSettings(_Model):

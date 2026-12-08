@@ -430,7 +430,9 @@ class RpcDispatcher:
 #: Params that carry a secret (1.56.0: the remote password again): a validation
 #: error of a call that holds one never echoes any input back.
 SECRET_PARAMS: frozenset[str] = frozenset(
-    {"reauth", "token", "password", "pastedKey", "secret", "launchNonce"}
+    {"reauth", "token", "password", "pastedKey", "secret", "launchNonce",
+     # M90 §9 (WP8): a one-time code, a view ticket, the view's typed input.
+     "code", "ticket", "events"}
 )
 
 

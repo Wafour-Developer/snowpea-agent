@@ -757,6 +757,14 @@ class HostTools:
             return ToolResult(ok=False, error=f"{name}: {exc}")
         finally:
             self._inflight.pop(call_id, None)
+        if role is not None:
+            # M90 §9 (WP8): HumanStepPending -> resume the session when the step ends.
+            try:
+                from snowpea_core.jarvis import login_handoff
+
+                login_handoff.note_call_result(core, surface_id, session.id, answer)
+            except Exception:  # noqa: BLE001 - a note never fails the call
+                log.debug("could not note a pending human step", exc_info=True)
         result = result_from_answer(name, answer)
         if not result.ok:
             host = self._hosts.get(surface_id)
@@ -962,7 +970,13 @@ def _waiting_on_person(core: Any, session_id: str) -> Callable[[], bool]:
                         return True
                 except Exception:  # noqa: BLE001 - a broken queue never stalls a call
                     continue
-        return False
+        # M90 §9 (WP8): a browser's human step is the person's to finish.
+        try:
+            from snowpea_core.jarvis import login_handoff
+
+            return login_handoff.waiting(core, session_id)
+        except Exception:  # noqa: BLE001 - never stalls a call
+            return False
 
     return check
 
@@ -1097,6 +1111,9 @@ def role_invoke_fields(core: Any, session: Any, role: str,
             out["maxDownloadBytes"] = int(jarvis.browser.maxDownloadMB) * 1024 * 1024
         elif params.get("downloadsDir"):
             out["downloadDir"] = str(params["downloadsDir"])
+        # M90 §9 (WP8, hostHumanSteps): a human step's lifetime, for both roles.
+        minutes = float(core.settings.jarvis.browser.loginTimeoutMinutes)
+        out["humanStepTtlMs"] = int(minutes * 60_000)
     except Exception:  # noqa: BLE001 - optional; the host then refuses downloads
         log.debug("no download folder for %s", getattr(session, "id", "?"), exc_info=True)
     return out

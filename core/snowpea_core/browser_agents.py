@@ -995,6 +995,12 @@ class AgentBrowserService:
                                "profile": {"path": str(profile), "sizeMB": 0.0}, "logins": []}
         if with_size and profile.is_dir() and not profile.is_symlink():
             out["profile"]["sizeMB"] = _size_mb(profile)
+        with contextlib.suppress(Exception):
+            from snowpea_core.jarvis.login_handoff import read_logins
+
+            # M90 §9.2 (WP8): the sites a finished hand-off logged in to.
+            out["logins"] = [{"origin": r["origin"], "at": r.get("at")}
+                             for r in read_logins(home)]
         if inst is not None:
             out.update(provider="snowpea", state=inst.state, pid=inst.pid if inst.alive else None,
                        version=inst.exe.version, source=inst.exe.source)

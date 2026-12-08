@@ -867,7 +867,9 @@ PERSON_ONLY_EVENTS: frozenset[str] = frozenset(
      # M90 §16: an install job's phases and errors are the person's.
      "browser.module.progress",
      # M90 §7.8 (WP28): the agents browser processes going up and down.
-     "browser.agents.state"})
+     "browser.agents.state",
+     # M90 §9 (WP8): human steps of core-launched browsers.
+     "browser.login.pending", "browser.login.resolved"})
 #: Events about one pending approval or question: a browser or the connector
 #: gets them only for requests it may see, and a browser never sees Jarvis's
 #: routing (security review 3, ``settings_gate.request_event_for``).
