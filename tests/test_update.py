@@ -920,7 +920,9 @@ def test_the_windows_helper_gets_its_plan_in_a_file(
     assert started["argv"][0] == "powershell" and started["argv"][-2] == "-Plan"
     plan = json.loads(Path(started["argv"][-1]).read_text(encoding="utf-8"))
     assert plan["pid"] == 99 and plan["command"] == command
-    assert plan["args"] == ["--token", "t", "--port", "40000"]
+    # The home is pinned too (field fix 2026-12-08): the core comes back in it
+    # even when whatever starts it again lacks SNOWPEA_HOME.
+    assert plan["args"] == ["--token", "t", "--home", str(paths.home), "--port", "40000"]
     assert (paths.home / "update-helper.ps1").read_text(encoding="utf-8").startswith("\nparam")
 
 

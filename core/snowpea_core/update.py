@@ -1049,8 +1049,13 @@ try {
 """
 
 
-def relaunch_argv(argv: list[str], port: int) -> list[str]:
-    """``argv`` (without the program) pinned to ``port``, so clients find it again."""
+def relaunch_argv(argv: list[str], port: int, home: Path | None = None) -> list[str]:
+    """``argv`` (without the program) pinned to ``port``, so clients find it again.
+
+    With ``home``, an argv that names no ``--home`` gets this one: a core that
+    found its home through ``SNOWPEA_HOME`` comes back in the same home even
+    if whatever starts it again lacks that variable (field fix 2026-12-08).
+    """
     out: list[str] = []
     skip = False
     for index, item in enumerate(argv):
@@ -1063,6 +1068,12 @@ def relaunch_argv(argv: list[str], port: int) -> list[str]:
         if item.startswith("--port="):
             continue
         out.append(item)
+    named = any(
+        item in ("--home", "--state-dir") or item.startswith(("--home=", "--state-dir="))
+        for item in out
+    )
+    if home is not None and not named:
+        out += ["--home", str(home)]
     return [*out, "--port", str(port)]
 
 
@@ -1088,7 +1099,7 @@ def start_windows_update(
                 "pid": pid,
                 "log": str(paths.update_log),
                 "exe": str(Path(sys.executable).with_name("snowpea-core.exe")),
-                "args": relaunch_argv(sys.argv[1:], port),
+                "args": relaunch_argv(sys.argv[1:], port, paths.home),
                 "cwd": str(paths.home),
                 "advert": str(paths.daemon_json),
                 "command": command,

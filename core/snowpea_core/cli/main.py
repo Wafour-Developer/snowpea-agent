@@ -383,10 +383,14 @@ def launch_tui(args: argparse.Namespace, home: str | None) -> int:
     start = getattr(args, "start_screen", None)
     if start:
         command += ["--start", start]
+    from snowpea_core.config.paths import resolve_home
+
+    # The home this daemon runs in (field fix 2026-12-08): after a drop the
+    # TUI finds its daemon again through $SNOWPEA_HOME/daemon.json, and with
+    # `--home` alone it read the default home's advert, a dead one there.
+    env = {**os.environ, "SNOWPEA_TUI_TOKEN": info.token, "SNOWPEA_HOME": str(resolve_home(home))}
     try:
-        code = subprocess.call(  # noqa: S603 - argv built above
-            command, env={**os.environ, "SNOWPEA_TUI_TOKEN": info.token}
-        )
+        code = subprocess.call(command, env=env)  # noqa: S603 - argv built above
     except FileNotFoundError:
         _err(f"could not run the TUI: {command[0]} is not on PATH")
         return EXIT_USAGE
