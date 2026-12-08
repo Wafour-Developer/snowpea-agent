@@ -161,6 +161,8 @@ async def test_tools_exist_only_on_the_jarvis_session(tmp_path: Path) -> None:
             "onboarding_mark",
             "onboarding_restart",
             "ask_user",
+            # M90 WP4 (jarvis/exposure.py)
+            "project_expose_request",
             # terminal sessions (1.73.0, hooks.tools)
             "terminal_list",
             "terminal_read",
