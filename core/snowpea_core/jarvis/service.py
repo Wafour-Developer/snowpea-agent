@@ -785,8 +785,9 @@ class JarvisService:
         if listener is not None:
             self.core.hub.subscribe(listener, session.id)
         turn_id = self._start_wake(session, text, who=who, queue=busy)
-        if busy and listener is None:
-            # Only an automatic wake nobody listens to may take later ones in.
+        if busy and listener is None and who is None and not own:
+            # Only an automatic wake nobody listens to may take later ones in (not
+            # one that runs for a caller, review §9, nor a review turn).
             foldable = getattr(self, "_foldable", set())
             live = {q.turn_id for q in getattr(session, "queued_turns", None) or []}
             self._foldable = (foldable & live) | {turn_id}
@@ -805,19 +806,25 @@ class JarvisService:
         return taint.text_taints(text) or (asks and taint.tainted(session))
 
     def _fold_wake(self, session: Any, text: str) -> bool:
-        """Fold ``text`` into an automatic wake of the same taint class still queued."""
+        """Fold ``text`` into an automatic wake with exactly the same taint still queued.
+
+        M90 review H1/H2: "the same taint" is the same content sources and the same
+        agents, so a fold never widens what a turn read (one agent's notice never
+        joins another agent's wake, a digest never joins a clean one).  Only
+        automatic wakes nobody listens to are foldable, so a routed-request turn
+        (it has a listener) never takes one in."""
         from dataclasses import replace
 
         from snowpea_core.jarvis import taint
 
-        tainting = taint.text_taints(text)
+        read = taint.scan(text)
         queued = list(getattr(session, "queued_turns", None) or [])
         foldable = getattr(self, "_foldable", set())
         for index in range(len(queued) - 1, -1, -1):
             waiting = queued[index]
             if waiting.reason != WAKE_REASON or waiting.turn_id not in foldable:
                 continue
-            if taint.text_taints(waiting.text) != tainting:
+            if taint.scan(waiting.text) != read:
                 continue
             joined = f"{waiting.text}\n\n{text}"
             session.queued_turns[index] = replace(waiting, text=joined)

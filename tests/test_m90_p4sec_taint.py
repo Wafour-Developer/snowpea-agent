@@ -126,6 +126,47 @@ async def test_h1_the_turn_context_table_carries_no_agent_digest(tmp_path: Path)
         await rig.stop()
 
 
+async def test_h1_a_folded_wake_never_widens_what_a_turn_read(tmp_path: Path) -> None:
+    from snowpea_core.jarvis.service import _TurnReply
+
+    rig = await _rig(tmp_path)
+    try:
+        service = rig.service
+        jarvis = service.session()
+        running = asyncio.get_running_loop().create_future()
+        jarvis.turn_task = running
+        try:
+            a_notice = _wake_text([], [WakeItem("s-a: finished", session_id="s-a")])
+            b_notice = _wake_text([], [WakeItem(f"s-b: {AGENT_B_TEXT}", session_id="s-b")])
+            a_again = _wake_text([], [WakeItem("s-a: idle", session_id="s-a")])
+            digest = jt.fence("scheduled task mail (job-1)", HOSTILE_MAIL)
+            assert await service.deliver_wake(a_notice) is True
+            assert await service.deliver_wake(b_notice) is True  # its own turn
+            assert await service.deliver_wake(digest) is True  # its own turn
+            assert len(jarvis.queued_turns) == 3
+            assert await service.deliver_wake(a_again) is True  # folds into A's
+            assert len(jarvis.queued_turns) == 3
+            first = jarvis.queued_turns[0]
+            assert "s-a: idle" in first.text and "NOTE TO JARVIS" not in first.text
+            assert taint.of_turn(jarvis, first.turn_id).agents == {"s-a"}
+            # A routed-request wake (a listener) never takes a fold in.
+            listener = _TurnReply()
+            request = _wake_text([WakeItem("s-a: approval ap-9", session_id="s-a",
+                                           request_id="ap-9")], [])
+            assert await service.deliver_wake(request, listener=listener) is True
+            rig.core.hub.unsubscribe(listener)
+            before = len(jarvis.queued_turns)
+            assert await service.deliver_wake(a_again) is True
+            routed = next(q for q in jarvis.queued_turns if q.turn_id == listener.turn_id)
+            assert routed.text == request and len(jarvis.queued_turns) == before
+        finally:
+            jarvis.queued_turns.clear()
+            running.set_result(None)
+            jarvis.turn_task = None
+    finally:
+        await rig.stop()
+
+
 # -- H2: untrusted text stays in the turn that read it --------------------------------------
 
 
