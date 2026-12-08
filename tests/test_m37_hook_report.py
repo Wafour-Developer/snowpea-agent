@@ -110,6 +110,23 @@ def test_long_home_gets_a_short_socket_path(tmp_path):
 
 
 @posix_only
+def test_long_home_and_long_tmpdir_still_fit_sun_path(tmp_path, monkeypatch):
+    """A long TMPDIR (a test harness's scratch folder) must not push the
+    fallback past ``sun_path``: then neither the report socket nor any
+    terminal's holder socket could bind, and no terminal opened at all."""
+    from snowpea_core.terminal import link
+
+    long_tmp = tmp_path / ("t" * 110)
+    long_tmp.mkdir()
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(long_tmp))
+    deep = tmp_path / ("x" * 120)
+    report_path = report_mod.unix_socket_path(deep)
+    assert len(os.fsencode(str(report_path))) <= report_mod.MAX_UNIX_PATH
+    holder_path = link.socket_path(deep, "t0123abcd")
+    assert len(os.fsencode(holder_path)) <= link.MAX_SOCKET_PATH
+
+
+@posix_only
 async def test_socket_roundtrip_with_hook_report(tmp_path):
     sink = Sink()
     server = make_server(sink, tmp_path / "sp")

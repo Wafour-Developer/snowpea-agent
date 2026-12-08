@@ -20,7 +20,6 @@ import os
 import secrets
 import subprocess
 import sys
-import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -88,7 +87,10 @@ def socket_path(home: Path, terminal_id: str) -> str:
         return str(path)
     tag = hashlib.sha256(str(Path(home).resolve()).encode()).hexdigest()[:8]
     uid = os.getuid() if hasattr(os, "getuid") else 0
-    short = Path(tempfile.gettempdir()) / f"snowpea-term-{uid}"
+    from snowpea_core.terminal.report import short_temp_root
+
+    leaf = f"snowpea-term-{uid}/{tag}-{terminal_id}.sock"
+    short = short_temp_root(len(leaf), MAX_SOCKET_PATH) / f"snowpea-term-{uid}"
     _private_dir(short)
     return str(short / f"{tag}-{terminal_id}.sock")
 

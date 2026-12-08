@@ -118,7 +118,19 @@ def unix_socket_path(home: Path) -> Path:
         return path
     digest = hashlib.sha256(os.fsencode(str(Path(home).resolve()))).hexdigest()[:16]
     uid = os.getuid() if hasattr(os, "getuid") else 0
-    return Path(tempfile.gettempdir()) / f"snowpea-{uid}" / f"report-{digest}.sock"
+    leaf = f"snowpea-{uid}/report-{digest}.sock"
+    return short_temp_root(len(leaf), MAX_UNIX_PATH) / leaf
+
+
+def short_temp_root(leaf_len: int, limit: int) -> Path:
+    """The temp folder for a socket fallback: ``tempfile.gettempdir()``, or
+    ``/tmp`` when a long ``TMPDIR`` would push ``<tmp>/<leaf>`` past ``limit``
+    (then nothing could bind and no terminal would open)."""
+    root = Path(tempfile.gettempdir())
+    too_long = len(os.fsencode(str(root))) + 1 + leaf_len > limit
+    if too_long and os.name == "posix" and os.path.isdir("/tmp"):
+        return Path("/tmp")
+    return root
 
 
 def _private_dir(path: Path) -> None:
