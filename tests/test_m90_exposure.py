@@ -90,6 +90,11 @@ class Rig:
         turn = f"t-{origin}-{len(jarvis.turn_origins)}"
         jarvis.current_turn = turn
         jarvis.turn_origins[turn] = origin
+        if origin == "human":
+            # A local person's request (review #8: the origin label alone is not enough).
+            from snowpea_core.server.person_gate import CallerSnapshot
+
+            jarvis.turn_callers[turn] = CallerSnapshot(kind="person")  # type: ignore[arg-type]
         return jarvis
 
     async def tool(self, name: str, args: dict[str, Any], *, origin: str = "human") -> Any:
@@ -113,10 +118,11 @@ class Rig:
         raise AssertionError(f"{proposal_id} never became {state}")
 
     def jarvis_files_text(self) -> str:
-        """Everything Jarvis's ledger and proposal history hold on disk."""
+        """What Jarvis's ledger holds on disk."""
         folder = Path(self.core.paths.home) / "jarvis"
         text = ""
-        for path in sorted(folder.glob("ledger*.jsonl")) + sorted(folder.glob("proposals*.jsonl")):
+        # (proposals.jsonl keeps the confirmed change for reconcile: the person's file.)
+        for path in sorted(folder.glob("ledger*.jsonl")):
             text += path.read_text(encoding="utf-8")
         return text
 
@@ -485,3 +491,32 @@ async def test_an_older_clients_project_switch_is_the_persons_choice(rig: Rig) -
                                         patch={"jarvis": {"expose": False}})
     await settings_set_handler(_person("ide"), params, rig.core)
     assert rig.service.projects.exposed(root) is False
+
+
+# -- after WP1 review, WP2 (rebase onto 678714a2) ------------------------------------
+
+
+async def test_an_unfinished_apply_is_reconciled_from_the_record(rig: Rig) -> None:
+    from snowpea_core.jarvis import exposure, proposals
+
+    shown = await rig.project("rec-a")
+    other = await rig.project("rec-b")
+    spec = proposals.KINDS["project_expose"]
+    assert spec.reconcile is not None
+    change = {"hide": False, "rows": [{"root": shown, "name": "rec-a"},
+                                     {"root": other, "name": "rec-b"}]}
+    assert spec.reconcile(rig.service, change, [0]) is False
+    await exposure.set_exposed(rig.service, {shown: True}, by="person")
+    assert spec.reconcile(rig.service, change, [0]) is True
+    assert spec.reconcile(rig.service, change, [0, 1]) is False
+
+
+async def test_the_onboarding_projects_step_follows_exposure(rig: Rig) -> None:
+    from snowpea_core.jarvis import exposure
+    from snowpea_core.jarvis.onboarding import onboarding_of
+
+    root = await rig.project("onb")
+    onboarding = onboarding_of(rig.service)
+    assert (await onboarding.conditions())["projects"] is False
+    await exposure.set_exposed(rig.service, {root: True}, by="person")
+    assert (await onboarding.conditions())["projects"] is True

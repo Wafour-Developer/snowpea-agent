@@ -261,7 +261,9 @@ class Onboarding:
     async def conditions(self) -> dict[str, bool | None]:
         """Each step's condition now; ``None`` for a step that is the person's call only."""
         out: dict[str, bool | None] = {name: None for name in STEPS}
-        for name in CONDITION_STEPS:
+        # CONDITION_STEPS gate "done"; "projects" is only checked (done by itself
+        # once it holds, and the person may still call it done as it is).
+        for name in _CHECKS:
             try:
                 out[name] = await _CHECKS[name](self.service)
             except Exception:  # noqa: BLE001 - a broken check is "not yet"
@@ -412,6 +414,16 @@ def wake_text(view: JarvisOnboardingState, *, first: bool = False, restart: bool
 # -- conditions ------------------------------------------------------------------------
 
 
+async def _projects_settled(service: Any) -> bool:
+    """M90 §5: the person exposed a project themselves (a confirmed project_expose
+    card or jarvis.project.expose).  Not a gate on ``done``: the person may also
+    say the projects are fine as they are."""
+    from snowpea_core.jarvis import exposure
+
+    return any(entry.get("exposed") and entry.get("by") == "person"
+               for entry in exposure.store_for(service.core).records().values())
+
+
 async def _messenger_bound(service: Any) -> bool:
     router = getattr(service.core, "gateway", None)
     bindings = getattr(router, "_bindings", None) or {}
@@ -443,6 +455,7 @@ async def _browser_available(service: Any) -> bool:
 
 
 _CHECKS: dict[str, Any] = {
+    "projects": _projects_settled,
     "messenger": _messenger_bound,
     "google": _google_signed_in,
     "briefing": _briefing_on,

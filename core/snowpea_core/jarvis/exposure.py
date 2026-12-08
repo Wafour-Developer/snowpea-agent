@@ -367,6 +367,12 @@ async def set_exposed(service: JarvisService, roots: dict[str, bool], *, by: str
                 "project": book.project(root).model_dump(mode="json"),
                 "reason": "exposed" if exposed else "hidden",
             })
+    # Onboarding's projects step follows the person's choice (M90 §2.2).
+    onboarding = getattr(service, "onboarding", None)
+    if onboarding is not None and hasattr(onboarding, "refresh"):
+        with contextlib.suppress(Exception):
+            if onboarding.exists():
+                await onboarding.refresh()
     if not all(roots.values()):
         # A project hidden now: what Jarvis saw there is forgotten.
         intake = getattr(service, "intake", None)
@@ -607,8 +613,36 @@ async def _apply(service: JarvisService, change: dict[str, Any], choices: list[i
     return summary
 
 
+def _in_place(service: JarvisService, change: dict[str, Any],
+              choices: list[int] | None) -> bool:
+    """At start, for an apply an earlier daemon never finished: is every picked row
+    recorded as confirmed?  A subfolder whose parent stayed hidden is never written
+    (:func:`_apply`), so it counts as in place."""
+    rows = list(change.get("rows") or [])
+    picked = [rows[i] for i in (choices if choices is not None else range(len(rows)))
+              if 0 <= i < len(rows)]
+    if not picked:
+        return False
+    want = not bool(change.get("hide"))
+    store = store_for(service.core)
+    chosen = {row["root"] for row in picked}
+    known = service.projects.known_roots()
+    for row in picked:
+        entry = store.entry(row["root"])
+        if entry is not None and entry["exposed"] == want:
+            continue
+        if want:
+            target = Path(row["root"])
+            if any(Path(other) in target.parents and not _wide(Path(other))
+                   and other not in chosen and not own_exposed(store, other)
+                   for other in known):
+                continue
+        return False
+    return True
+
+
 EXPOSE_KIND = proposals.register(ProposalKindSpec(
-    name=KIND, prepare=_prepare, render=_render, apply=_apply))
+    name=KIND, prepare=_prepare, render=_render, apply=_apply, reconcile=_in_place))
 
 
 # ---------------------------------------------------------------------------
@@ -679,7 +713,11 @@ async def project_expose_request(ctx: Any, args: dict[str, Any]) -> Any:
             raise jt.Refused("no hidden projects" if not hide else "no exposed projects")
     note = args.get("note")
     desk = proposals.desk_of(service)
-    human = jt.human_turn(ctx.session)
+    from snowpea_core.jarvis.proposal_tools import person_request
+
+    # The person's own request (verified, review #8) exempts one proposal of the turn.
+    person_turn = person_request(ctx)
+    human = bool(person_turn) and person_turn not in getattr(desk, "_exempted", ())
     if not human:
         # §5.1: after a decline, not the same project again for 14 days (unless asked).
         since = service.clock.now() - proposals.DECLINE_COOLDOWN
@@ -695,8 +733,8 @@ async def project_expose_request(ctx: Any, args: dict[str, Any]) -> Any:
     payload = {"roots": picked, "hide": hide, "all": not names,
                "last": await _last_activity(service.core, picked)}
     try:
-        record = await desk.propose(ctx.session, KIND, payload, note=note, human=human,
-                                    locale=i18n.current_locale())
+        record = await desk.propose(ctx.session, KIND, payload, note=note,
+                                    person_turn=person_turn, locale=i18n.current_locale())
     except ProposalRefused as exc:
         raise jt.Refused(str(exc)) from exc
     return jt._result(

@@ -12857,8 +12857,9 @@ class JarvisOnboardingStep(Payload):
         default=None,
         description=(
             "The step's condition as checked now (messenger bound, Google signed in, a "
-            "briefing on, a browser available); null for a step that is the person's call only "
-            "(projects, notify)."
+            "briefing on, a browser available; projects (M90 WP4): the person exposed a "
+            "project, which does not keep 'done' from the person); "
+            "null for a step that is the person's call only (notify)."
         ),
     )
 

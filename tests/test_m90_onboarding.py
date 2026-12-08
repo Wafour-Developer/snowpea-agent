@@ -409,7 +409,8 @@ async def test_the_rpcs_read_set_and_restart(rig: Rig) -> None:
     view = await handlers.onboarding_get_handler(
         None, protocol.JarvisOnboardingGetParams(), rig.core)
     assert view.next == "projects" and view.steps["messenger"].satisfied is True
-    assert view.steps["projects"].satisfied is None
+    # M90 WP4: the projects step reads the exposure record (no project exposed yet).
+    assert view.steps["projects"].satisfied is False
     with pytest.raises(RpcError) as caught:
         await handlers.onboarding_set_handler(
             None, protocol.JarvisOnboardingSetParams(step="google", state="done"), rig.core)
