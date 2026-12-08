@@ -703,6 +703,64 @@ def bind_grant(session: Any, ids: frozenset[str], *, person_turn: str | None,
         for cred in ids}
 
 
+def add_grant(session: Any, ids: frozenset[str], *, person_turn: str | None,
+              message_id: str | None) -> None:
+    """:func:`bind_grant` for more logins, keeping the ones already granted."""
+    kept = dict(getattr(session, "credential_grant", None) or {})
+    bind_grant(session, frozenset(ids), person_turn=person_turn, message_id=message_id)
+    session.credential_grant = {**kept, **session.credential_grant}
+    session.credential_allowance = frozenset(session.credential_grant)
+
+
+def person_words(session: Any) -> str:
+    """The person's own words of ``session``'s current turn (the prompt and its
+    steers), as ``agent.loop`` keeps them in ``session.user_turn``."""
+    turn = getattr(session, "user_turn", None)
+    if not isinstance(turn, dict):
+        return ""
+    parts = [str(turn.get("text") or "")]
+    parts += [str(s) for s in turn.get("steers") or [] if isinstance(s, str)]
+    return "\n".join(parts)
+
+
+def _site_names(origin: str) -> set[str]:
+    """``github.com`` and ``github`` for ``https://github.com``; ``nid.naver.com``,
+    ``naver.com`` and ``naver`` for ``https://nid.naver.com``."""
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(origin).hostname or "").rstrip(".").lower()
+    labels = [label for label in host.split(".") if label]
+    names = {host} if host else set()
+    if len(labels) >= 2:
+        names.add(".".join(labels[-2:]))
+        if len(labels[-2]) >= 3:
+            names.add(labels[-2])
+    if host.startswith("www."):
+        names.add(host[4:])
+    return names
+
+
+def named_in_words(words: str, row: dict[str, Any]) -> bool:
+    """The person's words name this login: its handle, its label or one of its
+    sites (host, registrable domain, or that domain's name: "github")."""
+    import re
+
+    text = words.lower()
+    if not text.strip():
+        return False
+    wanted = {str(row.get("handle") or "").lower()}
+    label = str(row.get("label") or "").strip().lower()
+    if label:
+        wanted.add(label)
+    for origin in row.get("origins") or []:
+        wanted |= _site_names(str(origin))
+    for name in wanted:
+        # ASCII boundaries only: a Korean particle may follow ("github에").
+        if name and re.search(rf"(?<![a-z0-9.-]){re.escape(name)}(?![a-z0-9-])", text):
+            return True
+    return False
+
+
 def _granted(session: Any, root: Any, cred_id: str) -> bool:
     for holder in (session, root):
         allowed = getattr(holder, "credential_allowance", ()) or ()
@@ -1096,8 +1154,11 @@ __all__ = [
     "ChromiumDriver",
     "HostDriver",
     "LoginRefused",
+    "add_grant",
     "allowance_refusal",
     "bind_grant",
+    "named_in_words",
+    "person_words",
     "bind_step_credential",
     "attach",
     "browser_login",

@@ -1031,23 +1031,35 @@ async def _create_browser_session(
     session.unattended = True
     session.host_tools_from = JARVIS_BROWSER_ALIAS
     session.title = title
+    unconfirmed: frozenset[str] = frozenset()
+    person_turn: str | None = None
     if allowance:
-        # M90 §9.6.4: the logins this task may use, fixed now and bound to this
-        # task and to the person's request that asked for them; browser_login.
+        # M90 §9.6.4: the logins this task may use, bound to this task and to the
+        # person's request that asked for them; browser_login.  A login the
+        # person's own words in this turn name (handle, label or site) is given
+        # now; any other waits for the person's one-press confirmation
+        # (credential_confirm), and so does the task's start.
         from snowpea_core.jarvis import vault_login
         from snowpea_core.jarvis.proposal_tools import person_request
+        from snowpea_core.jarvis.vault import vault_of
 
         person_turn = person_request(ctx)
         user_turn = getattr(ctx.session, "user_turn", None) or {}
         message_id = str(user_turn.get("messageId") or "") or None
-        vault_login.bind_grant(session, allowance, person_turn=person_turn,
-                               message_id=message_id)
+        words = vault_login.person_words(ctx.session)
+        vault = vault_of(core)
+        named = frozenset(cred for cred in allowance
+                          if vault_login.named_in_words(words, vault.find(cred) or {}))
+        unconfirmed = allowance - named
         vault_login.install(session)
-        with contextlib.suppress(Exception):
-            service.engine.ledger.append({
-                "type": "vault", "action": "granted", "sessionId": session.id,
-                "credentialIds": sorted(allowance), "personTurn": person_turn,
-                "messageId": message_id})
+        if named:
+            vault_login.bind_grant(session, named, person_turn=person_turn,
+                                   message_id=message_id)
+            with contextlib.suppress(Exception):
+                service.engine.ledger.append({
+                    "type": "vault", "action": "granted", "sessionId": session.id,
+                    "credentialIds": sorted(named), "personTurn": person_turn,
+                    "messageId": message_id, "by": "person_words"})
     if core.store is not None:
         with contextlib.suppress(Exception):
             await core.store.update_host_tools_from(session.id, JARVIS_BROWSER_ALIAS)
@@ -1060,6 +1072,19 @@ async def _create_browser_session(
     await core.sessions.announce_sessions_changed("created", session.id)
     root = canonical(str(workdir))
     target = Target(session.id, session, root, True, title, JARVIS_BROWSER_ALIAS)
+    if unconfirmed:
+        from snowpea_core.jarvis import vault_tools
+
+        waiting = await vault_tools.propose_grant(
+            service, ctx.session, session, unconfirmed, prompt=prompt, who=who,
+            person_turn=person_turn)
+        if waiting is not None:
+            await _access(service, target, "create", (prompt or title or "browser session")[:160])
+            return _result(
+                f"created browser session {session.id}; waiting for the person to confirm the "
+                f"login ({waiting.title}). The task starts when they confirm it on the card; you "
+                "will hear how it ends. Do not ask them to confirm it in words.",
+                sessionId=session.id, proposalId=waiting.id, state="waiting_for_login")
     turn = _start(service, session, prompt, None, who)
     service.record_decision(
         kind="prompt",

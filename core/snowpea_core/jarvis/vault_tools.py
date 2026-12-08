@@ -55,7 +55,42 @@ def form_link(origin: str | None) -> SecureLink:
 # -- credential_confirm --------------------------------------------------------------
 
 
+def _starts(service: Any) -> dict[str, tuple[str, Any]]:
+    """Browser tasks waiting for a login confirmation: ``session id -> (prompt, who)``."""
+    found = getattr(service, "_login_starts", None)
+    if not isinstance(found, dict):
+        found = {}
+        service._login_starts = found
+    return found
+
+
+def _grant_prepare(service: JarvisService, args: dict[str, Any]) -> Draft:
+    """A login for a browser task the person's words did not name (p3sec-vault)."""
+    task = str(args.get("task") or "")
+    if task not in _starts(service):
+        raise ProposalRefused("that browser task is not waiting for a login")
+    vault = vault_of(service.core)
+    rows = []
+    for cred in args.get("grant") or []:
+        row = vault.find(str(cred))
+        if row is None or vault.usable(row) is not None:
+            raise ProposalRefused(f"the login {cred!r} cannot be used now")
+        rows.append(row)
+    if not rows:
+        raise ProposalRefused("no login to give")
+    session = service.core.sessions.get(task)
+    change = {
+        "grant": [r["id"] for r in rows], "task": task,
+        "taskTitle": str(getattr(session, "title", None) or "")[:120],
+        "logins": [{"handle": r["handle"], "label": r.get("label"),
+                    "origins": list(r.get("origins") or []), "userHint": r.get("userHint")}
+                   for r in rows]}
+    return Draft(target=f"grant:{task}", change=change, actions=("confirm", "decline"))
+
+
 def _confirm_prepare(service: JarvisService, args: dict[str, Any]) -> Draft:
+    if args.get("grant"):
+        return _grant_prepare(service, args)
     slot_id = str(args.get("pending") or "").strip()
     slot = slots_of(service.core).peek(slot_id)
     if slot is None:
@@ -72,7 +107,25 @@ def _confirm_prepare(service: JarvisService, args: dict[str, Any]) -> Draft:
                  actions=("confirm", "decline"))
 
 
+def _grant_render(change: dict[str, Any], locale: str) -> Rendered:
+    logins = change.get("logins") or []
+    task = str(change.get("taskTitle") or change.get("task") or "")
+    names = ", ".join(str(x.get("label") or x.get("handle")) for x in logins)
+    lines_for = [f"{x.get('label') or x.get('handle')}: {', '.join(x.get('origins') or [])} "
+                 f"({x.get('userHint')})" for x in logins]
+    if locale == "ko":
+        lines = [f"작업: {task}", *lines_for,
+                 "자비스는 비밀번호를 보지 못합니다. 이 작업에서만, 이 사이트에서만 쓰입니다."]
+        return Rendered(title=f"브라우저 작업에 로그인 {names}을(를) 쓰게 할까요?", lines=lines)
+    lines = [f"Task: {task}", *lines_for,
+             "Jarvis never sees the password; it is used only in this task, only on these "
+             "sites."]
+    return Rendered(title=f"Let the browser task use the login {names}?", lines=lines)
+
+
 def _confirm_render(change: dict[str, Any], locale: str) -> Rendered:
+    if change.get("grant"):
+        return _grant_render(change, locale)
     origin = str(change.get("origin") or "")
     user = str(change.get("userHint") or "")
     ko = locale == "ko"
@@ -98,8 +151,59 @@ def _confirm_render(change: dict[str, Any], locale: str) -> Rendered:
     return Rendered(title=title, lines=lines)
 
 
+async def _grant_apply(service: JarvisService, change: dict[str, Any], caller: Any) -> str:
+    from snowpea_core.jarvis import vault_login
+
+    task = str(change.get("task") or "")
+    session = service.core.sessions.get(task)
+    if session is None:
+        raise RuntimeError("the browser task is gone")
+    vault = vault_of(service.core)
+    ids = []
+    for cred in change.get("grant") or []:
+        row = vault.find(str(cred))
+        if row is None or vault.usable(row) is not None:
+            raise RuntimeError(f"the login {cred} cannot be used now")
+        ids.append(row["id"])
+    by = f"confirmed:{getattr(caller, 'label', None) or 'person'}"
+    vault_login.add_grant(session, frozenset(ids), person_turn=by, message_id=None)
+    vault_login.install(session)
+    with contextlib.suppress(Exception):
+        from snowpea_core.jarvis.delegation import engine_for
+
+        engine_for(service.core).ledger.append({
+            "type": "vault", "action": "granted", "sessionId": task,
+            "credentialIds": sorted(ids), "personTurn": by, "by": "card"})
+    waiting = _starts(service).pop(task, None)
+    if waiting is None:
+        return (f"the login is given to {task}; its start was lost (a restart): send it its "
+                "prompt with session_prompt")
+    prompt, who = waiting
+    turn = jt._start(service, session, prompt, None, who)
+    return f"the login is given to browser session {task}; turn {turn} started"
+
+
+async def propose_grant(service: JarvisService, jarvis: Any, task: Any, ids: frozenset[str],
+                        *, prompt: str, who: Any, person_turn: str | None) -> Any:
+    """Put the one-press card for logins the person's words did not name; the task
+    ``task`` starts when it is confirmed.  ``None`` when no card could be put up
+    (the caller then starts the task without those logins)."""
+    from snowpea_core.util import i18n
+
+    _starts(service)[task.id] = (prompt, who)
+    try:
+        return await proposals.desk_of(service).propose(
+            jarvis, "credential_confirm", {"grant": sorted(ids), "task": task.id},
+            person_turn=person_turn, locale=i18n.current_locale())
+    except ProposalRefused:
+        _starts(service).pop(task.id, None)
+        return None
+
+
 async def _confirm_apply(service: JarvisService, change: dict[str, Any],
                          _choices: list[int] | None, _action: str | None, caller: Any) -> str:
+    if change.get("grant"):
+        return await _grant_apply(service, change, caller)
     slot = slots_of(service.core).take(str(change.get("pending") or ""))
     if slot is None:
         raise RuntimeError("the captured login expired (10 minutes) and was wiped; ask the "
@@ -117,11 +221,19 @@ async def _confirm_apply(service: JarvisService, change: dict[str, Any],
 
 
 async def _confirm_settled(service: JarvisService, settled: Settled) -> None:
+    if settled.change.get("grant"):
+        if settled.record.state != "confirmed":
+            # Declined or expired: the task never started and has no login;
+            # Jarvis hears the outcome and may start it with session_prompt.
+            _starts(service).pop(str(settled.change.get("task") or ""), None)
+        return
     if settled.record.state != "confirmed":
         slots_of(service.core).wipe(str(settled.change.get("pending") or ""))
 
 
 def _confirm_public(change: dict[str, Any]) -> dict[str, Any]:
+    if change.get("grant"):
+        return {k: change.get(k) for k in ("grant", "task", "taskTitle")}
     return {k: change.get(k) for k in ("pending", "origin", "userHint")}
 
 
@@ -229,6 +341,9 @@ async def credential_request(ctx: ToolContext, args: dict[str, Any]) -> ToolResu
 
 
 async def credential_confirm(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+    if args.get("grant") or args.get("task"):
+        # A task's login card is the server's (session_create), never Jarvis's own.
+        raise jt.Refused("give a browser task a login with session_create credentials")
     return await _propose(ctx, "credential_confirm", dict(args))
 
 

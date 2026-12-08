@@ -775,3 +775,94 @@ def test_pick_field_targets_carry_the_login_s_origins() -> None:
     assert set(target.origins) == {ORIGIN, "https://login.example.test"}
     with pytest.raises(LoginRefused):
         pick_field(facts(action="https://evil.test"), [ORIGIN], "password")
+
+
+# ---------------------------------------------------------------------------
+# High (partly), owner's rule: named in the person's words -> given; otherwise
+# a one-press card and the task waits; a tainted turn -> refused
+# ---------------------------------------------------------------------------
+
+
+async def _until(check: Any) -> None:
+    for _ in range(int(TIMEOUT / 0.02)):
+        if check():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("timed out")
+
+
+async def test_session_create_gives_named_logins_asks_for_others_and_refuses_tainted(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from _support import make_daemon
+
+    from snowpea_core.server.person_gate import CallerSnapshot
+    from snowpea_core.tools.registry import ToolContext
+
+    monkeypatch.setattr(vault, "_keyring", lambda: None)
+    started = await make_daemon(tmp_path / "home", {
+        "memory": {"enabled": False}, "jarvis": {"folder": str(tmp_path / "JF")}})
+    try:
+        core = started.core
+        core.providers.get = lambda _p, _m: bl._Echo()
+        _fake_browser(started, tmp_path)
+        cred = vault.vault_of(core).add(origins=[ORIGIN], username=USER, password=SENTINEL,
+                                        handle="work", label="work account")["id"]
+        await core.jarvis.enable()
+        jarvis = core.jarvis.session()
+        ctx = ToolContext(session=jarvis, core=core, backend=None)  # type: ignore[arg-type]
+        create = jarvis.session_tools["session_create"].run
+
+        def person_says(turn: str, text: str) -> None:
+            jarvis.current_turn = turn
+            jarvis.turn_origins[turn] = "human"
+            jarvis.turn_callers[turn] = CallerSnapshot(kind="person")
+            jarvis.user_turn = {"messageId": f"m-{turn}", "text": text, "steers": []}
+
+        async def idle(session: Any) -> None:
+            await _until(lambda: not session.turn_live)
+
+        # 1. The person's words name the site: given at once, the task starts.
+        person_says("t1", "check my orders on example.test")
+        made = await create(ctx, {"browser": True, "prompt": "check orders",
+                                  "credentials": ["work"]})
+        assert made.ok, made.error
+        one = core.sessions.get(made.meta["sessionId"])
+        assert one.credential_allowance == {cred}
+        assert one.credential_grant[cred]["personTurn"] == "t1"
+        await idle(one)
+
+        # 2. Not named: a one-press card naming the login and the task; the task
+        #    waits, with no login, until the person confirms.
+        person_says("t2", "do the usual thing for me")
+        made = await create(ctx, {"browser": True, "prompt": "the usual",
+                                  "credentials": ["work"]})
+        assert made.ok, made.error
+        assert "waiting for the person to confirm the login" in made.output
+        two = core.sessions.get(made.meta["sessionId"])
+        assert two.credential_allowance == frozenset()
+        assert not two.turn_origins and not two.turn_live
+        card = None
+        for _ in range(int(TIMEOUT / 0.02)):
+            card = next((r for r in core.approvals.list() if r.proposal is not None
+                         and r.proposal.kind == "credential_confirm"), None)
+            if card is not None:
+                break
+            await asyncio.sleep(0.02)
+        assert card is not None and card.personOnly is True
+        assert "work account" in card.proposal.title
+        assert SENTINEL not in json.dumps(card.model_dump())
+        await core.approvals.respond(card.requestId, "allow", by="tui-s",
+                                     conn=_local_person())
+        await _until(lambda: two.credential_allowance == {cred})
+        await _until(lambda: bool(two.turn_origins))
+        assert two.credential_grant[cred]["task"] == two.id
+        await idle(two)
+
+        # 3. A tainted turn (web, mail or worker output read): refused outright.
+        person_says("t3", "log in to example.test")
+        jarvis.tainted_turns = {"t3"}
+        refused = await create(ctx, {"browser": True, "prompt": "log in",
+                                     "credentials": ["work"]})
+        assert not refused.ok and "person's own request" in refused.error
+    finally:
+        await started.stop()
