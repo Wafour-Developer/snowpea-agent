@@ -13,6 +13,7 @@ import { WEB_REQUIRES_SUMMARY } from "../state/web-remote.js";
 import { TRUST_REQUIRES_SUMMARY } from "../state/trust.js";
 import { FEEDBACK_COMMAND } from "../state/feedback.js";
 import { PROVIDERS_COMMAND } from "../state/providers.js";
+import { GUIDELINES_SUMMARY } from "./guidelines.js";
 
 const SURFACE_COMMANDS: CommandInfo[] = [
   {
@@ -81,6 +82,7 @@ const SURFACE_COMMANDS: CommandInfo[] = [
     summary: "Settings edited in settings.json while snowpea ran: /settings disk applies or discards them.",
     source: "tui",
   },
+  { name: "guidelines", summary: GUIDELINES_SUMMARY, source: "tui" },
   FEEDBACK_COMMAND,
   PROVIDERS_COMMAND,
 ];

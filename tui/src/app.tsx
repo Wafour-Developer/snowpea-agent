@@ -52,6 +52,8 @@ import { SecurityScreen } from "./components/SecurityScreen.js";
 import { useSecurityScreen, type SecurityScreenHook } from "./hooks/useSecurityScreen.js";
 import { NOT_APPLIED_NOTE, securitySupported } from "./state/security.js";
 import { securitySubCommands } from "./slash/security.js";
+import { OUTSIDE_CHANGE_NOTE, guidelinesSubCommands, parseGuidelinesCommand } from "./slash/guidelines.js";
+import { GUIDELINES_CAPABILITY, runGuidelinesCommand } from "./hooks/guidelines.js";
 import { WebScreen } from "./components/WebScreen.js";
 import { useWebScreen, type WebScreenHook } from "./hooks/useWebScreen.js";
 import { webRemoteSupported } from "./state/web-remote.js";
@@ -978,9 +980,21 @@ export function App({
       ...(trustSupported(client.serverCapabilities?.()) ? [] : ["trust"]),
     ]);
     // 1.59.0: `/feedback` is not offered at all by a daemon without the capability.
-    setSurfaceHidden(feedbackSupported(client.serverCapabilities?.()) ? [] : ["feedback"]);
+    // M90 §17: `/guidelines` only with a daemon that has the global guidelines.
+    const guidelinesHere = (client.serverCapabilities?.() ?? []).includes(GUIDELINES_CAPABILITY);
+    setSurfaceHidden([
+      ...(feedbackSupported(client.serverCapabilities?.()) ? [] : ["feedback"]),
+      ...(guidelinesHere ? [] : ["guidelines"]),
+    ]);
 
     client.setListeners({
+      // An edit of $SNOWPEA_HOME/AGENTS.md outside snowpea takes effect at once
+      // (owner decision Q12): the person is told, with the way to see it.
+      onGuidelinesChanged: (params) => {
+        if ((params as any)?.by === "outside") {
+          dispatch({ type: "note", text: OUTSIDE_CHANGE_NOTE, warning: true });
+        }
+      },
       // The Jarvis and external-session notifications go to their hook.
       onJarvisState: (params) => screensRef.current?.listeners.onJarvisState?.(params),
       onJarvisDecision: (params) => screensRef.current?.listeners.onJarvisDecision?.(params),
@@ -1545,6 +1559,7 @@ export function App({
       ...voiceSubCommands(draft),
       ...jarvisSubCommands(draft),
       ...securitySubCommands(draft),
+      ...guidelinesSubCommands(draft),
       ...webSubCommands(draft),
       ...trustSubCommands(draft),
       ...settingsSubCommands(draft),
@@ -2220,6 +2235,41 @@ export function App({
   );
 
   /**
+   * `/guidelines [show | diff]` (M90 §17.3): the person's global guidelines.
+   * The edit borrows the terminal the way `/skill edit` does.
+   */
+  const guidelinesCommand = useCallback(
+    (line: string): boolean => {
+      const command = parseGuidelinesCommand(line);
+      if (!command) return false;
+      void runGuidelinesCommand(command, {
+        call: (method, params) => client.call(method as any, (params ?? {}) as any),
+        sessionId: state.sessionId ?? null,
+        editor,
+        suspend: async (run) => {
+          setSuspended(true);
+          setRawMode?.(false);
+          setMouseMode(false);
+          try {
+            return await run();
+          } finally {
+            setRawMode?.(true);
+            setMouseMode(true);
+            setSuspended(false);
+          }
+        },
+        note: (text, warning) => dispatch({ type: "note", text, ...(warning ? { warning: true } : {}) }),
+        toast: showToast,
+        capabilities: client.serverCapabilities?.() ?? [],
+      }).catch((error: unknown) =>
+        dispatch({ type: "note", text: `/guidelines failed: ${String(error)}` }),
+      );
+      return true;
+    },
+    [client, editor, setMouseMode, setRawMode, showToast, state.sessionId],
+  );
+
+  /**
    * `/model` with no argument: ask the daemon what there is and offer a list.
    *
    * Both sources are advisory — an older daemon, a vendor endpoint that refuses
@@ -2763,6 +2813,8 @@ export function App({
         editSkill(edit);
         return;
       }
+      // `/guidelines` is this surface's too: it lends the terminal to $EDITOR.
+      if (guidelinesCommand(text)) return;
       // `/mcp add` on its own opens the form rather than failing on a missing
       // argument, the way `/skill create` does; `/mcp add <name> -- cmd` is the
       // daemon's command and goes straight through.
@@ -2966,6 +3018,7 @@ export function App({
       audioOffered,
       openModelPicker,
       editSkill,
+      guidelinesCommand,
       openMcpCatalog,
       openMcpConfigure,
       showToast,

@@ -41,10 +41,10 @@ describe("SlashRegistry", () => {
     expect(client.call).toHaveBeenCalledWith("command.list", { sessionId: "sess-1" });
     expect(commands.map((c) => c.name)).toEqual([
       "help", "plan", "mode", "ralph", "new", "resume", "session", "sessions", "voice", "rec", "tts", "mouse",
-      "jarvis", "security", "external", "web", "trust", "settings", "feedback",
+      "jarvis", "security", "external", "web", "trust", "settings", "guidelines", "feedback",
       "providers",
     ]);
-    expect(registry.list()).toHaveLength(20);
+    expect(registry.list()).toHaveLength(21);
   });
 
   it("has no built-in table before load", () => {
@@ -59,7 +59,7 @@ describe("SlashRegistry", () => {
     expect(registry.complete("p").map((c) => c.name)).toEqual(["plan", "providers"]);
     expect(registry.complete("/res").map((c) => c.name)).toEqual(["resume"]);
     expect(registry.complete("/ses").map((c) => c.name)).toEqual(["session", "sessions"]);
-    expect(registry.complete("/").map((c) => c.name)).toHaveLength(20);
+    expect(registry.complete("/").map((c) => c.name)).toHaveLength(21);
     expect(registry.complete("/zz")).toEqual([]);
   });
 

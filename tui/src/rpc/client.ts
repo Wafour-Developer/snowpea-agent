@@ -151,6 +151,8 @@ export interface TuiClientListeners {
   onSecurityBlocked?: (params: unknown) => void;
   /** A project was trusted or its trust taken back (capability `projectTrust`). */
   onProjectTrustChanged?: (params: unknown) => void;
+  /** `$SNOWPEA_HOME/AGENTS.md` changed (capability `globalGuidelines`, M90 §17). */
+  onGuidelinesChanged?: (params: unknown) => void;
 }
 
 export class TuiClient {
@@ -237,6 +239,7 @@ export class TuiClient {
     untypedOn("external.clis.changed", (params) => this.listeners.onExternalClisChanged?.(params));
     untypedOn("security.blocked", (params) => this.listeners.onSecurityBlocked?.(params));
     untypedOn("project.trust.changed", (params) => this.listeners.onProjectTrustChanged?.(params));
+    untypedOn("guidelines.changed", (params) => this.listeners.onGuidelinesChanged?.(params));
     untypedOn("sessions.changed", (params) => this.listeners.onSessionsChanged?.(params));
     untypedOn("settings.changed", (params: any) => {
       void this.loadUiLanguage();
