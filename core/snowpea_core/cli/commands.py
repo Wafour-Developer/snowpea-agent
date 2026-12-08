@@ -2961,6 +2961,10 @@ def add_subparsers(parser: argparse.ArgumentParser) -> argparse._SubParsersActio
 
     guidelines_cmd.add_parser(sub)
 
+    from snowpea_core.cli import storage_cmd
+
+    storage_cmd.add_parser(sub)
+
     commands = sub.add_parser("commands", help="inspect the slash-command registry")
     commands_sub = commands.add_subparsers(dest="action", metavar="<action>")
     commands_list_parser = commands_sub.add_parser("list", help="list registered commands")
@@ -3839,6 +3843,10 @@ async def dispatch(args: argparse.Namespace, home: Path | str | None = None) -> 
         from snowpea_core.cli import guidelines_cmd
 
         return await guidelines_cmd.run(args, home)
+    if subcommand == "storage":
+        from snowpea_core.cli import storage_cmd
+
+        return await storage_cmd.run(args, home)
     if subcommand == "tools":
         if action != "list":
             return _fail("usage: snowpea tools list [--json]", EXIT_USAGE)

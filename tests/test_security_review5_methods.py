@@ -164,6 +164,8 @@ TABLE: dict[str, tuple[str, ...]] = {
         "permission.allowlist.add",
         # M90 §17: the global guidelines shape every session's prompt.
         "guidelines.set",
+        # state.db growth control rewrites and drops stored history.
+        "storage.stats", "storage.compact", "storage.vacuum",
         # Security review 8, H8-2 (was yynnnn): a grant persists; a remote login
         # still revokes, takes over and hands back.
         "jarvis.delegation.set",

@@ -12745,6 +12745,94 @@ class GuidelinesOutsideChange(Payload):
     )
 
 
+class StorageStatsResult(Payload):
+    """``storage.stats`` (capability storageMaintenance)."""
+
+    path: str = Field(description="state.db's absolute path.")
+    dbBytes: int = Field(description="Size of state.db on disk.")
+    walBytes: int = Field(default=0, description="Size of its write-ahead log.")
+    freeBytes: int = Field(
+        default=0, description="Free pages inside state.db: what storage.vacuum would give back."
+    )
+    diskFreeBytes: int = Field(default=0, description="Free space on the disk that holds it.")
+    sessions: int = Field(default=0, description="Stored sessions.")
+    subagentSessions: int = Field(default=0, description="Of those, subagent sessions.")
+    events: int = Field(default=0, description="Stored events.")
+    messages: int = Field(default=0, description="Stored provider-history rows.")
+    fragmentRetentionDays: int | None = Field(
+        default=None, description="storage.fragmentRetentionDays in force (null: off)."
+    )
+    subagentCompactionDays: int | None = Field(
+        default=None, description="storage.subagentCompactionDays in force (null: off)."
+    )
+
+
+class StorageCompactParams(Payload):
+    fragmentDays: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Fold the streaming fragments of turns finished more than this many days ago "
+            "into one event per run (what session.resume {coalesce} shows). Omitted: "
+            "storage.fragmentRetentionDays; 0: not this time."
+        ),
+    )
+    subagentDays: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Fold and drop the provider history of subagent sessions closed more than this "
+            "many days ago (their transcript stays). Omitted: storage.subagentCompactionDays; "
+            "0: not this time."
+        ),
+    )
+    dryRun: bool = Field(
+        default=True, description="Only report what would be removed (the default)."
+    )
+
+
+class StorageCompactResult(Payload):
+    dryRun: bool = Field(description="True when nothing was changed.")
+    sessions: int = Field(default=0, description="Sessions changed (or that would be).")
+    runs: int = Field(default=0, description="Runs of fragments folded.")
+    eventsRemoved: int = Field(default=0, description="Events removed.")
+    bytesFreed: int = Field(
+        default=0,
+        description=(
+            "Event payload bytes freed inside state.db (about; storage.vacuum gives them "
+            "back to the disk)."
+        ),
+    )
+    messagesRemoved: int = Field(default=0, description="Provider-history rows removed.")
+    messageBytesFreed: int = Field(default=0, description="Their bytes.")
+    skippedLive: int = Field(default=0, description="Sessions left alone because they are open.")
+    seconds: float = Field(default=0.0, description="How long it took.")
+    sessionIds: list[str] = Field(
+        default_factory=list, description="Up to 50 of the sessions changed."
+    )
+
+
+class StorageVacuumParams(Payload):
+    dryRun: bool = Field(
+        default=True, description="Only report sizes and whether there is room (the default)."
+    )
+
+
+class StorageVacuumResult(Payload):
+    dryRun: bool = Field(description="True when nothing was changed.")
+    ran: bool = Field(default=False, description="Whether VACUUM ran.")
+    reason: Literal["not_enough_disk"] | None = Field(
+        default=None, description="Why it did not run, when it was asked to."
+    )
+    dbBytes: int = Field(default=0, description="state.db's size before.")
+    walBytes: int = Field(default=0, description="Its write-ahead log's size before.")
+    freeBytes: int = Field(default=0, description="Free pages inside it before.")
+    neededBytes: int = Field(default=0, description="Disk space VACUUM needs.")
+    availableBytes: int = Field(default=0, description="Disk space there is.")
+    afterBytes: int | None = Field(default=None, description="state.db's size after.")
+    seconds: float | None = Field(default=None, description="How long it took.")
+
+
 class GuidelinesGetResult(Payload):
     path: str = Field(description="The file's absolute path ($SNOWPEA_HOME/AGENTS.md).")
     text: str = Field(description="The file's text as stored ('' when there is none).")
@@ -14391,6 +14479,38 @@ METHODS: dict[str, RpcMethod] = {
             ),
         ),
         _m(
+            "storage.stats",
+            Empty,
+            StorageStatsResult,
+            (
+                "state.db size, free pages, disk space and row counts, and the growth settings "
+                "in force (capability storageMaintenance). A local person only."
+            ),
+        ),
+        _m(
+            "storage.compact",
+            StorageCompactParams,
+            StorageCompactResult,
+            (
+                "Fold old streaming fragments and compact old subagent sessions "
+                "(capability storageMaintenance); dryRun (the default) only reports. Open "
+                "sessions are left alone; what a coalesced replay shows does not change. "
+                "invalid_params when neither is asked for nor set in storage.*. A local "
+                "person only."
+            ),
+        ),
+        _m(
+            "storage.vacuum",
+            StorageVacuumParams,
+            StorageVacuumResult,
+            (
+                "VACUUM state.db, giving its free pages back to the disk (capability "
+                "storageMaintenance); dryRun (the default) only reports. session_busy while a "
+                "turn runs; ran false with reason not_enough_disk without room for the copy. "
+                "Every store call waits while it runs. A local person only."
+            ),
+        ),
+        _m(
             "jarvis.proposal.list",
             JarvisProposalListParams,
             JarvisProposalListResult,
@@ -15065,6 +15185,9 @@ CAPABILITIES: list[str] = [
     # session.resume {limit} replays only the newest events; SessionResumeResult
     # more / firstSeq say what was left out (read it with session.events).
     "resumeLimit",
+    # storage.stats / storage.compact / storage.vacuum and settings storage.*
+    # (state.db growth control, all off by default).
+    "storageMaintenance",
 ]
 
 #: M19 capabilities (1.53.0) declared with the contract but not advertised in
@@ -15365,6 +15488,10 @@ IMPLEMENTED_METHODS: frozenset[str] = frozenset(
         "jarvis.onboarding.get",
         "jarvis.onboarding.restart",
         "jarvis.onboarding.set",
+        # state.db growth control (capability storageMaintenance)
+        "storage.stats",
+        "storage.compact",
+        "storage.vacuum",
     }
 )
 

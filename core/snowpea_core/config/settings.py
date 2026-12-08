@@ -795,6 +795,24 @@ class SchedulerSettings(_Model):
     approvalTimeoutSec: int = 900
 
 
+class StorageSettings(_Model):
+    """Growth control for ``state.db`` (scale audit 2026-12-08); all of it off by default.
+
+    See ``session/growth.py``.  ``storage.compact`` and ``storage.vacuum`` (and
+    ``snowpea storage``) run on demand whatever these say.
+    """
+
+    #: Fold the streaming fragments of turns that finished more than this many
+    #: days ago into one event per run (what a coalesced replay shows).  Null
+    #: or 0: never.
+    fragmentRetentionDays: int | None = None
+    #: Fold and drop the provider history of subagent sessions closed more
+    #: than this many days ago; their transcript stays.  Null or 0: never.
+    subagentCompactionDays: int | None = None
+    #: How often the daemon runs the two above, while no turn runs (at least 1).
+    maintenanceIntervalHours: int = 24
+
+
 class UpdatesSettings(_Model):
     """Update checking and the channel upgrades come from (CORE-update)."""
 
@@ -1375,6 +1393,8 @@ class Settings(_Model):
     memory: MemorySettings = Field(default_factory=MemorySettings)
     context: ContextSettings = Field(default_factory=ContextSettings)
     scheduler: SchedulerSettings = Field(default_factory=SchedulerSettings)
+    #: state.db growth control (scale audit 2026-12-08); off by default.
+    storage: StorageSettings = Field(default_factory=StorageSettings)
     updates: UpdatesSettings = Field(default_factory=UpdatesSettings)
     #: Jarvis mode (M19, beta, 1.53.0); off by default.
     jarvis: JarvisSettings = Field(default_factory=JarvisSettings)

@@ -182,6 +182,8 @@ class Core:
     update_check_task: Any = None
     #: 1.75.0: the boot-time check of stored provider keys (never awaited).
     key_check_task: Any = None
+    #: state.db growth control (storage.*): the periodic pass, idle unless set.
+    storage_task: Any = None
     #: ``(mtime_ns, size)`` of ``settings.json`` as of the last load or save;
     #: :meth:`settings_file_changed` compares against it (CORE-settings-reload).
     settings_stamp: tuple[int, ...] = hot_reload.MISSING
@@ -1031,6 +1033,9 @@ def build_dispatcher(core: Core) -> RpcDispatcher:
     from snowpea_core.server.guidelines_handlers import register_guidelines_handlers
 
     register_guidelines_handlers(dispatcher)
+    from snowpea_core.server.storage_handlers import register_storage_handlers
+
+    register_storage_handlers(dispatcher)
     from snowpea_core.server.jarvis_proposal_handlers import register_jarvis_proposal_handlers
 
     register_jarvis_proposal_handlers(dispatcher)
@@ -1305,6 +1310,11 @@ class Daemon:
         from snowpea_core.server.key_checks import start_key_checks
 
         core.key_check_task = asyncio.ensure_future(start_key_checks(core, wait=None))
+        # storage.fragmentRetentionDays / subagentCompactionDays: a pass now
+        # and then while nothing runs; it does nothing while both are off.
+        from snowpea_core.session.growth import maintenance_loop
+
+        core.storage_task = asyncio.ensure_future(maintenance_loop(core))
         log.info(
             "snowpea daemon listening on http://%s:%s (ws ws://%s:%s/ws)",
             HOST,
@@ -1532,7 +1542,8 @@ class Daemon:
                     await stop_terminals(self.core)
             # The update watcher polls rather than blocking a thread, so
             # cancelling it returns straight away (CORE-update).
-            for attribute in ("update_task", "update_check_task", "key_check_task"):
+            for attribute in ("update_task", "update_check_task", "key_check_task",
+                              "storage_task"):
                 task = getattr(self.core, attribute)
                 if task is None:
                     continue

@@ -59,6 +59,8 @@ PERSON_LOCAL_ONLY: tuple[Pattern, ...] = (
     ("media",),
     # M37 (1.73.0): terminal limits and the shell they start in.
     ("terminals",),
+    # state.db growth control: it rewrites and drops stored history.
+    ("storage",),
 )
 #: The same for the project scope (every other project key is refused to
 #: non-local callers too: no client but a local one writes the project scope).

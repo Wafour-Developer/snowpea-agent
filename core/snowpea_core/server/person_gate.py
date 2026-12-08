@@ -252,6 +252,10 @@ PERSON_METHODS: dict[str, bool] = {
     # A typed rule pre-approves before any routing (security review 4, H1): a
     # local person's only (never a browser, a connector or a remote web login).
     "permission.allowlist.add": True,
+    # state.db growth control rewrites and drops stored history: a local person's.
+    "storage.stats": True,
+    "storage.compact": True,
+    "storage.vacuum": True,
     # M90 §17: the global guidelines shape every session's prompt.  People read
     # them (a remote web login too); only a local person replaces them.
     "guidelines.get": False,

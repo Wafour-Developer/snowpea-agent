@@ -9833,6 +9833,99 @@ export interface SkillWriteResult {
   path: string;
 }
 
+/** `storage.compact` params. Fold old streaming fragments and compact old subagent sessions (capability storageMaintenance); dryRun (the default) only reports. Open sessions are left alone; what a coalesced replay shows does not change. invalid_params when neither is asked for nor set in storage.*. A local person only. */
+export interface StorageCompactParams {
+  /** Only report what would be removed (the default). */
+  dryRun?: boolean;
+  /** Fold the streaming fragments of turns finished more than this many days ago into one event per run (what session.resume {coalesce} shows). Omitted: storage.fragmentRetentionDays; 0: not this time. */
+  fragmentDays?: number | null;
+  /** Fold and drop the provider history of subagent sessions closed more than this many days ago (their transcript stays). Omitted: storage.subagentCompactionDays; 0: not this time. */
+  subagentDays?: number | null;
+}
+
+/** `storage.compact` result. */
+export interface StorageCompactResult {
+  /** Event payload bytes freed inside state.db (about; storage.vacuum gives them back to the disk). */
+  bytesFreed?: number;
+  /** True when nothing was changed. */
+  dryRun: boolean;
+  /** Events removed. */
+  eventsRemoved?: number;
+  /** Their bytes. */
+  messageBytesFreed?: number;
+  /** Provider-history rows removed. */
+  messagesRemoved?: number;
+  /** Runs of fragments folded. */
+  runs?: number;
+  /** How long it took. */
+  seconds?: number;
+  /** Up to 50 of the sessions changed. */
+  sessionIds?: string[];
+  /** Sessions changed (or that would be). */
+  sessions?: number;
+  /** Sessions left alone because they are open. */
+  skippedLive?: number;
+}
+
+/** `storage.stats` params. state.db size, free pages, disk space and row counts, and the growth settings in force (capability storageMaintenance). A local person only. */
+export type StorageStatsParams = Record<string, unknown>;
+
+/** `storage.stats` result. */
+export interface StorageStatsResult {
+  /** Size of state.db on disk. */
+  dbBytes: number;
+  /** Free space on the disk that holds it. */
+  diskFreeBytes?: number;
+  /** Stored events. */
+  events?: number;
+  /** storage.fragmentRetentionDays in force (null: off). */
+  fragmentRetentionDays?: number | null;
+  /** Free pages inside state.db: what storage.vacuum would give back. */
+  freeBytes?: number;
+  /** Stored provider-history rows. */
+  messages?: number;
+  /** state.db's absolute path. */
+  path: string;
+  /** Stored sessions. */
+  sessions?: number;
+  /** storage.subagentCompactionDays in force (null: off). */
+  subagentCompactionDays?: number | null;
+  /** Of those, subagent sessions. */
+  subagentSessions?: number;
+  /** Size of its write-ahead log. */
+  walBytes?: number;
+}
+
+/** `storage.vacuum` params. VACUUM state.db, giving its free pages back to the disk (capability storageMaintenance); dryRun (the default) only reports. session_busy while a turn runs; ran false with reason not_enough_disk without room for the copy. Every store call waits while it runs. A local person only. */
+export interface StorageVacuumParams {
+  /** Only report sizes and whether there is room (the default). */
+  dryRun?: boolean;
+}
+
+/** `storage.vacuum` result. */
+export interface StorageVacuumResult {
+  /** state.db's size after. */
+  afterBytes?: number | null;
+  /** Disk space there is. */
+  availableBytes?: number;
+  /** state.db's size before. */
+  dbBytes?: number;
+  /** True when nothing was changed. */
+  dryRun: boolean;
+  /** Free pages inside it before. */
+  freeBytes?: number;
+  /** Disk space VACUUM needs. */
+  neededBytes?: number;
+  /** Whether VACUUM ran. */
+  ran?: boolean;
+  /** Why it did not run, when it was asked to. */
+  reason?: "not_enough_disk" | null;
+  /** How long it took. */
+  seconds?: number | null;
+  /** Its write-ahead log's size before. */
+  walBytes?: number;
+}
+
 /** `system.checkUpdate` params. Report whether a newer snowpea release exists; cached for 24h. */
 export interface SystemCheckUpdateParams {
   /** Ignore the 24h cache and ask the network right now. */
@@ -14083,6 +14176,9 @@ export interface MethodMap {
   "skill.remove": { params: SkillRemoveParams; result: SkillRemoveResult };
   "skill.search": { params: SkillSearchParams; result: SkillSearchResult };
   "skill.write": { params: SkillWriteParams; result: SkillWriteResult };
+  "storage.compact": { params: StorageCompactParams; result: StorageCompactResult };
+  "storage.stats": { params: StorageStatsParams; result: StorageStatsResult };
+  "storage.vacuum": { params: StorageVacuumParams; result: StorageVacuumResult };
   "system.checkUpdate": { params: SystemCheckUpdateParams; result: SystemCheckUpdateResult };
   "system.health": { params: SystemHealthParams; result: SystemHealthResult };
   "system.hello": { params: SystemHelloParams; result: SystemHelloResult };
@@ -14361,6 +14457,9 @@ export type ClientMethod =
   | "skill.remove"
   | "skill.search"
   | "skill.write"
+  | "storage.compact"
+  | "storage.stats"
+  | "storage.vacuum"
   | "system.checkUpdate"
   | "system.health"
   | "system.hello"

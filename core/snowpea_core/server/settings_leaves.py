@@ -250,6 +250,7 @@ PLAIN: dict[str, str] = {
     "ralph": "max_iterations",
     "scheduler": "approvalTimeoutSec catchUpSec enabled tickSec",
     "search": "provider",
+    "storage": "fragmentRetentionDays maintenanceIntervalHours subagentCompactionDays",
     "security": (
         "blockedCommands.custom blockedCommands.presets enabled protectedPaths.custom.[].level "
         "protectedPaths.custom.[].path protectedPaths.presets unknownCode"

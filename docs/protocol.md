@@ -158,6 +158,7 @@ Server capabilities advertised in the `system.hello` result:
 - `snapshotSupersede`
 - `standingOrders`
 - `steps`
+- `storageMaintenance`
 - `tabReadAlways`
 - `terminalSessions`
 - `terminalStatus`
@@ -398,6 +399,9 @@ Server capabilities advertised in the `system.hello` result:
 | [`skill.remove`](#skillremove) | client → server | Delete a plugin, or a global or project skill, agent or command (1.33.0). |
 | [`skill.search`](#skillsearch) | client → server | Search available skills. |
 | [`skill.write`](#skillwrite) | client → server | Save a skill's SKILL.md verbatim; says where, and whether it is in effect. |
+| [`storage.compact`](#storagecompact) | client → server | Fold old streaming fragments and compact old subagent sessions (capability storageMaintenance); dryRun (the default) only reports. Open sessions are left alone; what a coalesced replay shows does not change. invalid_params when neither is asked for nor set in storage.*. A local person only. |
+| [`storage.stats`](#storagestats) | client → server | state.db size, free pages, disk space and row counts, and the growth settings in force (capability storageMaintenance). A local person only. |
+| [`storage.vacuum`](#storagevacuum) | client → server | VACUUM state.db, giving its free pages back to the disk (capability storageMaintenance); dryRun (the default) only reports. session_busy while a turn runs; ran false with reason not_enough_disk without room for the copy. Every store call waits while it runs. A local person only. |
 | [`system.checkUpdate`](#systemcheckupdate) | client → server | Report whether a newer snowpea release exists; cached for 24h. |
 | [`system.health`](#systemhealth) | client → server | Liveness probe; answers as long as the daemon serves requests. |
 | [`system.hello`](#systemhello) | client → server | Authenticate a connection and agree on the protocol version. |
@@ -5284,6 +5288,88 @@ Save a skill's SKILL.md verbatim; says where, and whether it is in effect.
 | `active` | `boolean` | yes | Whether that copy is the one in effect (1.33.0): false when a project skill or a Claude Code global skill of the same name shadows it. |
 | `ok` | `boolean` | no | True when the file was written. |
 | `path` | `string` | yes | Where the SKILL.md was written (1.33.0). |
+
+### `storage.compact`
+
+*Direction:* client → server
+
+Fold old streaming fragments and compact old subagent sessions (capability storageMaintenance); dryRun (the default) only reports. Open sessions are left alone; what a coalesced replay shows does not change. invalid_params when neither is asked for nor set in storage.*. A local person only.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `dryRun` | `boolean` | no | Only report what would be removed (the default). |
+| `fragmentDays` | `number \| null` | no | Fold the streaming fragments of turns finished more than this many days ago into one event per run (what session.resume {coalesce} shows). Omitted: storage.fragmentRetentionDays; 0: not this time. |
+| `subagentDays` | `number \| null` | no | Fold and drop the provider history of subagent sessions closed more than this many days ago (their transcript stays). Omitted: storage.subagentCompactionDays; 0: not this time. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `bytesFreed` | `number` | no | Event payload bytes freed inside state.db (about; storage.vacuum gives them back to the disk). |
+| `dryRun` | `boolean` | yes | True when nothing was changed. |
+| `eventsRemoved` | `number` | no | Events removed. |
+| `messageBytesFreed` | `number` | no | Their bytes. |
+| `messagesRemoved` | `number` | no | Provider-history rows removed. |
+| `runs` | `number` | no | Runs of fragments folded. |
+| `seconds` | `number` | no | How long it took. |
+| `sessionIds` | `string[]` | no | Up to 50 of the sessions changed. |
+| `sessions` | `number` | no | Sessions changed (or that would be). |
+| `skippedLive` | `number` | no | Sessions left alone because they are open. |
+
+### `storage.stats`
+
+*Direction:* client → server
+
+state.db size, free pages, disk space and row counts, and the growth settings in force (capability storageMaintenance). A local person only.
+
+**Params**
+
+_No params (send `{}`)._
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `dbBytes` | `number` | yes | Size of state.db on disk. |
+| `diskFreeBytes` | `number` | no | Free space on the disk that holds it. |
+| `events` | `number` | no | Stored events. |
+| `fragmentRetentionDays` | `number \| null` | no | storage.fragmentRetentionDays in force (null: off). |
+| `freeBytes` | `number` | no | Free pages inside state.db: what storage.vacuum would give back. |
+| `messages` | `number` | no | Stored provider-history rows. |
+| `path` | `string` | yes | state.db's absolute path. |
+| `sessions` | `number` | no | Stored sessions. |
+| `subagentCompactionDays` | `number \| null` | no | storage.subagentCompactionDays in force (null: off). |
+| `subagentSessions` | `number` | no | Of those, subagent sessions. |
+| `walBytes` | `number` | no | Size of its write-ahead log. |
+
+### `storage.vacuum`
+
+*Direction:* client → server
+
+VACUUM state.db, giving its free pages back to the disk (capability storageMaintenance); dryRun (the default) only reports. session_busy while a turn runs; ran false with reason not_enough_disk without room for the copy. Every store call waits while it runs. A local person only.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `dryRun` | `boolean` | no | Only report sizes and whether there is room (the default). |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `afterBytes` | `number \| null` | no | state.db's size after. |
+| `availableBytes` | `number` | no | Disk space there is. |
+| `dbBytes` | `number` | no | state.db's size before. |
+| `dryRun` | `boolean` | yes | True when nothing was changed. |
+| `freeBytes` | `number` | no | Free pages inside it before. |
+| `neededBytes` | `number` | no | Disk space VACUUM needs. |
+| `ran` | `boolean` | no | Whether VACUUM ran. |
+| `reason` | `"not_enough_disk" \| null` | no | Why it did not run, when it was asked to. |
+| `seconds` | `number \| null` | no | How long it took. |
+| `walBytes` | `number` | no | Its write-ahead log's size before. |
 
 ### `system.checkUpdate`
 
