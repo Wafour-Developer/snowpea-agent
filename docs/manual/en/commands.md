@@ -44,7 +44,7 @@ These are answered by the terminal UI itself rather than by the core, so they do
 | `/voice` | arm voice input; `Ctrl+Space` then records |
 | `/rec` | start or stop recording, same as `Ctrl+Space` |
 | `/tts on\|off` | speak each reply as it finishes |
-| `/guidelines` | open the [global guidelines](guidelines.md) file (`$SNOWPEA_HOME/AGENTS.md`) in your editor and save it through the daemon |
+| `/guidelines` | open the [global guidelines](guidelines.md) file (`$SNOWPEA_HOME/AGENTS.md`) in your editor; when you close it, show the diff and save through the daemon only after you confirm |
 | `/guidelines show` | print the global guidelines |
 | `/guidelines diff` | show what changed in the global guidelines |
 | `/update` | take the offered upgrade, same as `U` |
@@ -394,6 +394,19 @@ The CLI does not parse it. It hands the text to the core, which dispatches it ex
 ## Jarvis and external sessions
 
 The `/jarvis` commands (turn Jarvis mode on or off, take a session over, hand it back, list what waits for you) and the `/external` commands (open, start, stop and switch the mode of another CLI's session) are described in [Jarvis mode](jarvis.md) and [External sessions](external-sessions.md).
+
+The setup, briefing and project commands of Jarvis:
+
+| Command | What it does |
+|---|---|
+| `/jarvis setup` | run the setup again; Jarvis asks about the steps that are still open |
+| `/jarvis setup status` | list each setup step and its state, without asking |
+| `/jarvis setup all` | run every setup step again, including the ones already done |
+| `/jarvis briefing` | show the briefings, the per-project ones included |
+| `/jarvis projects` | list the projects Jarvis sees and the ones it hides |
+| `/jarvis projects expose <name>` or `hide <name>` | show a project to Jarvis, or hide it again |
+
+See [Setup](jarvis.md#setup-beta), [Per-project briefings](jarvis.md#per-project-briefings) and [Projects](jarvis.md#projects).
 
 ## Next
 

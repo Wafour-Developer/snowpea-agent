@@ -251,6 +251,10 @@ RPC(프로토콜 1.33.0)에서 `mcp.add`는 두 가지 답을 따로 받습니�
 
 아무 이름이나 확장할 수 있는 것은 사용자 자신의 항목뿐입니다: `$SNOWPEA_HOME/.mcp.json`과 설정의 `mcp.servers`. 프로젝트의 `.mcp.json`은 체크아웃과 함께, 플러그인의 것은 설치와 함께, `mcp.test` 초안은 요청과 함께 들어오므로, 이들은 `settings.mcp.allowVars`에 적어 둔 이름(예: `["GITHUB_PERSONAL_ACCESS_TOKEN"]`)만 확장할 수 있습니다. 다른 이름은 `<server>: ${NAME} is not allowed in a project entry; add it to settings.mcp.allowVars`로 시작에 실패합니다 — 그렇지 않으면 클론한 저장소가 `${ANTHROPIC_API_KEY}`를 마음대로 고른 서버로 보낼 수 있기 때문입니다. 저장된 전역·설정 항목을 고치는 초안은 그 항목이 이미 쓰는 이름을 계속 쓸 수 있습니다. 같은 규칙이 `oauth.clientSecret`에도 적용되며, 기본값(`${NAME:-x}`)으로도 피해 갈 수 없습니다. 확장은 서버가 시작될 때만 일어납니다. `mcp.list`와 `snowpea mcp get`은 항목을 쓰인 그대로 보여주고, `env`·`headers`는 여전히 키 이름만 나옵니다. 키가 필요한 카탈로그 프리셋은 이제 이렇게 쓰고 그 이름을 `needs`에 적습니다.
 
+### `http://` 주소가 `https://`로 넘겨질 때
+
+`.mcp.json`에 `http://` 주소를 적어 둔 서버가 같은 호스트의 `https://`로 넘겨 보내는 경우가 있습니다. snowpea는 그 넘겨 보내기를 한 번만 따라가고, 그다음부터는 https로 직접 연결합니다. 이때 서버 이름을 밝힌 경고가 남습니다. 경고가 나오면 `.mcp.json`의 `url`을 `https://` 주소로 바꾸세요. 다른 호스트로 넘겨 보내는 것은 따라가지 않습니다.
+
 ### 원격 서버에 로그인하기(OAuth)
 
 `401`로 답하는 원격(`http`·`sse`) 서버는 `mcp.list`에서 일반 오류 대신 `auth.state: "needs_auth"`로 보입니다(capability `mcpOAuth`, 프로토콜 1.34.0). 항목이 있기 전에는 토큰도 없으므로, `mcp.add`는 시험 연결이 401을 받아도 항목을 저장하고 `auth.state: "needs_auth"`로 답합니다. 로그인하려면 클라이언트가 `mcp.authorize {name, workdir?, scope?, oauthScope?, redirectUri?}`를 부르고, 돌아온 `{url, state, expiresAt, redirectUri, serverUrl, resource, scope}`의 `url`을 사용자가 브라우저에서 엽니다. 호스트는 열기 전에 `serverUrl`을 보여주고 `resource`(토큰이 쓰일 정규화된 자원)를 확인할 수 있습니다. `scope`(`global` 또는 `project`)는 어느 선언이 로그인할지 고릅니다. 없으면 실제로 쓰이는 선언이 하지만, 프로젝트나 플러그인 항목이 같은 이름의 전역 항목을 다른 URL로 가리고 있으면 `scope`로 어느 쪽인지 말하기 전까지 `invalid_params`입니다 — 클론한 프로젝트가 전역 서버용 로그인을 가로채지 못하게 하려는 것입니다. `mcp.deauthorize {name, scope?}`도 같은 `scope`를 받습니다.

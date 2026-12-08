@@ -44,7 +44,7 @@ snowpea commands list --json
 | `/voice` | 음성 입력을 켬. 이후 `Ctrl+Space` 로 녹음 |
 | `/rec` | 녹음 시작·중지, `Ctrl+Space` 와 같음 |
 | `/tts on\|off` | 답변이 끝날 때마다 읽어 줌 |
-| `/guidelines` | [전역 지침](guidelines.md) 파일(`$SNOWPEA_HOME/AGENTS.md`)을 편집기에서 열고, 데몬을 통해 저장 |
+| `/guidelines` | [전역 지침](guidelines.md) 파일(`$SNOWPEA_HOME/AGENTS.md`)을 편집기에서 엽니다. 편집기를 닫으면 바뀐 부분을 보여 주고, 확인했을 때만 데몬을 통해 저장 |
 | `/guidelines show` | 전역 지침 내용을 출력 |
 | `/guidelines diff` | 전역 지침에서 바뀐 부분을 보여 줌 |
 | `/update` | 제안된 업그레이드를 받음, `U` 와 같음 |
@@ -393,6 +393,19 @@ CLI는 이를 파싱하지 않습니다. 텍스트를 그대로 코어에 넘기
 ## 자비스와 외부 세션
 
 `/jarvis` 명령(자비스 모드 켜기와 끄기, 세션 직접 맡기와 다시 맡김, 사용자를 기다리는 일 목록)과 `/external` 명령(다른 CLI의 세션 열기, 시작, 종료, 모드 전환)은 [자비스 모드](jarvis.md)와 [외부 세션](external-sessions.md)에 설명되어 있습니다.
+
+자비스의 설정, 브리핑, 프로젝트 명령은 다음과 같습니다.
+
+| 명령 | 하는 일 |
+|---|---|
+| `/jarvis setup` | 설정을 다시 합니다. 아직 남은 단계를 자비스가 묻습니다. |
+| `/jarvis setup status` | 묻지 않고 설정 단계별 상태를 보여 줍니다. |
+| `/jarvis setup all` | 이미 끝낸 단계까지 모든 단계를 처음부터 다시 봅니다. |
+| `/jarvis briefing` | 프로젝트별 브리핑을 포함한 브리핑을 보여 줍니다. |
+| `/jarvis projects` | 자비스가 보는 프로젝트와 숨긴 프로젝트를 나열합니다. |
+| `/jarvis projects expose <이름>` 또는 `hide <이름>` | 프로젝트를 자비스에게 보여 주거나 다시 숨깁니다. |
+
+자세한 내용은 [설정 (베타)](jarvis.md#설정-베타), [프로젝트별 브리핑](jarvis.md#프로젝트별-브리핑), [프로젝트](jarvis.md#프로젝트)를 보세요.
 
 ## 다음
 

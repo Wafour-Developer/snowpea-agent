@@ -16,6 +16,8 @@ The file is `$SNOWPEA_HOME/AGENTS.md`. By default that is `~/.snowpea/AGENTS.md`
 
 Run `snowpea guidelines path` to print the exact path on your machine.
 
+snowpea does not follow a symbolic link at that path. The file is then not used, and a notice says why. Put the real file at the path instead. A link somewhere else that points to the file is fine.
+
 ## How it combines with project files
 
 snowpea puts the global file first, then the project's own instruction files.
@@ -25,9 +27,11 @@ snowpea puts the global file first, then the project's own instruction files.
 
 ## Size
 
-The file may be at most 10000 characters (`agent.globalGuidelinesMaxChars`). snowpea checks the size when you save.
+The file may be at most 10000 characters by default. snowpea checks the size when you save. You can raise the limit with `agent.globalGuidelinesMaxChars`, up to 200000 characters. Only you can change this setting, on this computer: an agent, a remote web login or the browser cannot. If an agent writes `settings.json` in a way that changes this value or `agent.globalGuidelines`, snowpea always asks you first.
 
-If you edit the file by hand and it is larger than that, snowpea still loads all of it and prints a warning. The text is never cut in the prompt.
+If you edit the file by hand and it is larger than the limit, snowpea still loads all of it and prints a warning. The text is never cut in the prompt.
+
+If the guidelines alone are larger than the model's context window, the turn stops with a clear error. Nothing is sent. Shorten the file, or use a model with a larger window.
 
 ## How to edit it
 
@@ -35,7 +39,7 @@ If you edit the file by hand and it is larger than that, snowpea still loads all
 |---|---|
 | Desktop app | Settings › Global guidelines (AGENTS.md) |
 | Command line | `snowpea guidelines show`, `snowpea guidelines edit`, `snowpea guidelines path` |
-| Terminal UI | `/guidelines` opens the file in your editor. `/guidelines show` prints it. `/guidelines diff` shows what you changed. |
+| Terminal UI | `/guidelines` opens the file in your editor. When you close the editor, snowpea shows the diff and asks you to confirm before it saves. `/guidelines show` prints the file. `/guidelines diff` shows what you changed. |
 
 `snowpea guidelines edit` opens `$EDITOR` and saves the result through the daemon.
 

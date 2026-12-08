@@ -147,6 +147,23 @@ On Telegram, Discord and Slack, a multi-select question works with buttons too. 
 
 When one `ask_user` call carries several questions, the terminal shows them as tabs; a chat has no tabs, so the gateway posts them one at a time — the header line counts them (`❓ Storage (2/3)`) and the next question only appears once the current one is answered. All the answers go back together when the last one is in. After `questions.timeoutSec` (600 seconds by default) the agent is told nobody answered.
 
+## Proposal cards
+
+Jarvis's proposals (see [Jarvis mode](jarvis.md#proposals-beta)) reach a messenger as cards with buttons.
+
+- A card goes only to the bound person's private chat, never to a group. If snowpea does not know that private chat yet, the card is not sent.
+- Picker rows work as toggles. Each press ticks or unticks an option, and **Confirm** applies the rows that are still ticked.
+- If you press a button on an old copy of a card that has since changed, snowpea answers **this card changed** and does nothing. Use the newest card.
+- A card marked **Open on this PC** cannot be finished from a chat. Finish it on the PC.
+
+## Chats the platform cannot reach
+
+Telegram answers "chat not found" when the person has never opened the bot. snowpea then stops sending to that chat for a while, and tells the person once.
+
+- The chat is paused for 10 minutes. Each retry that fails again doubles the pause, up to 6 hours.
+- The person is told once. The `problem` field in the bindings list (`snowpea gateway list --json`) names the problem. While Jarvis runs, Jarvis also raises an escalation.
+- Writing to the bot clears the pause at once.
+
 ## Your active session, on your phone
 
 The session you last prompted from the TUI, the IDE or the CLI is your *active* session. (The IDE can also mark the thread you are looking at with `session.setActive`. Subagent and scheduled sessions never count.) Its questions and approvals are posted to your own chat as well, with the same buttons, under a line naming the session (`[renderer pick · s-7c68c2]`), so you can answer from your phone. This includes approvals the terminal would otherwise keep to itself. Only the active session is shared, and only the binding's `--user` / `allowed_user_id` can answer. On Telegram the post goes to your private chat with the bot. Other platforms use the chat you last wrote from. Whichever side answers first wins, and the other side is told. Text you type still goes to the chat's own session. The exception is a shared question where you pressed "Other": your next line is the answer. It is on for every messenger with an approver. To turn it off for one platform, set `{ "gateway": { "telegram": { "shareActive": false } } }`.

@@ -16,6 +16,8 @@
 
 내 컴퓨터에서 정확한 경로를 알고 싶으면 `snowpea guidelines path`를 실행하세요.
 
+snowpea는 이 경로에 있는 심볼릭 링크를 따라가지 않습니다. 그러면 파일을 쓰지 않고, 이유를 알려 주는 알림이 뜹니다. 그 경로에 실제 파일을 두세요. 다른 곳에 있는 링크가 이 파일을 가리키는 것은 괜찮습니다.
+
 ## 프로젝트 파일과 합치는 방법
 
 snowpea는 전역 파일을 먼저 넣고, 그다음에 프로젝트 지침 파일을 넣습니다.
@@ -25,9 +27,11 @@ snowpea는 전역 파일을 먼저 넣고, 그다음에 프로젝트 지침 파�
 
 ## 크기
 
-파일은 최대 10000자까지 쓸 수 있습니다(`agent.globalGuidelinesMaxChars`). snowpea는 저장할 때 크기를 확인합니다.
+파일은 기본으로 최대 10000자까지 쓸 수 있습니다. snowpea는 저장할 때 크기를 확인합니다. 한도는 `agent.globalGuidelinesMaxChars`로 늘릴 수 있으며, 최대 200000자까지입니다. 이 설정은 내가 이 컴퓨터에서만 바꿀 수 있습니다. 에이전트, 원격 웹 로그인, 브라우저는 바꿀 수 없습니다. 에이전트가 `settings.json`을 써서 이 값이나 `agent.globalGuidelines`를 바꾸려 하면, snowpea는 항상 먼저 묻습니다.
 
-파일을 직접 편집해서 이보다 커졌다면, snowpea는 전체를 그대로 읽어 들이고 경고를 띄웁니다. 프롬프트에서 글이 잘리는 일은 없습니다.
+파일을 직접 편집해서 한도보다 커졌다면, snowpea는 전체를 그대로 읽어 들이고 경고를 띄웁니다. 프롬프트에서 글이 잘리는 일은 없습니다.
+
+전역 지침만으로 모델의 컨텍스트 창을 넘으면, 그 턴은 분명한 오류와 함께 멈춥니다. 아무것도 보내지 않습니다. 파일을 줄이거나, 컨텍스트 창이 더 큰 모델을 쓰세요.
 
 ## 편집하는 방법
 
@@ -35,7 +39,7 @@ snowpea는 전역 파일을 먼저 넣고, 그다음에 프로젝트 지침 파�
 |---|---|
 | 데스크톱 앱 | 설정 › 전역 지침 (AGENTS.md) |
 | 명령줄 | `snowpea guidelines show`, `snowpea guidelines edit`, `snowpea guidelines path` |
-| 터미널 UI | `/guidelines`는 파일을 편집기에서 엽니다. `/guidelines show`는 내용을 출력합니다. `/guidelines diff`는 바뀐 부분을 보여 줍니다. |
+| 터미널 UI | `/guidelines`는 파일을 편집기에서 엽니다. 편집기를 닫으면 snowpea가 바뀐 부분을 보여 주고, 확인한 뒤에만 저장합니다. `/guidelines show`는 내용을 출력합니다. `/guidelines diff`는 바뀐 부분을 보여 줍니다. |
 
 `snowpea guidelines edit`은 `$EDITOR`를 열고, 결과를 데몬을 통해 저장합니다.
 

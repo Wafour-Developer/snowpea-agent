@@ -66,7 +66,7 @@ Turning a session off does not remove its delegations. They simply have no effec
 
 Other rules:
 
-- A project hidden from Jarvis (`jarvis.expose` off) hides all its sessions, whatever their switch says. The switch is shown locked.
+- A project hidden from Jarvis hides all its sessions, whatever their switch says. The switch is shown locked.
 - Browser sessions can be shared only while `jarvis.exposeBrowser` is on.
 - `jarvis.sessions.default` (`off` or `on`) decides what a new session starts with. Only you can change it, on this computer.
 - Ledger entries about a session you turned off stay in your ledger, but Jarvis no longer reads them.
@@ -226,8 +226,11 @@ Blocked commands and protected folders apply to Jarvis exactly as to you: they a
 
 Jarvis supervises the projects that you expose to it.
 
-- **Exposure is per project.** Every project is exposed by default. Turn off **Expose to Jarvis** in the project's settings to hide it completely. Jarvis then cannot see its sessions, its transcripts or its memory. Hidden projects are listed in Settings as a count, for example "1 project(s) are hidden from Jarvis." The switch is stored as `jarvis.expose` in the project's own `.snowpea/settings.json`. If that file cannot be read, snowpea treats the project as hidden.
-- **A project under a hidden project is hidden too.** If a folder above a registered project is hidden, so is the project.
+- **New projects are hidden.** Jarvis sees a project only after you expose it. Expose it in **Settings › Jarvis › Projects Jarvis sees**, with `/jarvis projects expose <name>` in the terminal UI, or by pressing **Confirm** on the card Jarvis puts to you when it asks to see a project. Hide it again the same way, with `hide`. Hidden projects are listed in Settings as a count, for example "1 project(s) are hidden from Jarvis." Your choice is kept in snowpea's home folder, not in the project.
+- **A project can hide itself, but it cannot show itself.** A project's own `.snowpea/settings.json` with `jarvis.expose: false` hides it. Its `jarvis.expose: true` has no effect, so a cloned repository cannot expose itself. If that file cannot be read, snowpea treats the project as hidden.
+- **A hidden folder hides what is under it.** If a folder above a registered project is hidden, so is the project. A folder too wide to stand for its contents, such as the root or your home folder, hides only itself.
+- **What Jarvis sees of a hidden project.** Only its name and aliases, so it can ask you whether to show it. Its path, sessions, memory and files stay out of reach.
+- **Upgrading.** If you used Jarvis mode before, every project it could see stays visible, and snowpea shows one notice. Projects you add later start hidden.
 - **Browser sessions** (sessions that the snowpea browser runs) follow `jarvis.exposeBrowser`, which is on by default. When it is off, those sessions are hidden from Jarvis (since 1.56.0 not even their status is listed) and cannot be shared. When it is on, a browser session you share follows your delegations like any other session.
 - **Names.** Jarvis refers to projects by the names snowpea shows for them, and by any alias you gave a project. Use the same name in conversation. For example, "the website project" works when that is the project's name or alias.
 - **Renaming and aliases.** A project's display name and aliases are kept in snowpea's home folder, outside every project, so a session working in a project cannot rename it. They are changed by a client through the `jarvis.project.rename` and `jarvis.project.alias` calls (see the [protocol reference](protocol.md)). Jarvis has no tool to set them, and you cannot set them by asking Jarvis.
@@ -252,9 +255,10 @@ Commands in a messenger chat:
 | `/jarvis on` or `/jarvis off` | Turns Jarvis mode on or off | Bound person |
 | `/jarvis takeover <name>` | Gives you the named session. Jarvis decides nothing there until you hand it back. | Bound person |
 | `/jarvis handback <name>` | Gives the named session back to Jarvis | Bound person |
+| `/jarvis setup` | Runs setup again. Jarvis asks in your private chat. | Bound person |
 | `/jarvis help` | Lists the commands | Anyone |
 
-`/jarvis setup`, `/jarvis browser` and `/jarvis login` also exist in the messengers. They are placeholders for now and will be filled in by a later update.
+`/jarvis browser` and `/jarvis login` also exist in the messengers. They are placeholders for now and will be filled in by a later update.
 
 The short forms also work: `enable`/`disable`, `take`, `back` or `return`. The Korean forms 켜기, 끄기, 인수, 반환 and 상태 also work. If a name matches more than one session, snowpea lists them and asks you to be exact.
 
@@ -284,6 +288,38 @@ A few things are kept on this computer all the same, so that a mistake or a borr
 
 Do those on the machine itself. This list is not a security boundary against someone who holds the link; [snowpea web](web.md#what-stays-on-this-computer) has the whole list and says what it is for. The remote page is also plain HTTP; read the warnings there before you open it on a network you do not trust.
 
+## Setup (beta)
+
+When you turn Jarvis mode on, Jarvis starts a short setup conversation. It covers six steps, one at a time:
+
+1. **Projects**: which projects Jarvis may see.
+2. **Messenger**: a chat for Jarvis to reach you in.
+3. **Google**: Gmail and Calendar, if you want them.
+4. **Briefing**: the daily briefing.
+5. **Browser**: the snowpea browser.
+6. **Notices**: how much Jarvis should tell you.
+
+You can skip a step, or put it off. A put-off step comes back after 3 days (`jarvis.onboarding.remindDays`). A step that is already set up, such as a bound messenger, is marked done by itself, and Jarvis does not ask about it again.
+
+To run setup again:
+
+| Where | How |
+|---|---|
+| Desktop app | **Settings › Jarvis › Setup** |
+| Terminal UI | `/jarvis setup` asks about the steps that are still open. `/jarvis setup status` lists each step without asking. `/jarvis setup all` goes through every step again. |
+| Messenger | `/jarvis setup`. Jarvis asks in your private chat. |
+
+## Proposals (beta)
+
+Jarvis does not change a setting on its own when you have not asked for it. When it wants a change, it proposes one, and you decide with a single press.
+
+- The card shows the change. It has picker rows, where you can untick the parts you do not want, and buttons: **Confirm**, **Later** and **Decline**.
+- Some cards also have **Open on this PC**. Those are finished at the PC, for example the Google client secret (see [Guided connect for Google](#guided-connect-for-google-beta)).
+- Only you can confirm. Jarvis, a worker session, a browser host or a connector cannot.
+- **Later** sets the card aside. Jarvis may bring it up again another day.
+- A card expires after 24 hours. An expired card changes nothing, and Jarvis is told.
+- In a messenger, a card goes only to your private chat, never to a group.
+
 ## Assistant features
 
 Jarvis can also keep your schedule, mail and to-dos in view. These features do not run unless you set them up.
@@ -298,6 +334,12 @@ A briefing is a short summary from Jarvis on a schedule. It is **off until you t
 - Mail and calendar sections need a connected mail or calendar preset (see below).
 
 The schedule is a cron expression in `jarvis.briefing.schedule`. The default is `0 9 * * 1-5` (09:00 on weekdays). The zone is `jarvis.briefing.timezone`. Leave it empty to use the daemon's zone.
+
+### Per-project briefings
+
+Each project can have a briefing of its own. A project's briefing is either one more block inside the daily briefing, or it runs on its own schedule. It covers that project: its sessions, what waits for you, its to-dos, and a **changes** section with the files and commits that changed since the last run. The changes section only reads; it changes nothing.
+
+Jarvis can propose a project briefing, and you confirm it. To edit them, use the briefing editor in **Settings › Jarvis**, or type `/jarvis briefing` in the terminal UI to see every briefing, the per-project ones included.
 
 ### Scheduled tasks and to-dos
 
@@ -331,6 +373,21 @@ npx -y --ignore-scripts @softeria/ms-365-mcp-server@<pinned version> --login --p
 The setup screen shows the exact command with the pinned version. Copy that command. It prints a code and a Microsoft address. Open the address in a browser, enter the code, and sign in. Then press **Check sign-in**.
 
 Removing a preset removes its servers, its permission tags, its stored client secret and its scheduled routines. It does not sign you out of the Microsoft account. The server keeps its own sign-in, and snowpea says so when you remove the preset.
+
+### Guided connect for Google (beta)
+
+Jarvis can walk you through the Google setup, one step at a time, from a fixed guide. It has six steps:
+
+1. In your own Google Cloud project, choose or create a project.
+2. Turn on the Gmail MCP API and the Calendar MCP API.
+3. Set up the OAuth consent screen.
+4. Create an OAuth client of the type **Desktop app**. Do not add a redirect URI. A Desktop app client accepts snowpea's sign-in redirect on its own. snowpea uses `http://127.0.0.1:<port>/callback`, with a free port picked each time you connect.
+5. Enter the client ID and the client secret in the settings form on your PC.
+6. Sign in with the browser on the PC, and check that it worked.
+
+Steps 5 and 6 are done at the PC where snowpea runs, not in the chat. A snowpea web page opened on another computer cannot finish the sign-in.
+
+Do not paste the client ID or the client secret into the chat. snowpea removes a Google secret that you paste into the Jarvis chat, a messenger or an answer before it is stored or reaches the model, and Jarvis tells you to use the settings form instead. A copy can still stay in the messenger's own history, in Telegram or Discord for example. If a secret was exposed that way, delete the message and create a new client secret in Google Cloud.
 
 ### Mail triage runs in an isolated worker
 
@@ -398,6 +455,8 @@ All Jarvis settings are in `settings.json` under `jarvis`. Per-project exposure 
 | `jarvis.briefing.timezone` | `null` | Time zone for the briefing. `null` uses the daemon's zone. |
 | `jarvis.briefing.sections` | `sessions`, `waiting`, `todos`, `mail`, `calendar` | What the briefing covers. |
 | `jarvis.briefing.instructions` | empty | Extra instructions for the briefing. |
+| `jarvis.onboarding.remindDays` | `3` | Days before a setup step you put off comes back (1 to 90). |
+| `jarvis.proposals.proactive` | `true` | Lets Jarvis propose changes on its own, outside your own request, within the rate limits. Off: Jarvis proposes only while it handles your request. |
 | `jarvis.budget.wakesPerHour` | `30` | How many times Jarvis may be woken in an hour. |
 | `jarvis.budget.dailyTokens` | `2000000` | Tokens Jarvis may use per local day. `0` means no cap. |
 | `jarvis.messenger.route` | `true` | Sends a bound messenger chat to Jarvis while Jarvis mode is on. |

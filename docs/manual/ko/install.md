@@ -154,6 +154,17 @@ snowpea daemon start
 
 **회사 프록시 또는 오프라인 머신.** `uv tool install`은 PyPI가 필요합니다. 설치 스크립트를 돌리기 전에 `HTTPS_PROXY`를 설정하거나, 직접 들고 온 wheel로 설치하세요: `uv tool install ./snowpea_agent-0.1.0-py3-none-any.whl`.
 
+**데스크톱 앱이 오래 쓴 홈에서 계속 다시 연결됩니다.** 최신 코어는 세션 목록을 훨씬 빨리 보여 줍니다. 오래전에 닫힌 서브에이전트 세션이 쌓였을 수 있습니다. 코어를 업데이트한 뒤, 명령줄에서 오래된 세션을 정리하세요.
+
+```bash
+snowpea session list --include-closed
+snowpea session delete <id>
+```
+
+`session list --include-closed`는 이미 닫힌 저장 세션도 보여 줍니다. `session delete`는 저장된 세션 하나와 그 세션이 가진 파일을 지우므로, 필요 없는 세션에만 쓰세요.
+
+**자기 홈 폴더.** snowpea 데이터를 `~/.snowpea`가 아닌 곳에 두고 있다면, `SNOWPEA_HOME`을 사용자 환경 변수로 설정하세요. 그러면 `--home` 없이도 명령줄과 터미널 UI가 그 폴더를 씁니다. 예전 설치가 남긴 `~/.snowpea/daemon.json`은 오래된 연결 정보 파일이므로 지워도 안전합니다.
+
 ## 다음
 
 [설정](setup.md) — 벤더를 고르고 키를 마련합니다.

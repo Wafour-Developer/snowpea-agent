@@ -154,6 +154,17 @@ snowpea daemon start
 
 **Corporate proxy or offline machine.** `uv tool install` needs PyPI. Set `HTTPS_PROXY` before running the installer, or install from a wheel you carry in yourself with `uv tool install ./snowpea_agent-0.1.0-py3-none-any.whl`.
 
+**The desktop app keeps reconnecting on a long-used home.** Newer cores list sessions much faster. Subagent sessions that were closed long ago can pile up. Update the core, then clean the old ones up from the command line:
+
+```bash
+snowpea session list --include-closed
+snowpea session delete <id>
+```
+
+`session list --include-closed` also shows saved sessions that are already closed. `session delete` removes one saved session and the files it owned, so run it only for a session you do not need.
+
+**A custom home folder.** If you keep snowpea's data somewhere other than `~/.snowpea`, set `SNOWPEA_HOME` as a user environment variable, so that the command line and the terminal UI use it without `--home`. A `~/.snowpea/daemon.json` left by an old install is a dead advert, and it is safe to delete.
+
 ## Next
 
 [Setup](setup.md) — pick a vendor and get a key in place.
