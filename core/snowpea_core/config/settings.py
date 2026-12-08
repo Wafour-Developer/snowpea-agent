@@ -963,6 +963,27 @@ class JarvisBriefingSettings(_Model):
     )
 
 
+class JarvisProjectBriefingSettings(_Model):
+    """One project's own briefing (M90 §6); the root is the key."""
+
+    project: str
+    enabled: bool = True
+    #: Cron expression of its own briefing; None = a block inside the global one.
+    schedule: str | None = None
+    timezone: str | None = None
+    #: sessions, waiting, changes, todos (mail and calendar stay global).
+    sections: list[str] = Field(
+        default_factory=lambda: ["sessions", "waiting", "changes", "todos"]
+    )
+    instructions: str = ""
+
+
+class JarvisBriefingsSettings(_Model):
+    """Per-project briefings (M90 §6)."""
+
+    projects: list[JarvisProjectBriefingSettings] = Field(default_factory=list)
+
+
 class JarvisBudgetSettings(_Model):
     """Jarvis's allowance; once spent, everything goes to the person (M19, 1.53.0)."""
 
@@ -1125,6 +1146,7 @@ class JarvisSettings(_Model):
     exposeBrowser: bool = True
     proactive: JarvisProactiveSettings = Field(default_factory=JarvisProactiveSettings)
     briefing: JarvisBriefingSettings = Field(default_factory=JarvisBriefingSettings)
+    briefings: JarvisBriefingsSettings = Field(default_factory=JarvisBriefingsSettings)
     budget: JarvisBudgetSettings = Field(default_factory=JarvisBudgetSettings)
     messenger: JarvisMessengerSettings = Field(default_factory=JarvisMessengerSettings)
     notify: JarvisNotifySettings = Field(default_factory=JarvisNotifySettings)

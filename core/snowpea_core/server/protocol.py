@@ -10032,6 +10032,35 @@ class JarvisPauseResult(Payload):
 JarvisBriefingSection = Literal["sessions", "waiting", "todos", "mail", "calendar"]
 
 
+JarvisProjectBriefingSection = Literal["sessions", "waiting", "changes", "todos"]
+
+
+class JarvisProjectBriefing(Payload):
+    """One project's own briefing (M90 §6, capability ``jarvisProjectBriefings``)."""
+
+    project: str = Field(description="Canonical project root (the key).")
+    name: str = Field(description="The project's name as Jarvis shows it.")
+    enabled: bool = Field(default=True, description="Off keeps the entry but runs nothing.")
+    schedule: str | None = Field(
+        default=None,
+        description=(
+            "Cron expression of its own briefing; null = a block inside the global briefing."
+        ),
+    )
+    timezone: str | None = Field(default=None, description="IANA zone; null = the daemon's.")
+    sections: list[JarvisProjectBriefingSection] = Field(
+        default_factory=lambda: ["sessions", "waiting", "changes", "todos"],
+        description="What it covers (mail and calendar stay in the global briefing).",
+    )
+    instructions: str = Field(default="", description="The person's words for this briefing.")
+    exposed: bool = Field(
+        default=True,
+        description="False while the project is hidden from Jarvis: its runs are skipped.",
+    )
+    jobId: str | None = Field(default=None, description="Scheduler job, with its own schedule.")
+    nextRunAt: str | None = Field(default=None, description="UTC ISO time of the next run.")
+
+
 class JarvisBriefing(Payload):
     """Jarvis's periodic briefing (1.53.0); off until the person asks for it."""
 
@@ -10054,17 +10083,38 @@ class JarvisBriefing(Payload):
         default=None, description="Scheduler job that runs it, while enabled."
     )
     nextRunAt: str | None = Field(default=None, description="UTC ISO time of the next run.")
+    projects: list[JarvisProjectBriefing] = Field(
+        default_factory=list,
+        description="Per-project briefings (capability jarvisProjectBriefings, §6).",
+    )
 
 
 class JarvisBriefingSetParams(Payload):
     enabled: bool | None = Field(default=None, description="Omitted keeps the current value.")
-    schedule: str | None = Field(default=None, description="Cron expression; omitted keeps it.")
+    schedule: str | None = Field(
+        default=None,
+        description=(
+            "Cron expression; omitted keeps it.  With project: '' makes the project's "
+            "briefing a block inside the global one."
+        ),
+    )
     instructions: str | None = Field(default=None, description="Omitted keeps it.")
     timezone: str | None = Field(
         default=None, description="IANA zone; '' clears it (daemon-local); omitted keeps it."
     )
-    sections: list[JarvisBriefingSection] | None = Field(
-        default=None, description="Omitted keeps them."
+    sections: list[JarvisBriefingSection | JarvisProjectBriefingSection] | None = Field(
+        default=None,
+        description="Omitted keeps them.  'changes' counts for a project's briefing only.",
+    )
+    project: str | None = Field(
+        default=None,
+        description=(
+            "Project root, name or alias: the call changes that project's own briefing "
+            "(created when new, on) instead of the global one (jarvisProjectBriefings)."
+        ),
+    )
+    remove: bool | None = Field(
+        default=None, description="With project: delete the project's briefing entry."
     )
 
 
@@ -14776,6 +14826,9 @@ CAPABILITIES: list[str] = [
     # ApprovalResolvedNotification.action, jarvis.proposal.list,
     # jarvis.proposal.changed, settings jarvis.proposals.proactive.
     "jarvisProposals",
+    # M90 §6: per-project briefings (jarvis.briefing.get {projects}, jarvis.briefing.set
+    # {project, remove}, the briefing proposal kind, settings jarvis.briefings.projects).
+    "jarvisProjectBriefings",
 ]
 
 #: M19 capabilities (1.53.0) declared with the contract but not advertised in
@@ -14789,8 +14842,6 @@ PENDING_CAPABILITIES: dict[str, str] = {
                         "jarvis.onboarding.changed, the onboarding_* tools (§2)",
     "jarvisProjectExposure": "M90 WP4: hidden project names, the project_expose proposal, "
                              "jarvis.project.expose, jarvis/exposure.json (§5)",
-    "jarvisProjectBriefings": "M90 WP5: per-project briefings, jarvis.briefing.get/set "
-                              "{project}, the briefing proposal (§6)",
 }
 
 #: ``models.categories`` slots core routes by (1.33.0): ``fast`` and

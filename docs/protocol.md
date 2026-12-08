@@ -82,6 +82,7 @@ Server capabilities advertised in the `system.hello` result:
 - `jarvis`
 - `jarvisBriefing`
 - `jarvisDelegation`
+- `jarvisProjectBriefings`
 - `jarvisProposals`
 - `jarvisRemote`
 - `jarvisRemoteGrant`
@@ -1893,6 +1894,7 @@ _No params (send `{}`)._
 | `instructions` | `string` | no | What to cover, as the person said it (adjusted in conversation). |
 | `jobId` | `string \| null` | no | Scheduler job that runs it, while enabled. |
 | `nextRunAt` | `string \| null` | no | UTC ISO time of the next run. |
+| `projects` | `({ enabled?: boolean; exposed?: boolean; instructions?: string; jobId?: string \| null; name: string; nextRunAt?: string \| null; project: string; schedule?: string \| null; sections?: ("sessions" \| "waiting" \| "changes" \| "todos")[]; timezone?: string \| null; })[]` | no | Per-project briefings (capability jarvisProjectBriefings, §6). |
 | `schedule` | `string` | no | Cron expression, daemon-local time. |
 | `sections` | `("sessions" \| "waiting" \| "todos" \| "mail" \| "calendar")[]` | no | What it covers; mail and calendar only count while a mail or calendar preset is connected. |
 | `timezone` | `string \| null` | no | IANA zone the schedule is read in; null = the daemon's. |
@@ -1909,8 +1911,10 @@ Jarvis mode (1.53.0, WP8): turn the periodic briefing on or off, or change it. A
 |---|---|---|---|
 | `enabled` | `boolean \| null` | no | Omitted keeps the current value. |
 | `instructions` | `string \| null` | no | Omitted keeps it. |
-| `schedule` | `string \| null` | no | Cron expression; omitted keeps it. |
-| `sections` | `("sessions" \| "waiting" \| "todos" \| "mail" \| "calendar")[] \| null` | no | Omitted keeps them. |
+| `project` | `string \| null` | no | Project root, name or alias: the call changes that project's own briefing (created when new, on) instead of the global one (jarvisProjectBriefings). |
+| `remove` | `boolean \| null` | no | With project: delete the project's briefing entry. |
+| `schedule` | `string \| null` | no | Cron expression; omitted keeps it.  With project: '' makes the project's briefing a block inside the global one. |
+| `sections` | `("sessions" \| "waiting" \| "todos" \| "mail" \| "calendar" \| "sessions" \| "waiting" \| "changes" \| "todos")[] \| null` | no | Omitted keeps them.  'changes' counts for a project's briefing only. |
 | `timezone` | `string \| null` | no | IANA zone; '' clears it (daemon-local); omitted keeps it. |
 
 **Result**
@@ -1921,6 +1925,7 @@ Jarvis mode (1.53.0, WP8): turn the periodic briefing on or off, or change it. A
 | `instructions` | `string` | no | What to cover, as the person said it (adjusted in conversation). |
 | `jobId` | `string \| null` | no | Scheduler job that runs it, while enabled. |
 | `nextRunAt` | `string \| null` | no | UTC ISO time of the next run. |
+| `projects` | `({ enabled?: boolean; exposed?: boolean; instructions?: string; jobId?: string \| null; name: string; nextRunAt?: string \| null; project: string; schedule?: string \| null; sections?: ("sessions" \| "waiting" \| "changes" \| "todos")[]; timezone?: string \| null; })[]` | no | Per-project briefings (capability jarvisProjectBriefings, §6). |
 | `schedule` | `string` | no | Cron expression, daemon-local time. |
 | `sections` | `("sessions" \| "waiting" \| "todos" \| "mail" \| "calendar")[]` | no | What it covers; mail and calendar only count while a mail or calendar preset is connected. |
 | `timezone` | `string \| null` | no | IANA zone the schedule is read in; null = the daemon's. |

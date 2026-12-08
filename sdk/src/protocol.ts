@@ -2866,6 +2866,29 @@ export interface JarvisBriefingGetResult {
   jobId?: string | null;
   /** UTC ISO time of the next run. */
   nextRunAt?: string | null;
+  /** Per-project briefings (capability jarvisProjectBriefings, §6). */
+  projects?: ({
+    /** Off keeps the entry but runs nothing. */
+    enabled?: boolean;
+    /** False while the project is hidden from Jarvis: its runs are skipped. */
+    exposed?: boolean;
+    /** The person's words for this briefing. */
+    instructions?: string;
+    /** Scheduler job, with its own schedule. */
+    jobId?: string | null;
+    /** The project's name as Jarvis shows it. */
+    name: string;
+    /** UTC ISO time of the next run. */
+    nextRunAt?: string | null;
+    /** Canonical project root (the key). */
+    project: string;
+    /** Cron expression of its own briefing; null = a block inside the global briefing. */
+    schedule?: string | null;
+    /** What it covers (mail and calendar stay in the global briefing). */
+    sections?: ("sessions" | "waiting" | "changes" | "todos")[];
+    /** IANA zone; null = the daemon's. */
+    timezone?: string | null;
+  })[];
   /** Cron expression, daemon-local time. */
   schedule?: string;
   /** What it covers; mail and calendar only count while a mail or calendar preset is connected. */
@@ -2880,10 +2903,14 @@ export interface JarvisBriefingSetParams {
   enabled?: boolean | null;
   /** Omitted keeps it. */
   instructions?: string | null;
-  /** Cron expression; omitted keeps it. */
+  /** Project root, name or alias: the call changes that project's own briefing (created when new, on) instead of the global one (jarvisProjectBriefings). */
+  project?: string | null;
+  /** With project: delete the project's briefing entry. */
+  remove?: boolean | null;
+  /** Cron expression; omitted keeps it. With project: '' makes the project's briefing a block inside the global one. */
   schedule?: string | null;
-  /** Omitted keeps them. */
-  sections?: ("sessions" | "waiting" | "todos" | "mail" | "calendar")[] | null;
+  /** Omitted keeps them. 'changes' counts for a project's briefing only. */
+  sections?: ("sessions" | "waiting" | "todos" | "mail" | "calendar" | "sessions" | "waiting" | "changes" | "todos")[] | null;
   /** IANA zone; '' clears it (daemon-local); omitted keeps it. */
   timezone?: string | null;
 }
@@ -2898,6 +2925,29 @@ export interface JarvisBriefingSetResult {
   jobId?: string | null;
   /** UTC ISO time of the next run. */
   nextRunAt?: string | null;
+  /** Per-project briefings (capability jarvisProjectBriefings, §6). */
+  projects?: ({
+    /** Off keeps the entry but runs nothing. */
+    enabled?: boolean;
+    /** False while the project is hidden from Jarvis: its runs are skipped. */
+    exposed?: boolean;
+    /** The person's words for this briefing. */
+    instructions?: string;
+    /** Scheduler job, with its own schedule. */
+    jobId?: string | null;
+    /** The project's name as Jarvis shows it. */
+    name: string;
+    /** UTC ISO time of the next run. */
+    nextRunAt?: string | null;
+    /** Canonical project root (the key). */
+    project: string;
+    /** Cron expression of its own briefing; null = a block inside the global briefing. */
+    schedule?: string | null;
+    /** What it covers (mail and calendar stay in the global briefing). */
+    sections?: ("sessions" | "waiting" | "changes" | "todos")[];
+    /** IANA zone; null = the daemon's. */
+    timezone?: string | null;
+  })[];
   /** Cron expression, daemon-local time. */
   schedule?: string;
   /** What it covers; mail and calendar only count while a mail or calendar preset is connected. */

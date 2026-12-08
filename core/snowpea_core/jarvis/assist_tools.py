@@ -84,15 +84,28 @@ async def _find(ctx: ToolContext, job_id: str) -> Job:
 
 async def briefing_set(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     service = jt._service(ctx)
-    keys = {"enabled", "time", "days", "schedule", "timezone", "sections", "instructions"}
+    keys = {"enabled", "time", "days", "schedule", "timezone", "sections", "instructions",
+            "merge"}
+    project: str | None = None
+    if args.get("project") is not None:
+        # Jarvis sees no hidden project, so a hidden one is "no such project" here.
+        try:
+            project = await briefing.resolve_project(
+                service.core, str(args["project"]), visible_only=True)
+        except JarvisError as exc:
+            raise jt.Refused(str(exc)) from exc
     if not any(args.get(k) is not None for k in keys):
         current = await briefing.get(service.core)
-        return jt._result(_briefing_text(current))
+        return jt._result(_briefing_text(current, project))
     _require_person(ctx)
     schedule = args.get("schedule")
-    if schedule is None and (args.get("time") is not None or args.get("days") is not None):
+    if project is not None and args.get("merge"):
+        schedule = ""  # a block inside the global briefing
+    elif schedule is None and (args.get("time") is not None or args.get("days") is not None):
         current = await briefing.get(service.core)
-        parts = current.schedule.split()
+        entry = next((e for e in current.projects if e.project == project), None)
+        parts = ((entry.schedule if entry else None) or "").split() if project is not None \
+            else current.schedule.split()
         time = args.get("time")
         if time is None and len(parts) == 5 and parts[0].isdigit() and parts[1].isdigit():
             time = f"{int(parts[1]):02d}:{int(parts[0]):02d}"
@@ -116,22 +129,44 @@ async def briefing_set(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
             # Security review 8, M-2/H8-2: a turn a remote sign-in started may
             # only turn the briefing off, like jarvis.briefing.set from it.
             who=jt.cause(ctx),
+            project=project,
         )
     except JarvisError as exc:
         raise jt.Refused(str(exc)) from exc
     except RpcError as exc:
         raise jt.Refused(exc.message) from exc
-    return jt._result(_briefing_text(result))
+    return jt._result(_briefing_text(result, project))
 
 
-def _briefing_text(b: Any) -> str:
+def _project_line(p: Any) -> str:
+    if not p.enabled:
+        return f"- {p.name}: off"
+    when = f"own schedule {p.schedule}" if p.schedule else "part of the global briefing"
+    zone = f" ({p.timezone})" if p.timezone else ""
+    return (
+        f"- {p.name}: {when}{zone}, covers {', '.join(p.sections)}"
+        + (f"; instructions: {p.instructions}" if p.instructions else "")
+    )
+
+
+def _briefing_text(b: Any, project: str | None = None) -> str:
+    # A hidden project is not listed: Jarvis does not know it exists.
+    shown = [p for p in b.projects if p.exposed]
+    if project is not None:
+        mine = next((p for p in shown if p.project == project), None)
+        return _project_line(mine) if mine else "That project has no briefing of its own yet."
+    lines = ""
+    if shown:
+        lines = "\nProject briefings:\n" + "\n".join(_project_line(p) for p in shown)
     if not b.enabled:
-        return "The briefing is off. (briefing_set enabled=true with time and days turns it on.)"
+        return ("The briefing is off. (briefing_set enabled=true with time and days turns it on.)"
+                + lines)
     zone = f" ({b.timezone})" if b.timezone else ""
     return (
         f"The briefing is on: {b.schedule}{zone}, next {b.nextRunAt or '-'}; "
         f"covers {', '.join(b.sections)}."
         + (f" Instructions: {b.instructions}" if b.instructions else "")
+        + lines
     )
 
 
@@ -265,8 +300,15 @@ def factory(service: JarvisService) -> list[Tool]:
             "arguments it reports the current one. Use time 'HH:MM' and days ('weekdays', "
             "'daily', 'weekends' or a list like ['mon','thu']) for when; sections from "
             "sessions, waiting, todos, mail, calendar; instructions in the person's words. "
+            "With project (a name or alias from project_list) the call reads or changes that "
+            "project's own briefing (sections sessions, waiting, changes, todos); merge=true "
+            "makes it a block inside the global briefing instead of its own message. "
             "Only while handling the person's own request.",
             {
+                "project": {"type": "string",
+                            "description": "A project's name or alias: its own briefing."},
+                "merge": {"type": "boolean",
+                          "description": "With project: a block inside the global briefing."},
                 "enabled": {"type": "boolean"},
                 "time": {"type": "string", "description": "HH:MM, 24-hour, in the timezone."},
                 "days": {"type": "array", "items": {"type": "string"}},

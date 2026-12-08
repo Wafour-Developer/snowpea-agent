@@ -223,7 +223,10 @@ PLAIN: dict[str, str] = {
     "daemon": "idleTimeoutSec keepAwake",
     "jarvis": (
         "briefing.enabled briefing.instructions briefing.schedule briefing.sections "
-        "briefing.timezone budget.dailyTokens budget.wakesPerHour delegation.default "
+        "briefing.timezone briefings.projects.[].enabled briefings.projects.[].instructions "
+        "briefings.projects.[].project briefings.projects.[].schedule "
+        "briefings.projects.[].sections briefings.projects.[].timezone "
+        "budget.dailyTokens budget.wakesPerHour delegation.default "
         "delegation.projectTtlHours enabled exposeBrowser external.clis.*.defaultMode "
         "external.clis.*.enabled external.enabled external.idleSec external.maxProcesses "
         "external.view "

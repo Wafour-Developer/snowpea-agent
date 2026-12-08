@@ -86,6 +86,8 @@ async def briefing_set_handler(
             sections=list(params.sections) if params.sections is not None else None,
             # Security review 8, H8-2: a remote login may only turn it off.
             who=snapshot(_conn),
+            project=params.project,
+            remove=params.remove,
         )
     except JarvisError as exc:
         raise RpcError(errors.INVALID_PARAMS, str(exc)) from exc

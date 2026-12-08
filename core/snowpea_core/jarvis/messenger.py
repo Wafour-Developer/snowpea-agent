@@ -542,7 +542,10 @@ class MessengerBridge:
         if not settings.notify.messenger:
             return
         if kind == "briefing":
-            await self._briefing(str(params.get("text") or ""), str(params.get("report") or ""))
+            await self._briefing(
+                str(params.get("text") or ""), str(params.get("report") or ""),
+                str(params.get("project") or ""),
+            )
             return
         if kind == "escalation":
             if params.get("requestId"):
@@ -588,11 +591,13 @@ class MessengerBridge:
         """
         await self.notify("routine", {"title": title, "text": text, "audience": list(audience)})
 
-    async def _briefing(self, text: str, report: str) -> None:
+    async def _briefing(self, text: str, report: str, project: str = "") -> None:
         text = text.strip()
         if not text:
             return
         head = "\U0001f5de️ Jarvis · briefing / 브리핑"
+        if project:
+            head += f" · {literal(clip(project, 60))}"
         where = f"{report} (Jarvis folder / 자비스 폴더)" if report else "the Jarvis folder"
         for binding, channel in await self._private_targets():
             limit = min(self.router.message_limit(binding), BRIEFING_CHARS)
