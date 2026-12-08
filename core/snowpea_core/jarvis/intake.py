@@ -228,6 +228,11 @@ class Budget:
         cap = int(settings.dailyTokens)
         return bool(cap) and self.tokens_today() >= cap
 
+    def tokens_spent(self) -> bool:
+        """Today's token allowance is used up (the wake rate aside)."""
+        cap = int(self._settings().dailyTokens)
+        return bool(cap) and self.tokens_today() >= cap
+
     def count_wake(self) -> None:
         self._wakes.append(self.service.clock.monotonic())
 

@@ -2448,11 +2448,35 @@ def _jarvis_turn_hidden(core: Core, session: Session) -> bool:
         return True
 
 
+def _jarvis_wake_over_budget(core: Core, session: Session, queued: QueuedTurn) -> bool:
+    """An automatic Jarvis wake queued before Jarvis's budget ran out (P4 review §8):
+    the allowance is checked again when it would start.  Fails open (a broken
+    budget never drops the person's or Jarvis's work), only for wake turns."""
+    if queued.reason != "jarvis-intake" or queued.initiator != "system":
+        return False
+    service = getattr(core, "jarvis", None)
+    if service is None or getattr(service, "session_id", None) != session.id:
+        return False
+    try:
+        return bool(service.budget_exhausted())
+    except Exception:  # noqa: BLE001 - unknown: let it run
+        return False
+
+
 async def _next_queued(core: Core, session: Session) -> QueuedTurn | None:
     """Pop the next queued turn (announcing it started), dropping Jarvis's turns
-    for a project hidden from Jarvis since they were queued."""
+    for a project hidden from Jarvis since they were queued, and Jarvis's
+    automatic wakes once its budget is spent."""
     while session.queued_turns:
         queued = session.queued_turns.pop(0)
+        if _jarvis_wake_over_budget(core, session, queued):
+            log.info("dropped Jarvis's queued wake %s: its budget is spent", queued.turn_id)
+            await core.hub.emit_event(
+                session.id,
+                events.turn_dequeued(queued.turn_id, "dropped", len(session.queued_turns)),
+            )
+            await core.hub.emit_event(session.id, events.turn_done(queued.turn_id, "interrupted"))
+            continue
         if queued.origin == "jarvis" and _jarvis_turn_hidden(core, session):
             log.info("dropped Jarvis's queued turn %s: the project is hidden from Jarvis now",
                      queued.turn_id)

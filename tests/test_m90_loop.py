@@ -61,7 +61,8 @@ class Harness:
 
         self.intake_wakes: list[str] = []
 
-        async def deliver(text: str, listener: Any = None, who: Any = None) -> bool:
+        async def deliver(text: str, listener: Any = None, who: Any = None,
+                          own: bool = False) -> bool:
             if not text.startswith("Jarvis loop review"):
                 self.intake_wakes.append(text)  # the event-driven path's own wakes
                 return True

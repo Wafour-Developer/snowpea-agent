@@ -748,7 +748,7 @@ class JarvisService:
 
     # -- waking Jarvis ---------------------------------------------------
     async def deliver_wake(self, text: str, *, listener: Any = None,
-                           who: Any = None) -> bool | None:
+                           who: Any = None, own: bool = False) -> bool | None:
         """Hand ``text`` to Jarvis: a new turn (True), a notice to a running one (False).
 
         ``None`` when there is no live Jarvis session to tell.  Every wake (the
@@ -758,22 +758,36 @@ class JarvisService:
         :class:`_TurnReply`) is subscribed to the new turn (not for a notice);
         the caller unsubscribes it.  ``who`` (security review 8, M-2): whoever
         caused the wake — a scheduled job's creator — which the new turn
-        carries; by default Jarvis's own (:data:`JARVIS_OWN`).
+        carries; by default Jarvis's own (:data:`JARVIS_OWN`).  ``own`` (P4
+        review §8): always a turn of its own (a loop review, whose tokens are
+        counted and capped per turn), never a notice.
+
+        Automatic wakes queued behind a running turn are bounded (P4 review
+        §8): one without a listener waits per taint class; a later one is
+        folded into it instead of queueing another turn.
         """
         session = self.session()
         if session is None:
             return None
         task = getattr(session, "turn_task", None)
         busy = task is not None and not task.done()
-        if busy and not self._own_wake(session, text, asks=listener is not None):
+        if busy and not own and not self._own_wake(session, text,
+                                                   asks=listener is not None):
             session.pending_notices.append(text)
             from snowpea_core.session.notices import schedule_persist
 
             schedule_persist(self.core, session)
             return False
+        if busy and listener is None and self._fold_wake(session, text):
+            return True
         if listener is not None:
             self.core.hub.subscribe(listener, session.id)
         turn_id = self._start_wake(session, text, who=who, queue=busy)
+        if busy and listener is None:
+            # Only an automatic wake nobody listens to may take later ones in.
+            foldable = getattr(self, "_foldable", set())
+            live = {q.turn_id for q in getattr(session, "queued_turns", None) or []}
+            self._foldable = (foldable & live) | {turn_id}
         if listener is not None:
             listener.turn_id = turn_id
         return True
@@ -787,6 +801,27 @@ class JarvisService:
         from snowpea_core.jarvis import taint
 
         return taint.text_taints(text) or (asks and taint.tainted(session))
+
+    def _fold_wake(self, session: Any, text: str) -> bool:
+        """Fold ``text`` into an automatic wake of the same taint class still queued."""
+        from dataclasses import replace
+
+        from snowpea_core.jarvis import taint
+
+        tainting = taint.text_taints(text)
+        queued = list(getattr(session, "queued_turns", None) or [])
+        foldable = getattr(self, "_foldable", set())
+        for index in range(len(queued) - 1, -1, -1):
+            waiting = queued[index]
+            if waiting.reason != WAKE_REASON or waiting.turn_id not in foldable:
+                continue
+            if taint.text_taints(waiting.text) != tainting:
+                continue
+            joined = f"{waiting.text}\n\n{text}"
+            session.queued_turns[index] = replace(waiting, text=joined)
+            taint.note_text(session, text, waiting.turn_id)
+            return True
+        return False
 
     def _start_wake(self, session: Any, text: str, *, who: Any, queue: bool) -> str:
         """Start (or queue behind the running turn) one wake turn; marks its taint."""

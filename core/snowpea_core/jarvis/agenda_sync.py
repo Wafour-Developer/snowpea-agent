@@ -354,12 +354,6 @@ def _status_line(title: str, what: str) -> tuple[JobStatus, str, str | None]:
     return ("ok", f"{title}: {what}", None)
 
 
-def _count(service: Any, tokens: int) -> None:
-    loop = getattr(service, "loop", None)
-    if loop is not None:
-        loop.count_tokens(tokens)
-
-
 SYNC_SOURCES = {"calendar_sync": "calendar", "mail_sync": "mail", "news_digest": "news"}
 
 
@@ -369,7 +363,9 @@ def _budget_paused(service: Any, kind: str, title: str) -> tuple[JobStatus, str,
     The open items of the source get one history line a day saying ``paused: budget``.
     """
     loop = getattr(service, "loop", None)
-    if loop is None or not loop.share_spent():
+    intake = getattr(service, "intake", None)
+    spent = intake is not None and intake.budget.tokens_spent()
+    if loop is None or not (spent or loop.share_spent()):
         return None
     source = SYNC_SOURCES[kind]
     service.agenda.state_set(f"{source}.sync", {"at": iso(service.clock.now()),
@@ -404,8 +400,8 @@ async def run_sync(
         core, service, job_id=job.id, title=title,
         prompt=CALENDAR_TASK if name == "calendar" else MAIL_TASK,
         tools=connected_tools(core, name), context=context, system_prompt=structured_prompt(),
+        share=True,
     )
-    _count(service, result.tokens)
     store = service.agenda
     if result.status != "ok":
         store.state_set(f"{name}.sync", {"at": iso(now), "status": "error"})
@@ -485,9 +481,8 @@ async def _run_news(
     prompt = NEWS_TASK.format(topics="\n".join(f"- {t}" for t in topics))
     result = await tasks.run_isolated(
         core, service, job_id=job.id, title=title, prompt=prompt,
-        tools=search_tools(core), context=context,
+        tools=search_tools(core), context=context, share=True,
     )
-    _count(service, result.tokens)
     if result.status != "ok":
         return (result.status, f"{title}: {result.text}"[:300], result.session_id)
     line = await tasks.hand_over(

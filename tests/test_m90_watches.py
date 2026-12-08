@@ -468,6 +468,10 @@ async def test_sync_workers_count_toward_the_loop_share_and_pause_when_it_is_spe
         end = iso(h.clock.now() + timedelta(hours=3))
         answer = {"events": [{"id": "e1", "start": start, "end": end, "title": "Standup",
                               "attendeeCount": 0}]}
+        # P4 review (§8): a worker settles its tokens itself (run_worker), on the
+        # daily allowance and, for a sync worker (share), the loop's share.
+        assert kwargs.get("share") is True
+        tasks.settle_tokens(core, 300, share=True)
         return tasks.WorkerResult("ok", json.dumps(answer), "s-fake", 300)
 
     monkeypatch.setattr(agenda_sync, "service_of", lambda _core: h.service)

@@ -113,6 +113,7 @@ async def run_worker(
     context: dict[str, Any] | None = None,
     timeout: float = WORKER_TIMEOUT_SEC,
     session_tools: dict[str, Any] | None = None,
+    share: bool = False,
 ) -> WorkerResult:
     """Run ``prompt`` once in a fresh unattended session; the session is closed after.
 
@@ -123,6 +124,10 @@ async def run_worker(
     """
     from snowpea_core.agent import loop as agent_loop
 
+    refused = budget_refusal(core, share=share)
+    if refused is not None:
+        # P4 review (§8): reserved before dispatch, not found spent afterwards.
+        return WorkerResult("error", refused, None)
     isolated = tools is not None
     workdir.mkdir(parents=True, exist_ok=True)
     session = await core.sessions.create(
@@ -170,6 +175,7 @@ async def run_worker(
     finally:
         session.turn_jobs.pop(turn_id, None)
         core.hub.unsubscribe(collector)
+        settle_tokens(core, collector.tokens, share=share)
         with contextlib.suppress(Exception):
             await core.sessions.close(session.id)
         core.lifecycle.set_counter("sessions", len(core.sessions))
@@ -215,6 +221,38 @@ def available(core: Core, tools: list[str]) -> list[str]:
     return [name for name in tools if core.tools.get(name) is not None]
 
 
+def budget_refusal(core: Core, *, share: bool = False) -> str | None:
+    """Why a Jarvis worker may not start now (P4 review §8), or ``None``.
+
+    Every worker draws on Jarvis's daily token allowance (``jarvis.budget
+    .dailyTokens``), which the main session spends too; a sync worker
+    (``share``) also on the loop's share of it.
+    """
+    service = getattr(core, "jarvis", None)
+    intake = getattr(service, "intake", None) if service is not None else None
+    if intake is not None and intake.budget.tokens_spent():
+        return "Jarvis's daily token allowance is spent; the task waits for tomorrow"
+    loop = getattr(service, "loop", None) if service is not None else None
+    if share and loop is not None and loop.share_spent():
+        return "the loop's share of today's tokens is spent"
+    return None
+
+
+def settle_tokens(core: Core, tokens: int, *, share: bool = False) -> None:
+    """A worker's tokens: on Jarvis's daily allowance, and (``share``) the loop's share."""
+    if tokens <= 0:
+        return
+    service = getattr(core, "jarvis", None)
+    intake = getattr(service, "intake", None) if service is not None else None
+    if intake is not None:
+        with contextlib.suppress(Exception):
+            intake.budget.add_tokens(tokens)
+    loop = getattr(service, "loop", None) if service is not None else None
+    if share and loop is not None:
+        with contextlib.suppress(Exception):
+            loop.count_tokens(tokens)
+
+
 async def run_isolated(
     core: Core,
     service: Any,
@@ -225,6 +263,7 @@ async def run_isolated(
     tools: list[str],
     context: dict[str, Any] | None = None,
     system_prompt: str | None = None,
+    share: bool = False,
 ) -> WorkerResult:
     """The read-only worker over ``tools``; an error when none of them is connected."""
     present = available(core, tools)
@@ -245,6 +284,7 @@ async def run_isolated(
             tools=present,
             context=context,
             system_prompt=system_prompt,
+            share=share,
         )
     finally:
         shutil.rmtree(work, ignore_errors=True)
