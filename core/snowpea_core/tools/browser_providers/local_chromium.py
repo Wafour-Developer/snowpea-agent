@@ -122,6 +122,14 @@ class LocalChromiumProvider:
         self._pages: dict[str, tuple[Any, Any]] = {}
         #: session id -> console errors/warnings not yet reported
         self._console: dict[str, deque[str]] = {}
+        #: M90 review (p3sec-vault): session id -> (depth, console lines from
+        #: before) while a vault login fills and submits on its page: the page
+        #: is kept from every model-visible read, and what it logged meanwhile
+        #: is dropped when the login ends.
+        self._entry: dict[str, tuple[int, list[str]]] = {}
+        #: Persistent profile folder -> ``async opener(context)`` run once when
+        #: its context opens (the vault's pending logout clean-up).
+        self.profile_openers: dict[str, Any] = {}
         #: M90 review #1: session id -> ``guard(url) -> refusal | None``, checked on
         #: every request of that session's context (navigations, frames,
         #: subresources, fetches), so a refused address is never connected to.
@@ -212,6 +220,12 @@ class LocalChromiumProvider:
             await _guarded_route(lambda url: guard(url, page))(route)
 
         await context.route("**/*", handle)
+        opener = self.profile_openers.get(key)
+        if opener is not None:
+            try:
+                await opener(context)
+            except Exception:  # noqa: BLE001 - the opener records what it could not do
+                pass
         return context
 
     async def _page(self, session_id: str) -> Any:
@@ -282,6 +296,32 @@ class LocalChromiumProvider:
 
         page.on("console", on_console)
         page.on("pageerror", on_pageerror)
+
+    def begin_credential_entry(self, session_id: str) -> None:
+        """A vault login fills this session's page now (``vault_login``)."""
+        depth, before = self._entry.get(session_id, (0, []))
+        if not depth:
+            before = list(self._console.get(session_id) or ())
+        self._entry[session_id] = (depth + 1, before)
+
+    def end_credential_entry(self, session_id: str) -> None:
+        """The login ended (any way): drop what the page logged during it."""
+        depth, before = self._entry.get(session_id, (0, []))
+        if depth > 1:
+            self._entry[session_id] = (depth - 1, before)
+            return
+        self._entry.pop(session_id, None)
+        buffer = self._console.get(session_id)
+        if buffer is not None:
+            buffer.clear()
+            buffer.extend(before)
+
+    def _check_entry(self, session_id: str) -> None:
+        if session_id in self._entry:
+            raise ActionRefused(
+                "the page is being logged in to with a saved login; it is not shown, read or "
+                "used until browser_login has finished (call it again later)",
+                code="login_in_progress")
 
     def _drain_console(self, session_id: str) -> tuple[str, ...]:
         """The buffered console lines, cleared so each is reported once."""
@@ -369,6 +409,8 @@ class LocalChromiumProvider:
     async def _state(
         self, page: Any, session_id: str = "", *, with_text: bool = True
     ) -> PageState:
+        if session_id:
+            self._check_entry(session_id)
         text = ""
         if with_text:
             try:
@@ -443,12 +485,14 @@ class LocalChromiumProvider:
         return handle
 
     async def navigate(self, session_id: str, url: str) -> PageState:
+        self._check_entry(session_id)
         page = await self._page(session_id)
         await page.goto(url, wait_until="domcontentloaded")
         return await self._state(page, session_id)
 
     async def click(self, session_id: str, selector: str, *, gate: Gate | None = None
                     ) -> PageState:
+        self._check_entry(session_id)
         page = await self._page(session_id)
         if gate is None:
             await page.click(selector)
@@ -468,6 +512,7 @@ class LocalChromiumProvider:
         self, session_id: str, selector: str, text: str, *, submit: bool = False,
         gate: Gate | None = None,
     ) -> PageState:
+        self._check_entry(session_id)
         page = await self._page(session_id)
         if gate is None:
             await page.fill(selector, text)
@@ -488,11 +533,13 @@ class LocalChromiumProvider:
         return await self._state(page, session_id)
 
     async def scroll(self, session_id: str, delta_y: int) -> PageState:
+        self._check_entry(session_id)
         page = await self._page(session_id)
         await page.mouse.wheel(0, delta_y)
         return await self._state(page, session_id)
 
     async def snapshot(self, session_id: str) -> PageState:
+        self._check_entry(session_id)
         page = await self._page(session_id)
         return await self._state(page, session_id)
 
@@ -503,6 +550,7 @@ class LocalChromiumProvider:
         With ``hold_ms`` the key is held down that long, so a game loop that
         polls key state (WASD movement) sees it pressed across frames.
         """
+        self._check_entry(session_id)
         page = await self._page(session_id)
         if gate is not None:
             facts = await self._focused(page)
@@ -532,6 +580,7 @@ class LocalChromiumProvider:
         A screenshot too large for a model is downscaled (when Pillow is
         installed) and, failing that, retaken as a JPEG.
         """
+        self._check_entry(session_id)
         from snowpea_core.attachments.model import downscale_image
 
         page = await self._page(session_id)
@@ -552,6 +601,7 @@ class LocalChromiumProvider:
 
     async def console(self, session_id: str) -> PageState:
         """The console errors/warnings buffered since the last report."""
+        self._check_entry(session_id)
         page = await self._page(session_id)
         return await self._state(page, session_id, with_text=False)
 

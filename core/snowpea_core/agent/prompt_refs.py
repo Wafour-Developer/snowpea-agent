@@ -676,6 +676,10 @@ def _vault_capture(core: Any, session: Any, typed: str, model_text: str) -> tupl
     return clean, f"{model}\n\n{note}"
 
 
+#: The same capture for words that do not pass :func:`prepare_prompt` (a steer).
+capture_logins = _vault_capture
+
+
 __all__ = [
     "IMAGE_SUFFIXES",
     "PreparedPrompt",

@@ -3063,6 +3063,7 @@ Save a login from the secure form (M90 §9.6.3). The value goes only into the en
 | field | type | required | description |
 |---|---|---|---|
 | `credential` | `{ allowSessions?: boolean \| "all" \| string[]; autoEmailCode?: boolean; confirmEachUse?: boolean; createdAt?: string \| null; emailCodeFrom?: string[]; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; }` | yes | One saved login as the person's surfaces see it: never a value or a full username. |
+| `logoutComplete` | `boolean \| null` | no | revoke with logout only: true when every browser profile forgot the login's sites now; false when one could not (its browser was not running, or refused): core forgets them there before that profile is used again. |
 
 ### `jarvis.vault.fillStep`
 
@@ -3127,6 +3128,7 @@ Replace a login's value (clears 'suspect'). A local person only.
 | field | type | required | description |
 |---|---|---|---|
 | `credential` | `{ allowSessions?: boolean \| "all" \| string[]; autoEmailCode?: boolean; confirmEachUse?: boolean; createdAt?: string \| null; emailCodeFrom?: string[]; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; }` | yes | One saved login as the person's surfaces see it: never a value or a full username. |
+| `logoutComplete` | `boolean \| null` | no | revoke with logout only: true when every browser profile forgot the login's sites now; false when one could not (its browser was not running, or refused): core forgets them there before that profile is used again. |
 
 ### `jarvis.vault.revoke`
 
@@ -3147,6 +3149,7 @@ Delete a login for good (logout: also forget its sites' cookies in Jarvis's brow
 | field | type | required | description |
 |---|---|---|---|
 | `credential` | `{ allowSessions?: boolean \| "all" \| string[]; autoEmailCode?: boolean; confirmEachUse?: boolean; createdAt?: string \| null; emailCodeFrom?: string[]; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; }` | yes | One saved login as the person's surfaces see it: never a value or a full username. |
+| `logoutComplete` | `boolean \| null` | no | revoke with logout only: true when every browser profile forgot the login's sites now; false when one could not (its browser was not running, or refused): core forgets them there before that profile is used again. |
 
 ### `jarvis.vault.update`
 
@@ -3171,6 +3174,7 @@ Label, confirmEachUse, expiresAt, allowSessions (never origins). A remote web lo
 | field | type | required | description |
 |---|---|---|---|
 | `credential` | `{ allowSessions?: boolean \| "all" \| string[]; autoEmailCode?: boolean; confirmEachUse?: boolean; createdAt?: string \| null; emailCodeFrom?: string[]; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; }` | yes | One saved login as the person's surfaces see it: never a value or a full username. |
+| `logoutComplete` | `boolean \| null` | no | revoke with logout only: true when every browser profile forgot the login's sites now; false when one could not (its browser was not running, or refused): core forgets them there before that profile is used again. |
 
 ### `jarvis.vault.uses`
 

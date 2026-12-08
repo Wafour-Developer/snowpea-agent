@@ -14,7 +14,11 @@ atomically and never through a link):
     a masked username (``ab***@gmail.com``), purpose, ``confirmEachUse``,
     ``expiresAt``, ``allowSessions``, state, created / last used, and the recent
     failures and attempts the lockout rules count.  The username itself is
-    only in the encrypted record.
+    only in the encrypted record.  Each row carries ``mac``: an HMAC over the
+    whole row and the home, keyed from the master key, so a policy edited
+    without the key (``allowSessions`` widened, ``confirmEachUse`` or
+    ``suspect`` cleared) is read as suspect (:meth:`Vault._rows`).  ``rev``
+    names the record revision the row uses (``replace``, crash-safe).
 ``key`` (only without an OS keychain, owner decision V1)
     The 32-byte master key, base64.  The vault is then only as safe as the
     home folder; :meth:`Vault.status` carries the warning Settings shows.
@@ -33,6 +37,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -96,29 +101,48 @@ class VaultError(Exception):
 # ---------------------------------------------------------------------------
 
 
+def _idna(host: str) -> str | None:
+    """``host`` as a browser puts it on the wire: IDNA 2008 with UTS 46 mapping,
+    non-transitional (``faß.de`` stays ``xn--fa-hia.de``, as in Chromium; Python's
+    own ``idna`` codec is IDNA 2003 and would make it ``fass.de``).  ``None``
+    when it is not a valid host name, or when the ``idna`` package is missing
+    and the host is not plain ASCII (fail closed)."""
+    try:
+        import idna
+    except ImportError:  # pragma: no cover - idna ships with httpx / aiohttp
+        return host if host.isascii() else None
+    try:
+        return idna.encode(host, uts46=True, transitional=False).decode("ascii")
+    except (idna.IDNAError, UnicodeError, ValueError):
+        return None
+
+
 def _ascii_host(host: str) -> str | None:
-    host = host.strip().lower().rstrip(".") if host else ""
+    """The canonical ASCII host, keeping a trailing dot: ``example.test.`` is
+    another origin than ``example.test`` in a browser, so it is one here too."""
+    host = host.strip() if host else ""
     if not host or any(c in host for c in "/\\@ \t\r\n"):
         return None
     if ":" in host:  # an IPv6 literal (urlsplit took the brackets off)
-        return f"[{host}]"
-    try:
-        ascii_host = host.encode("idna").decode("ascii")
-    except (UnicodeError, ValueError):
+        return f"[{host.lower()}]"
+    dot = host.endswith(".")
+    ascii_host = _idna(host[:-1] if dot else host)
+    if ascii_host is None:
         return None
     ascii_host = ascii_host.lower()
     if not re.fullmatch(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?", ascii_host) or ".." in ascii_host:
         return None  # no wildcard, no empty label, nothing but a host name
-    return ascii_host
+    return ascii_host + ("." if dot else "")
 
 
 def normalize_origin(text: Any, *, stored: bool = False) -> str | None:
     """``https://host[:port]`` for ``text``, or ``None`` when it is not one.
 
-    The host is IDNA-encoded (a Unicode or mixed-script host becomes its
-    punycode, which then only equals a credential origin listed literally that
-    way); the default port 443 is dropped; ``http``, a user part, and a bad port
-    are ``None``.  ``stored``: a credential origin, which also must not carry a
+    The host is encoded as a browser does it (IDNA 2008 / UTS 46,
+    non-transitional: a Unicode or mixed-script host becomes its punycode,
+    which then only equals a credential origin listed literally that way); a
+    trailing dot is kept (another origin); the default port 443 is dropped;
+    ``http``, a user part, and a bad port are ``None``.  ``stored``: a credential origin, which also must not carry a
     path, query or fragment.
     """
     if not isinstance(text, str) or not text.strip() or len(text) > 2048:
@@ -260,18 +284,84 @@ class Vault:
         write_atomic(path, json.dumps(data, ensure_ascii=False, indent=1) + "\n", mode=0o600)
 
     def _rows(self) -> list[dict[str, Any]]:
-        rows = self._read_json(self.index_path).get("credentials")
-        return [dict(r) for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+        """The index rows, each checked against its policy MAC (see :meth:`_mac`).
+
+        A row whose MAC is missing or wrong (``index.json`` edited or swapped
+        without the key), or that cannot be checked because the key is not
+        reachable, is read with the narrowest policy: ``suspect`` (the person
+        re-confirms it), no project sessions, ask before each use, no
+        automatic email codes.  Saved again, it stays that way, signed.
+        """
+        raw = self._read_json(self.index_path).get("credentials")
+        rows = [dict(r) for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
+        if not rows:
+            return rows
+        try:
+            key = self._policy_key(create=False)
+        except VaultError:
+            key = None
+        out = []
+        for row in rows:
+            mac = str(row.pop("mac", "") or "")
+            if key is None or not hmac.compare_digest(mac, self._mac(key, row)):
+                if key is not None:
+                    log.warning("Jarvis vault: the policy of credential %s does not match its "
+                                "MAC; it is suspect until the person re-confirms it",
+                                str(row.get("handle"))[:40])
+                row.update(state="suspect", allowSessions=False, confirmEachUse=True,
+                           autoEmailCode=False, emailCodeFrom=[])
+            out.append(row)
+        return out
 
     def _save_rows(self, rows: list[dict[str, Any]]) -> None:
-        self._write_json(self.index_path, {"version": 1, "credentials": rows})
+        key = self._policy_key(create=True)
+        signed = []
+        for row in rows:
+            clean = {k: v for k, v in row.items() if k != "mac"}
+            signed.append({**clean, "mac": self._mac(key, clean)})
+        self._write_json(self.index_path, {"version": 1, "credentials": signed})
 
     def _records(self) -> dict[str, Any]:
         records = self._read_json(self.data_path).get("records")
         return dict(records) if isinstance(records, dict) else {}
 
-    def _save_records(self, records: dict[str, Any]) -> None:
-        self._write_json(self.data_path, {"version": 1, "records": records})
+    def _save_records(self, records: dict[str, Any], rows: list[dict[str, Any]],
+                      *, keep: tuple[str, ...] = ()) -> None:
+        """Write the records of ``rows`` (and ``keep``) only.
+
+        Crash safety (no journal: the order of the two writes is the
+        transaction).  ``add`` writes the record first, then the row; ``revoke``
+        the row first, then the record; a crash between leaves a record no row
+        names, dropped here at the next write.  ``replace`` writes the new
+        value as the next revision beside the current one, then the row that
+        names the new revision: until the row is written, :meth:`_open` keeps
+        using the old value with the old state.  The previous revision is
+        dropped here once the row names the new one.
+        """
+        revs = {str(r.get("id")): int(r.get("rev") or 0) for r in rows}
+        out: dict[str, Any] = {}
+        for cred_id, record in records.items():
+            if cred_id not in revs and cred_id not in keep:
+                continue
+            if isinstance(record, dict) and "prev" in record and cred_id in revs \
+                    and int(record.get("rev") or 0) == revs[cred_id]:
+                record = {k: v for k, v in record.items() if k != "prev"}
+            out[cred_id] = record
+        self._write_json(self.data_path, {"version": 1, "records": out})
+
+    # -- policy MAC -----------------------------------------------------------
+    def _policy_key(self, *, create: bool) -> bytes:
+        master = self._master_key(create=create)
+        return hashlib.sha256(b"snowpea-jarvis-vault-policy/v1\n" + master).digest()
+
+    def _mac(self, key: bytes, row: dict[str, Any]) -> str:
+        """HMAC-SHA256 of the whole row (every policy field: origins,
+        ``allowSessions``, ``confirmEachUse``, ``expiresAt``, state, failures,
+        attempts, email-code fields, the value's revision) and the home."""
+        body = json.dumps({k: v for k, v in row.items() if k != "mac"}, sort_keys=True,
+                          ensure_ascii=True, separators=(",", ":"))
+        message = f"{home_hash(self.home)}\n{body}".encode()
+        return hmac.new(key, message, hashlib.sha256).hexdigest()
 
     # -- key ----------------------------------------------------------------
     def _account(self) -> str:
@@ -279,7 +369,12 @@ class Vault:
 
     def _master_key(self, *, create: bool) -> bytes:
         if self._key is not None:
-            return self._key
+            if self.key_status.source != "file" or self._key_file_allowed():
+                return self._key
+            # The key-file fallback was turned off: the file key cached from
+            # before is not used any more (review: a cached key outlived it).
+            self._key = None
+            self.key_status = KeyStatus(None)
         found = self._keyring_key(create=create)
         if found is not None:
             self._key = found
@@ -321,7 +416,37 @@ class Vault:
             log.info("no OS keychain for the Jarvis vault; using the key-file fallback")
             return None
 
+    def _check_key_place(self) -> None:
+        """The key file and the folders above it are the user's own and closed to
+        others: the file no more than 0600 and the user's (``read_owned``),
+        ``jarvis/vault`` the user's and not writable by a group or others,
+        ``jarvis`` the user's (a restored or copied key with loose modes is
+        refused).  ``jarvis`` and the home may be group-writable under a umask
+        of 002; a folder put in their place by someone else is not the user's."""
+        try:
+            info = os.lstat(self.key_path)
+        except FileNotFoundError:
+            return
+        if info.st_mode & 0o077:
+            raise VaultError("vault_unsafe", (
+                "the vault key file is readable or writable by others (it must be 0600); "
+                "the vault is not used until it is"))
+        uid = getattr(os, "getuid", lambda: None)()
+        for folder in (self.dir, self.dir.parent):
+            try:
+                found = os.lstat(folder)
+            except OSError:
+                continue
+            if uid is not None and found.st_uid != uid:
+                raise VaultError("vault_unsafe", f"{folder.name} is not owned by you")
+            if folder == self.dir and found.st_mode & 0o022:
+                raise VaultError("vault_unsafe", (
+                    f"the folder {folder.name} above the vault key is writable by others; "
+                    "the vault is not used until it is not"))
+
     def _file_key(self, *, create: bool) -> bytes | None:
+        if os.name != "nt":
+            self._check_key_place()
         try:
             raw = read_owned(self.key_path, limit=1024).decode("ascii").strip()
             key = base64.b64decode(raw)
@@ -351,30 +476,51 @@ class Vault:
             return self.key_status
 
     # -- crypto -------------------------------------------------------------
-    def _aad(self, cred_id: str, origins: list[str]) -> bytes:
-        return "\n".join([AAD_LABEL, home_hash(self.home), cred_id, *sorted(origins)]).encode()
+    def _aad(self, cred_id: str, origins: list[str], rev: int = 0) -> bytes:
+        parts = [AAD_LABEL, home_hash(self.home), cred_id, *sorted(origins)]
+        if rev:
+            parts.append(f"rev:{rev}")  # a replaced value is bound to its revision
+        return "\n".join(parts).encode()
 
-    def _seal(self, cred_id: str, origins: list[str], username: str, password: str) -> dict:
+    def _seal(self, cred_id: str, origins: list[str], username: str, password: str,
+              rev: int = 0) -> dict:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
         nonce = secrets.token_bytes(12)
         plain = json.dumps({"u": username, "p": password}).encode("utf-8")
         sealed = AESGCM(self._master_key(create=True)).encrypt(
-            nonce, plain, self._aad(cred_id, origins))
-        return {"n": base64.b64encode(nonce).decode("ascii"),
-                "c": base64.b64encode(sealed).decode("ascii")}
+            nonce, plain, self._aad(cred_id, origins, rev))
+        out = {"n": base64.b64encode(nonce).decode("ascii"),
+               "c": base64.b64encode(sealed).decode("ascii")}
+        if rev:
+            out["rev"] = rev
+        return out
 
-    def _open(self, cred_id: str, origins: list[str], record: Any) -> tuple[str, str]:
+    @staticmethod
+    def _revision(record: Any, rev: int) -> Any:
+        """The sealed value of revision ``rev`` in ``record`` (current or previous)."""
+        if not isinstance(record, dict):
+            return None
+        if int(record.get("rev") or 0) == rev:
+            return record
+        prev = record.get("prev")
+        if isinstance(prev, dict) and int(prev.get("rev") or 0) == rev:
+            return prev
+        return None
+
+    def _open(self, cred_id: str, origins: list[str], record: Any, rev: int = 0
+              ) -> tuple[str, str]:
         from cryptography.exceptions import InvalidTag
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+        record = self._revision(record, rev)
         if not isinstance(record, dict):
             raise VaultError("vault_corrupt", "the credential's record is missing")
         try:
             nonce = base64.b64decode(record["n"])
             sealed = base64.b64decode(record["c"])
             plain = AESGCM(self._master_key(create=False)).decrypt(
-                nonce, sealed, self._aad(cred_id, origins))
+                nonce, sealed, self._aad(cred_id, origins, rev))
             data = json.loads(plain.decode("utf-8"))
             return str(data["u"]), str(data["p"])
         except VaultError:
@@ -484,7 +630,7 @@ class Vault:
             raise VaultError("vault_bad_value", "emailCodeFrom: at most 10 sender domains")
         out: list[str] = []
         for item in value:
-            host = _ascii_host(str(item or "").strip().lstrip("@"))
+            host = _ascii_host(str(item or "").strip().lstrip("@").rstrip("."))
             if host is None or "." not in host or host.startswith("["):
                 raise VaultError("vault_bad_value", (
                     f"{str(item)[:80]!r} is not a sender domain (like github.com)"))
@@ -540,7 +686,8 @@ class Vault:
                 "autoEmailCode": bool(auto_email_code), "state": "active", "createdAt": now,
                 "lastUsedAt": None, "failures": [], "attempts": [], "by": by,
             }
-            self._save_records(records)
+            # The record first, then the row (see _save_records).
+            self._save_records(records, rows, keep=(cred_id,))
             rows.append(row)
             self._save_rows(rows)
         self._notify("added", row)
@@ -553,13 +700,23 @@ class Vault:
             rows = self._rows()
             row = self._require(rows, ref)
             records = self._records()
+            rev = int(row.get("rev") or 0)
+            current = self._revision(records.get(row["id"]), rev)
             if username in (None, ""):
-                user, _old = self._open(row["id"], row["origins"], records.get(row["id"]))
+                user, _old = self._open(row["id"], row["origins"], current, rev)
             else:
                 user = self._check_value("username", username)
-            records[row["id"]] = self._seal(row["id"], row["origins"], user, secret)
-            row.update(userHint=mask_user(user), state="active", failures=[], attempts=[])
-            self._save_records(records)
+            # The new value as the next revision beside the current one, then
+            # the row that names it (see _save_records): a crash in between
+            # keeps the old value with its old state.
+            sealed = self._seal(row["id"], row["origins"], user, secret, rev + 1)
+            if isinstance(current, dict):
+                sealed["prev"] = {**{k: v for k, v in current.items() if k != "prev"},
+                                  "rev": rev}
+            records[row["id"]] = sealed
+            self._save_records(records, rows)
+            row.update(userHint=mask_user(user), state="active", failures=[], attempts=[],
+                       rev=rev + 1)
             self._save_rows(rows)
         self._notify("replaced", row)
         return self.public(row)
@@ -621,11 +778,13 @@ class Vault:
         with self._lock:
             rows = self._rows()
             row = self._require(rows, ref)
-            records = self._records()
-            records.pop(row["id"], None)
-            self._save_records(records)
+            # The row first, then the record (see _save_records): a crash in
+            # between never leaves a visible login without its value.
             rows = [r for r in rows if r.get("id") != row["id"]]
             self._save_rows(rows)
+            records = self._records()
+            records.pop(row["id"], None)
+            self._save_records(records, rows)
         row = {**row, "state": "revoked"}
         self._notify("revoked", row)
         return self.public(row)
@@ -637,7 +796,7 @@ class Vault:
             rows = self._rows()
             row = self._require(rows, ref)
             return self._open(row["id"], list(row.get("origins") or []),
-                              self._records().get(row["id"]))
+                              self._records().get(row["id"]), int(row.get("rev") or 0))
 
     # -- state the lockout rules keep -----------------------------------------
     def usable(self, row: dict[str, Any]) -> str | None:

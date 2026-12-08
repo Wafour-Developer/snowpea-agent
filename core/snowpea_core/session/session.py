@@ -151,6 +151,10 @@ class Session:
     #: ``browser_login`` may use, fixed when the task was created
     #: (``session_create {browser: true, credentials}``); never widened later.
     credential_allowance: frozenset[str] = frozenset()
+    #: ``credential id -> {"task", "personTurn", "messageId"}``: each allowance
+    #: entry bound to this task and the person's request that gave it
+    #: (``vault_login.bind_grant``); an allowance without its grant is not used.
+    credential_grant: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: M90 §7.8.5: credential ids the person confirmed for this project session.
     credentials_confirmed: set[str] = field(default_factory=set)
     #: The agent definition's prompt shape (``identity``, ``deferredTools``,

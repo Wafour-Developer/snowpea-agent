@@ -107,6 +107,9 @@ class Target:
     origin: str
     kind: str
     target_id: str | None
+    #: The login's origins: where its form may send (re-checked at the fill and
+    #: the submit on Chromium).
+    origins: tuple[str, ...] = ()
 
 
 def page_origin(facts: dict[str, Any], origins: list[str]) -> str:
@@ -180,7 +183,8 @@ def pick_field(facts: dict[str, Any], origins: list[str], kind: str) -> Target:
                     raise LoginRefused("credential_origin_mismatch", (
                         f"the form sends to {str(action)[:120]}, outside this login's origins"))
             return Target(field_ref=str(item.get("fieldRef")), frame_id=str(item.get("frameId")),
-                          origin=origin, kind=kind, target_id=facts.get("targetId"))
+                          origin=origin, kind=kind, target_id=facts.get("targetId"),
+                          origins=tuple(origins))
         except LoginRefused as exc:
             refusal = refusal or exc
     assert refusal is not None
@@ -238,15 +242,27 @@ class HostDriver:
         return await self._call("host.loginWall.check",
                                 {"targetId": target_id} if target_id else {})
 
+    async def begin(self) -> None:
+        """The host keeps the login tab from model-visible reads itself (B9)."""
 
+    async def finish(self) -> None:
+        return None
+
+
+#: ``submitAction``: where the form's default submit control sends it when it
+#: overrides the form (``formaction``); Enter submits through that control.
 _FIELD_FACTS = """e => {
   const t = (e.getAttribute('type') || 'text').toLowerCase();
   const r = e.getClientRects();
+  const s = e.form ? e.form.querySelector(
+      'button[type=submit], input[type=submit], input[type=image], button:not([type])')
+      : null;
   return {type: t, name: (e.name || '') + ' ' + (e.id || ''),
           ac: (e.autocomplete || '').toLowerCase(),
           visible: !!(r && r.length) && getComputedStyle(e).visibility !== 'hidden',
           enabled: !e.disabled && !e.readOnly,
-          action: e.form ? e.form.action : null};
+          action: e.form ? e.form.action : null,
+          submitAction: s && s.hasAttribute('formaction') ? s.formAction : null};
 }"""
 
 
@@ -263,9 +279,63 @@ class ChromiumDriver:
         self.session_id = session_id
         self._handles: dict[str, tuple[Any, Any]] = {}
         self._page_url: str | None = None
+        #: ``fillId -> (frame, password handle, origins)`` of a fill core made:
+        #: a submit presses only that field, in that frame and form.
+        self._fills: dict[str, tuple[Any, Any, tuple[str, ...], str]] = {}
+        self._route: tuple[Any, Any] | None = None
+        self._entered = False
 
     async def _page(self) -> Any:
         return await self.provider._page(self.session_id)
+
+    async def begin(self) -> None:
+        """Keep the login page from the model's browser tools until :meth:`finish`
+        (snapshot, screenshot and console of this session are refused, and what
+        the page logged in between is discarded)."""
+        begin = getattr(self.provider, "begin_credential_entry", None)
+        if callable(begin) and not self._entered:
+            begin(self.session_id)
+            self._entered = True
+
+    async def finish(self) -> None:
+        await self._unguard()
+        self._fills.clear()
+        self._handles.clear()
+        end = getattr(self.provider, "end_credential_entry", None)
+        if callable(end) and self._entered:
+            end(self.session_id)
+            self._entered = False
+
+    @staticmethod
+    def _within(url: Any, origins: tuple[str, ...]) -> bool:
+        where = normalize_origin(_origin_of(str(url or "")))
+        return where is not None and where in origins
+
+    async def _guard(self, page: Any, origins: tuple[str, ...]) -> None:
+        """While the login is submitted: a request that can carry the credential
+        (anything but GET/HEAD) to another origin is aborted; the rest falls
+        through to the session's own address guard."""
+        if self._route is not None or not callable(getattr(page, "route", None)):
+            return
+
+        async def guard(route: Any) -> None:
+            request = route.request
+            method = str(getattr(request, "method", "GET") or "GET").upper()
+            if method not in ("GET", "HEAD") and not self._within(request.url, origins):
+                log.info("vault login: a %s request to another site was blocked", method)
+                await route.abort("blockedbyclient")
+                return
+            await route.fallback()
+
+        await page.route("**/*", guard)
+        self._route = (page, guard)
+
+    async def _unguard(self) -> None:
+        route, self._route = self._route, None
+        if route is not None:
+            page, guard = route
+            with contextlib.suppress(Exception):
+                await page.unroute("**/*", guard)
 
     async def inspect(self, target_id: str | None) -> dict[str, Any]:
         page = await self._page()
@@ -292,8 +362,16 @@ class ChromiumDriver:
         return {"targetId": None, "topOrigin": _origin_of(page.url), "frames": frames,
                 "fields": fields, "submitRef": None}
 
+    def _sends_elsewhere(self, facts: dict[str, Any], origins: tuple[str, ...]) -> bool:
+        """The field's form, or its submit control's ``formaction``, sends to an
+        origin outside ``origins``."""
+        for key in ("action", "submitAction"):
+            where = facts.get(key)
+            if where and not self._within(where, origins):
+                return True
+        return False
+
     async def fill(self, fill_id: str, target: Target, value: str) -> dict[str, Any]:
-        del fill_id
         page = await self._page()
         if page.url != self._page_url:
             return {"filled": False, "refused": "origin_changed"}
@@ -305,18 +383,43 @@ class ChromiumDriver:
         facts = await handle.evaluate(_FIELD_FACTS)
         if target.kind == "password" and facts.get("type") != "password":
             return {"filled": False, "refused": "not_password_field"}
+        origins = target.origins or (target.origin,)
+        if self._sends_elsewhere(facts, origins):
+            # The form's destination changed since the inspect.
+            return {"filled": False, "refused": "origin_changed"}
         await handle.fill(value)
+        self._fills[fill_id] = (frame, handle, origins, target.kind)
         return {"filled": True}
 
     async def submit(self, fill_id: str, target_id: str | None, submit_ref: str | None
                      ) -> dict[str, Any]:
-        del fill_id, target_id, submit_ref
-        for _frame_obj, handle in self._handles.values():
-            facts = await handle.evaluate(_FIELD_FACTS)
-            if facts.get("type") == "password":
-                await handle.press("Enter")
-                return {"submitted": True}
-        return {"submitted": False, "refused": "field_gone"}
+        """Enter on the password field core filled under ``fill_id``, after the
+        frame, the field and its form's destination are checked again."""
+        del target_id, submit_ref
+        found = self._fills.get(fill_id)
+        if found is None:
+            return {"submitted": False, "refused": "no_fill"}
+        frame, handle, origins, kind = found
+        page = await self._page()
+        if page.url != self._page_url or not self._within(frame.url, origins):
+            return {"submitted": False, "refused": "origin_changed"}
+        facts = await handle.evaluate(_FIELD_FACTS)
+        if (kind == "password") != (facts.get("type") == "password"):
+            return {"submitted": False, "refused": "field_gone"}
+        if self._sends_elsewhere(facts, origins):
+            return {"submitted": False, "refused": "origin_changed"}
+        await self._guard(page, origins)
+        await handle.press("Enter")
+        return {"submitted": True}
+
+    def adopt(self, fill_id: str, target: Target) -> bool:
+        """``step: "submit"`` (a later call than the fill): submit the checked
+        password field ``target`` of this page under ``fill_id``."""
+        frame, handle = self._handles.get(target.field_ref, (None, None))
+        if handle is None or target.kind != "password":
+            return False
+        self._fills[fill_id] = (frame, handle, target.origins or (target.origin,), "password")
+        return True
 
     async def check(self, target_id: str | None) -> dict[str, Any]:
         del target_id
@@ -424,22 +527,40 @@ async def driver_for(ctx: ToolContext) -> HostDriver | ChromiumDriver:
 # ---------------------------------------------------------------------------
 
 
+def bind_step_credential(core: Any, session_id: str, origin: str | None,
+                         credential_id: str) -> None:
+    """``credential_id`` logged ``session_id`` in on ``origin``: a later code step
+    of that session there takes the R4 email-code policy of that login only."""
+    from snowpea_core.jarvis import login_handoff
+
+    if origin:
+        with contextlib.suppress(Exception):
+            login_handoff.store_of(core).bind_credential(session_id, origin, credential_id)
+
+
 def email_code_policy(core: Any, step: Any) -> set[str] | None:
-    """``login_handoff.EMAIL_CODE_POLICY`` (R4): sender domains, or ``None`` (off)."""
+    """``login_handoff.EMAIL_CODE_POLICY`` (R4): sender domains, or ``None`` (off).
+
+    Only the credential the step's session used on the step's origin counts
+    (review coverage note: the senders of every opted-in login there were
+    pooled); no known credential, no email code."""
+    from snowpea_core.jarvis import login_handoff
+
     origin = normalize_origin(str(getattr(step, "origin", "") or ""))
     if origin is None:
         return None
     vault = vault_of(core)
     if not vault.enabled() or not vault.index_path.exists():
         return None
-    domains: set[str] = set()
-    for row in vault.list():
-        if row.get("state") != "active" or origin not in (row.get("origins") or []):
-            continue
-        if vault.usable(row) is not None or not row.get("autoEmailCode"):
-            continue
-        domains.update(str(d) for d in row.get("emailCodeFrom") or [])
-    return domains or None
+    store = getattr(core, "login_handoffs", None)
+    cred_id = store.credential_of(step) if isinstance(store, login_handoff.HandoffStore) \
+        else None
+    row = vault.find(cred_id) if cred_id else None
+    if row is None or origin not in (row.get("origins") or []):
+        return None
+    if vault.usable(row) is not None or not row.get("autoEmailCode"):
+        return None
+    return {str(d) for d in row.get("emailCodeFrom") or []} or None
 
 
 async def fill_step(core: Any, step_id: str, *, ref: str | None = None,
@@ -468,9 +589,21 @@ async def fill_step(core: Any, step_id: str, *, ref: str | None = None,
             raise VaultError("credential_origin_mismatch", (
                 f"{row['handle']} is for {', '.join(row.get('origins') or [])}, not "
                 f"{step.origin}; nothing was filled"))
-        why = vault.usable(row)
+        # The same session authorisation as browser_login (review: a hand-off
+        # filled a saved login into a project that allowSessions did not name):
+        # the step's own session must be allowed to use this login.  The
+        # person's choice in the secure form stands for the confirmations.
+        sessions = getattr(core, "sessions", None)
+        session = sessions.get(step.session_id) if sessions is not None else None
+        if session is None:
+            raise VaultError("credential_not_allowed", "the step's session is gone")
+        why = allowance_refusal(core, session, row, person_choice=True) or vault.usable(row)
         if why:
             raise VaultError("credential_not_allowed", why)
+        # Bound to this step as it is now (its session and page).
+        current = store.get(step_id)
+        if current is not step or normalize_origin(str(step.origin or "")) != origin:
+            raise VaultError("credential_origin_mismatch", "the step changed; nothing was filled")
         user, secret = vault.reveal(row["id"])
         values = {"username": user, "password": secret}
         del user, secret
@@ -498,6 +631,7 @@ async def fill_step(core: Any, step_id: str, *, ref: str | None = None,
         row = vault.find(handle)
         if row is not None:
             vault.touch(row["id"])
+            bind_step_credential(core, step.session_id, origin, row["id"])
             await _used(core, row, origin, "step", step.session_id, "answered")
     return {"step": answer, **({"credential": saved} if saved else {})}
 
@@ -556,16 +690,43 @@ def jarvis_task(core: Any, session: Any) -> bool:
         getattr(session, "origin_surface", None) == "jarvis"
 
 
-def allowance_refusal(core: Any, session: Any, row: dict[str, Any]) -> str | None:
-    """Why ``session`` may not use ``row`` at all (``None``: it may, maybe after a confirm)."""
+def bind_grant(session: Any, ids: frozenset[str], *, person_turn: str | None,
+               message_id: str | None) -> None:
+    """Give the browser task ``session`` the logins ``ids``, bound to it and to the
+    person's request that asked for them (M90 §9.6.4; review: a grant must name
+    the task and the request).  :func:`allowance_refusal` honours an allowance
+    only with a grant for that very task."""
+    session.credential_allowance = frozenset(ids)
+    session.credential_grant = {
+        str(cred): {"task": str(session.id), "personTurn": person_turn,
+                    "messageId": message_id}
+        for cred in ids}
+
+
+def _granted(session: Any, root: Any, cred_id: str) -> bool:
+    for holder in (session, root):
+        allowed = getattr(holder, "credential_allowance", ()) or ()
+        grant = (getattr(holder, "credential_grant", None) or {}).get(cred_id)
+        if cred_id in allowed and isinstance(grant, dict) and grant.get("task") == str(
+                getattr(holder, "id", "")) and grant.get("personTurn"):
+            return True
+    return False
+
+
+def allowance_refusal(core: Any, session: Any, row: dict[str, Any], *,
+                      person_choice: bool = False) -> str | None:
+    """Why ``session`` may not use ``row`` at all (``None``: it may, maybe after a confirm).
+
+    ``person_choice``: the person picked this login for a step of ``session``
+    in the secure form (``jarvis.vault.fillStep``).  That is the person's own
+    grant for a Jarvis task; a project session still needs ``allowSessions``.
+    """
     root = _root(core, session)
     if getattr(session, "role", None) == "jarvis" or getattr(root, "role", None) == "jarvis":
         return ("Jarvis itself does not log in: create a browser task with session_create "
                 "{browser: true, credentials: [handle]} at the person's request")
     if jarvis_task(core, root):
-        allowed = set(getattr(session, "credential_allowance", ()) or ()) | \
-            set(getattr(root, "credential_allowance", ()) or ())
-        if row["id"] in allowed:
+        if person_choice or _granted(session, root, row["id"]):
             return None
         return (f"credential {row['handle']} is not in this task's allowance; only the "
                 "person's own request that creates a task can give it a login")
@@ -601,15 +762,49 @@ class _Run:
     lines: list[str] = field(default_factory=list)
     #: The page facts after a re-read (stale refs): submit uses its submitRef.
     facts: dict[str, Any] | None = None
+    #: The person answered "ask me before each use" for this run.
+    confirmed_each: bool = False
+    origin: str = ""
 
 
 def _fail(code: str, message: str) -> ToolResult:
     return ToolResult(ok=False, error=f"{code}: {message}", meta={"code": code})
 
 
+async def _recheck(run: _Run) -> None:
+    """The credential's policy as it is NOW, right before a fill or a submit.
+
+    The checks at the start of ``browser_login`` may be minutes old (a person's
+    confirmation, a slow page): the vault switched off, the login revoked,
+    suspended or expired, the project removed from ``allowSessions`` or
+    "ask me before each use" turned on in the meantime all hold here.
+    """
+    core, session = run.ctx.core, run.ctx.session
+    row = run.vault.find(run.row["id"])
+    if row is None:
+        raise LoginRefused("credential_not_allowed", (
+            f"credential {run.row['handle']} was removed; nothing was filled"))
+    why = allowance_refusal(core, session, row) or run.vault.usable(row)
+    if why:
+        raise LoginRefused("credential_not_allowed", why)
+    root = _root(core, session)
+    if not jarvis_task(core, root) and row["id"] not in root.credentials_confirmed:
+        raise LoginRefused("credential_not_allowed", "this session's use was not confirmed")
+    if row.get("confirmEachUse") and not run.confirmed_each:
+        if not await _person_confirms(
+                core, session, row, run.origin,
+                f"Jarvis wants to log in to {run.origin} as {row.get('userHint')}"):
+            raise LoginRefused("declined", "the person did not allow this use of the login")
+        run.confirmed_each = True
+        await _recheck(run)
+        return
+    run.row = row
+
+
 async def _fill(run: _Run, facts: dict[str, Any], kind: str, value: str | None = None
                 ) -> tuple[Target, str]:
     core, session = run.ctx.core, run.ctx.session
+    await _recheck(run)
     origins = list(run.row.get("origins") or [])
     try:
         target = pick_field(facts, origins, kind)
@@ -631,6 +826,7 @@ async def _fill(run: _Run, facts: dict[str, Any], kind: str, value: str | None =
     given = value
     try:
         for attempt in (1, 2):
+            await _recheck(run)
             if value is None:
                 try:
                     username, password = run.vault.reveal(run.row["id"])
@@ -670,6 +866,10 @@ async def _submit_and_check(run: _Run, facts: dict[str, Any], origin: str, fill_
     core, session = run.ctx.core, run.ctx.session
     facts = run.facts or facts
     for attempt in (1, 2):
+        try:
+            await _recheck(run)
+        except LoginRefused as exc:
+            return _fail(exc.code, str(exc))
         answer = scrub(await run.driver.submit(fill_id, facts.get("targetId"),
                                                facts.get("submitRef")))
         if not (answer.get("refused") or answer.get("code")) and answer.get(
@@ -743,68 +943,93 @@ async def browser_login(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     why = allowance_refusal(core, session, row) or vault.usable(row)
     if why:
         return _fail("credential_not_allowed", why)
+    driver: Any = None
     try:
         driver = await driver_for(ctx)
-        task = str(_root(core, session).id)
-        run = _Run(ctx, vault, row, driver, task)
-        facts = scrub(await driver.inspect(None))
-        if not facts:
-            raise LoginRefused("host_error", "the browser gave no page facts")
-        try:
-            origin = page_origin(facts, list(row.get("origins") or []))
-        except LoginRefused as exc:
-            shown = str(facts.get("topOrigin") or "")[:120]
-            await _used(core, row, normalize_origin(shown) or shown or None, "page",
-                        session.id, exc.code)
-            if exc.code == "credential_origin_mismatch":
-                await tell_person(core, (
-                    f"Jarvis's login {row['handle']} was not used on {shown or 'a page'}: "
-                    "that is not one of its sites."))
-            raise
-        root = _root(core, session)
-        if not jarvis_task(core, root) and row["id"] not in root.credentials_confirmed:
-            # §7.8.5: once per project session, a person's one-press confirmation.
-            title = getattr(root, "title", None) or "this"
-            if not await _person_confirms(core, session, row, origin, (
-                    f"{title} session wants to log in to {origin} as {row.get('userHint')} "
-                    "with Jarvis's saved login")):
-                return _fail("declined", "the person did not allow this login here")
-            root.credentials_confirmed.add(row["id"])
-        if row.get("confirmEachUse") and not await _person_confirms(
+        # Until the login ends (any way), the page is kept from the model's
+        # browser tools and what it logged meanwhile is dropped (review: an
+        # echoed or logged value reached a snapshot or the console).
+        await driver.begin()
+        return await _login(ctx, vault, row, driver, step)
+    except LoginRefused as exc:
+        return _fail(exc.code, str(exc))
+    finally:
+        if driver is not None:
+            with contextlib.suppress(Exception):
+                await driver.finish()
+
+
+async def _login(ctx: ToolContext, vault: Vault, row: dict[str, Any], driver: Any,
+                 step: str) -> ToolResult:
+    core, session = ctx.core, ctx.session
+    task = str(_root(core, session).id)
+    run = _Run(ctx, vault, row, driver, task)
+    facts = scrub(await driver.inspect(None))
+    if not facts:
+        raise LoginRefused("host_error", "the browser gave no page facts")
+    try:
+        origin = page_origin(facts, list(row.get("origins") or []))
+    except LoginRefused as exc:
+        shown = str(facts.get("topOrigin") or "")[:120]
+        await _used(core, row, normalize_origin(shown) or shown or None, "page",
+                    session.id, exc.code)
+        if exc.code == "credential_origin_mismatch":
+            await tell_person(core, (
+                f"Jarvis's login {row['handle']} was not used on {shown or 'a page'}: "
+                "that is not one of its sites."))
+        raise
+    root = _root(core, session)
+    if not jarvis_task(core, root) and row["id"] not in root.credentials_confirmed:
+        # §7.8.5: once per project session, a person's one-press confirmation.
+        title = getattr(root, "title", None) or "this"
+        if not await _person_confirms(core, session, row, origin, (
+                f"{title} session wants to log in to {origin} as {row.get('userHint')} "
+                "with Jarvis's saved login")):
+            return _fail("declined", "the person did not allow this login here")
+        root.credentials_confirmed.add(row["id"])
+    run.origin = origin
+    if row.get("confirmEachUse"):
+        if not await _person_confirms(
                 core, session, row, origin,
                 f"Jarvis wants to log in to {origin} as {row.get('userHint')}"):
             return _fail("declined", "the person did not allow this use of the login")
-        if step == "submit":
-            pick_field(facts, list(row.get("origins") or []), "password")
-            return await _submit_and_check(run, facts, origin, f"fill-{uuid.uuid4().hex[:8]}")
-        fill_id = ""
-        if step in ("auto", "username"):
-            try:
-                target, fill_id = await _fill(run, facts, "username")
-            except LoginRefused as exc:
-                if step == "username" or exc.code != "no_field":
-                    raise
-        if step in ("auto", "password"):
-            try:
-                target, fill_id = await _fill(run, facts, "password")
-            except LoginRefused as exc:
-                if not (step == "auto" and exc.code == "no_field" and fill_id):
-                    raise
-                # Identifier first: only the username was on this page.
-                facts = run.facts or facts
-                answer = scrub(await driver.submit(fill_id, facts.get("targetId"),
-                                                   facts.get("submitRef")))
-                await _used(core, row, origin, "submit", session.id,
-                            "submitted" if not (answer or {}).get("refused") else "refused")
-                return ToolResult(ok=True, output=(
-                    f"{'; '.join(run.lines)} and went on; this site asks for the password on "
-                    f'the next page: call browser_login {{credential: "{row["handle"]}", '
-                    'step: "password"} once it shows'))
-            if step == "auto":
-                return await _submit_and_check(run, facts, target.origin, fill_id)
-        return ToolResult(ok=True, output="; ".join(run.lines) or "nothing to fill")
-    except LoginRefused as exc:
-        return _fail(exc.code, str(exc))
+        run.confirmed_each = True
+    # A code step this session opens on this page takes this login's R4 policy.
+    bind_step_credential(core, session.id, origin, row["id"])
+    if step == "submit":
+        target = pick_field(facts, list(row.get("origins") or []), "password")
+        fill_id = f"fill-{uuid.uuid4().hex[:8]}"
+        adopt = getattr(driver, "adopt", None)
+        if callable(adopt):
+            adopt(fill_id, target)
+        return await _submit_and_check(run, facts, origin, fill_id)
+    fill_id = ""
+    if step in ("auto", "username"):
+        try:
+            target, fill_id = await _fill(run, facts, "username")
+        except LoginRefused as exc:
+            if step == "username" or exc.code != "no_field":
+                raise
+    if step in ("auto", "password"):
+        try:
+            target, fill_id = await _fill(run, facts, "password")
+        except LoginRefused as exc:
+            if not (step == "auto" and exc.code == "no_field" and fill_id):
+                raise
+            # Identifier first: only the username was on this page.
+            facts = run.facts or facts
+            await _recheck(run)
+            answer = scrub(await driver.submit(fill_id, facts.get("targetId"),
+                                               facts.get("submitRef")))
+            await _used(core, row, origin, "submit", session.id,
+                        "submitted" if not (answer or {}).get("refused") else "refused")
+            return ToolResult(ok=True, output=(
+                f"{'; '.join(run.lines)} and went on; this site asks for the password on "
+                f'the next page: call browser_login {{credential: "{row["handle"]}", '
+                'step: "password"} once it shows'))
+        if step == "auto":
+            return await _submit_and_check(run, facts, target.origin, fill_id)
+    return ToolResult(ok=True, output="; ".join(run.lines) or "nothing to fill")
 
 
 LOGIN_TOOL = Tool(
@@ -872,6 +1097,8 @@ __all__ = [
     "HostDriver",
     "LoginRefused",
     "allowance_refusal",
+    "bind_grant",
+    "bind_step_credential",
     "attach",
     "browser_login",
     "email_code_policy",

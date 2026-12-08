@@ -687,6 +687,14 @@ class AgentBrowserService:
         inst.surface = surface
         inst.state = "ready"
         inst.reason = None
+        # A revoked vault login's sites this profile still has to forget:
+        # forgotten before anything uses the browser (p3sec-vault).
+        from snowpea_core.jarvis import vault_cleanup
+
+        try:
+            await vault_cleanup.on_instance_ready(self.core, inst)
+        except Exception:  # noqa: BLE001 - kept pending; retried at the next start
+            log.warning("the pending logout of a revoked login was not done", exc_info=True)
         self._report_launch(exe, ok=True)
         self._record(inst, "ready")
         await self._announce(inst)

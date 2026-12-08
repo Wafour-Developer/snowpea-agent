@@ -179,30 +179,19 @@ async def vault_update_handler(conn: RpcConnection, params: Any, core: Core
     return JarvisVaultCredentialResult.model_validate({"credential": row})
 
 
-#: Origins per ``host.site.forget`` call (the host's limit).
-FORGET_CHUNK = 20
+async def _forget_sites(core: Core, origins: list[str]) -> bool:
+    """Forget ``origins`` in every profile a vault login may have been used in
+    (``vault_cleanup.logout``): ``host.site.forget`` on each running snowpea
+    browser (1-20 valid origins per call, final B3), the Chromium fallback's
+    cookies; a profile not running now is cleaned before its next use.
+    ``True`` when every profile forgot them now."""
+    from snowpea_core.jarvis import vault_cleanup
 
-
-async def _forget_sites(core: Core, origins: list[str]) -> None:
-    """``host.site.forget {origins}`` on Jarvis's browser, when it runs."""
-    from snowpea_core import browser_agents
-    from snowpea_core.tools.host_tools import HOST_TOOLS
-
-    inst = browser_agents.service_of(core).instance("jarvis")
-    conn = HOST_TOOLS.connection(inst.surface) if inst is not None and inst.surface else None
-    if conn is None or getattr(conn, "closed", False):
-        return
-    from snowpea_core.jarvis.vault import normalize_origin
-
-    # The host takes 1-20 origins per call and refuses the whole call for one
-    # bad origin (final B3): only valid ones, in chunks of 20.
-    clean = list(dict.fromkeys(o for o in (normalize_origin(x) for x in origins) if o))
-    for start in range(0, len(clean), FORGET_CHUNK):
-        try:
-            await conn.call("host.site.forget",
-                            {"origins": clean[start:start + FORGET_CHUNK]}, timeout=15)
-        except Exception:  # noqa: BLE001 - an older browser: cookies stay; the login is gone
-            log.info("host.site.forget not done for a revoked login", exc_info=True)
+    try:
+        return await vault_cleanup.logout(core, origins)
+    except Exception:  # noqa: BLE001 - never a silent success: reported incomplete
+        log.warning("the logout of a revoked login failed", exc_info=True)
+        return False
 
 
 async def vault_revoke_handler(conn: RpcConnection, params: Any, core: Core
@@ -215,9 +204,12 @@ async def vault_revoke_handler(conn: RpcConnection, params: Any, core: Core
     except VaultError as exc:
         raise _rpc(exc) from None
     _ledger(core, "revoked", row, conn)
+    out: dict[str, Any] = {"credential": row}
     if params.logout:
-        await _forget_sites(core, list(row.get("origins") or []))
-    return JarvisVaultCredentialResult.model_validate({"credential": row})
+        # Review: a logout that could not reach every profile was reported as
+        # done; now it says so, and the rest is cleaned before next use.
+        out["logoutComplete"] = await _forget_sites(core, list(row.get("origins") or []))
+    return JarvisVaultCredentialResult.model_validate(out)
 
 
 async def vault_uses_handler(

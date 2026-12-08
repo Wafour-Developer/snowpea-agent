@@ -291,6 +291,12 @@ async def _guard_fallback(ctx: ToolContext, provider: Any, role: str) -> str | N
     set_guard(session.id, guard)
     if folder is not None:
         provider.use_profile(session.id, folder)
+        openers = getattr(provider, "profile_openers", None)
+        if isinstance(openers, dict):
+            # A revoked vault login's cookies are cleared when the profile opens.
+            from snowpea_core.jarvis import vault_cleanup
+
+            openers[str(folder)] = vault_cleanup.chromium_opener(core)
     if _checks_actions(provider):
         provider.watch_login_walls(session.id)
     return None

@@ -48,6 +48,8 @@ log = logging.getLogger("snowpea.jarvis.vault_capture")
 MARK = "[로그인 정보 숨김 / login details removed]"
 #: How long a captured pair waits for the person's confirmation.
 SLOT_TTL_SEC = 600.0
+#: Captured pairs that may wait at once; a new one wipes the oldest.
+MAX_SLOTS = 20
 
 _ID_LABELS = (r"아이디|계정|이메일|로그인\s*(?:아이디|id)?|"
               r"(?<![A-Za-z0-9])(?:user\s*name|username|user\s*id|userid|login|"
@@ -196,23 +198,46 @@ class Slot:
 
 
 class PendingSlots:
-    """Captured pairs waiting for the person (memory only, :data:`SLOT_TTL_SEC`)."""
+    """Captured pairs waiting for the person (memory only, :data:`SLOT_TTL_SEC`).
+
+    At most :data:`MAX_SLOTS` wait at once (a new one wipes the oldest), and
+    each is wiped by its own timer when it expires, with no later activity
+    needed (an idle daemon keeps no expired value in memory)."""
 
     def __init__(self, ttl: float = SLOT_TTL_SEC) -> None:
         self.ttl = ttl
         self._slots: dict[str, Slot] = {}
+        self._timers: dict[str, asyncio.TimerHandle] = {}
         self._lock = threading.Lock()
         self._ids = itertools.count(1)
 
     def put(self, found: Found, *, site: str | None, origin: str | None, surface: str,
             session_id: str | None = None) -> Slot:
         self.sweep()
+        dropped: list[Slot] = []
         with self._lock:
             slot = Slot(id=f"pending-{next(self._ids)}", username=found.username,
                         password=found.password, site=site, origin=origin,
                         created=time.monotonic(), surface=surface, session_id=session_id)
+            while len(self._slots) >= MAX_SLOTS:
+                oldest = next(iter(self._slots))
+                dropped.append(self._slots.pop(oldest))
             self._slots[slot.id] = slot
-            return slot
+        for old in dropped:
+            self._cancel(old.id)
+            old.wipe()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None  # no loop (a sync caller): the next sweep wipes it
+        if loop is not None:
+            self._timers[slot.id] = loop.call_later(self.ttl, self.wipe, slot.id)
+        return slot
+
+    def _cancel(self, slot_id: str) -> None:
+        timer = self._timers.pop(slot_id, None)
+        if timer is not None:
+            timer.cancel()
 
     def peek(self, slot_id: str) -> Slot | None:
         self.sweep()
@@ -222,6 +247,7 @@ class PendingSlots:
     def take(self, slot_id: str) -> Slot | None:
         """Remove and return the slot (the caller wipes it after use)."""
         self.sweep()
+        self._cancel(str(slot_id))
         with self._lock:
             return self._slots.pop(str(slot_id), None)
 
@@ -237,6 +263,8 @@ class PendingSlots:
             old = [k for k, s in self._slots.items() if now - s.created > self.ttl]
             for key in old:
                 self._slots.pop(key).wipe()
+        for key in old:
+            self._cancel(key)
 
     def ids(self) -> list[str]:
         self.sweep()

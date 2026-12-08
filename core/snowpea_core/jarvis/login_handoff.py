@@ -253,6 +253,11 @@ class HandoffStore:
         self._by_host: dict[tuple[str, str], str] = {}
         self.views: dict[str, View] = {}
         self._tickets: dict[str, Ticket] = {}
+        self._view_locks: dict[str, asyncio.Lock] = {}
+        #: ``(session id, origin) -> credential id`` a login of that session used
+        #: there (``browser_login``, ``jarvis.vault.fillStep``): the R4 email-code
+        #: policy reads only that credential's opt-in and senders.
+        self.step_credentials: dict[tuple[str, str], str] = {}
         self._attached = False
         self.clock: Callable[[], float] = _now
         #: Hooks for tests and other work packages: ``listener(step, outcome)``.
@@ -287,6 +292,8 @@ class HandoffStore:
         self._by_host.clear()
         self.views.clear()
         self._tickets.clear()
+        self._view_locks.clear()
+        self.step_credentials.clear()
         self._attached = False
 
     def _spawn(self, coro: Any) -> None:
@@ -495,6 +502,7 @@ class HandoffStore:
         step = self.get(step_id)
         if step.need.get("kind") != "otp":
             raise StepError("invalid_params", "this step does not ask for a code", "not_otp")
+        _require_https(step)
         cleaned = re.sub(r"[\s-]", "", str(code or ""))
         if not CODE_RE.match(cleaned):
             raise StepError("invalid_params", "a code is 4 to 10 letters or digits",
@@ -513,6 +521,7 @@ class HandoffStore:
         if step.need.get("kind") != "credential":
             raise StepError("invalid_params", "this step does not ask for a login",
                             "not_credential")
+        _require_https(step)
         clean = {k: str(v) for k, v in (values or {}).items()
                  if k in ("username", "password") and isinstance(v, str) and v}
         if not clean and not ref:
@@ -598,6 +607,7 @@ class HandoffStore:
             # Before the step leaves the store: stop_view finds its host through it.
             await self.stop_view(step.view, "step_closed", tell_host=True)
         self.steps.pop(step.id, None)
+        self._view_locks.pop(step.id, None)
         self._by_host.pop((step.surface, step.host_step), None)
         for token, ticket in list(self._tickets.items()):
             if ticket.step_id == step.id:
@@ -670,7 +680,21 @@ class HandoffStore:
         if isinstance(hooks, list) and self._host_dropped not in hooks:
             hooks.append(self._host_dropped)
 
+    def bind_credential(self, session_id: str, origin: str, credential_id: str) -> None:
+        """The login ``credential_id`` was used by ``session_id`` on ``origin``."""
+        key = (str(session_id), str(origin))
+        self.step_credentials.pop(key, None)
+        self.step_credentials[key] = str(credential_id)
+        while len(self.step_credentials) > 512:
+            self.step_credentials.pop(next(iter(self.step_credentials)))
+
+    def credential_of(self, step: Step) -> str | None:
+        """The credential the step's session used on the step's origin, if any."""
+        return self.step_credentials.get((step.session_id, step.origin))
+
     async def _session_closed(self, session_id: str, *_: Any) -> None:
+        for key in [k for k in self.step_credentials if k[0] == str(session_id)]:
+            self.step_credentials.pop(key, None)
         for step in self.list(str(session_id)):
             await self.finish(step, "session_ended", tell_host=True)
 
@@ -699,6 +723,19 @@ class HandoffStore:
 
     # -- the view ----------------------------------------------------------------------
     async def open_view(self, step: Step, viewer: Any, max_width: int | None) -> View:
+        """Open the step's view for ``viewer``, replacing the one before.
+
+        Serialised per step (review: two concurrent opens both became active,
+        and the replaced viewer kept frames and input): the second open waits
+        for the first, then replaces it; frames and input are taken only for
+        the step's current view (:meth:`frame`, :meth:`input`)."""
+        lock = self._view_locks.setdefault(step.id, asyncio.Lock())
+        async with lock:
+            return await self._open_view(step, viewer, max_width)
+
+    async def _open_view(self, step: Step, viewer: Any, max_width: int | None) -> View:
+        if step.ended:
+            raise StepError("not_found", "the step ended", "step_unknown")
         if not step.can_view:
             raise StepError("unavailable", "this browser cannot show the page (no view)",
                             "no_view")
@@ -808,6 +845,11 @@ class HandoffStore:
                                                          "seq": int(raw.get("seq") or 0)})
             return False
         seq = int(raw.get("seq") or 0)
+        if step.view is not view:
+            # Not the step's current view (a replaced one): dropped and acked.
+            with contextlib.suppress(Exception):
+                await conn.notify("host.view.ack", {"viewId": view.view_id, "seq": seq})
+            return False
         data = str(raw.get("data") or "")
         ok = _jpeg_within(data)
         now = time.monotonic()
@@ -842,7 +884,12 @@ class HandoffStore:
                 await conn.notify("host.view.ack", {"viewId": view.view_id, "seq": seq})
 
     async def input(self, view: View, events: list[dict[str, Any]]) -> bool:
-        """The viewer's input, relayed as the person's; never logged or kept."""
+        """The viewer's input, relayed as the person's; never logged or kept.
+
+        Only the step's current view sends input (a replaced view: ``False``)."""
+        current = self.steps.get(view.step_id)
+        if current is None or current.view is not view or view.view_id not in self.views:
+            return False
         now = time.monotonic()
         if now - view.input_window >= 1.0:
             view.input_window, view.input_count = now, 0
@@ -913,6 +960,15 @@ class HandoffStore:
                 need=str(step.need.get("kind") or "unknown"), detail=detail)
         except Exception:  # noqa: BLE001 - the ledger never blocks a step
             log.debug("jarvis ledger handoff line failed", exc_info=True)
+
+
+def _require_https(step: Step) -> None:
+    """A secret (a password, a code) is answered only to an https step (review:
+    core relied on the host alone to refuse a plain-http target).  The host
+    still re-checks the live frame and form at the moment it fills."""
+    if not str(step.origin or "").startswith("https://"):
+        raise StepError("invalid_params", (
+            f"{step.origin} is not https: no password or code is sent to it"), "insecure")
 
 
 def _digest(token: str) -> str:

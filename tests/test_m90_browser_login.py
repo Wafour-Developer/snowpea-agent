@@ -147,7 +147,9 @@ async def _worker(daemon: Any, tmp_path: Path, *handles: str) -> Any:
     worker = await daemon.core.sessions.create(workdir=workdir,
                                                origin_surface=TASK_WORKER_SURFACE)
     v = vault.vault_of(daemon.core)
-    worker.credential_allowance = frozenset(v.find(h)["id"] for h in handles)
+    # As session_create does it: bound to this task and the person's request.
+    vault_login.bind_grant(worker, frozenset(v.find(h)["id"] for h in handles),
+                           person_turn="t-person", message_id="m-person")
     vault_login.install(worker)
     return worker
 
@@ -402,7 +404,9 @@ def _answers(steps: Any) -> list[dict[str, Any]]:
 
 async def test_a_saved_login_answers_a_credential_step_for_its_exact_origin(steps: Any) -> None:
     v = vault.vault_of(steps.core)
-    v.add(origins=[ORIGIN], username=USER, password=SENTINEL, handle="example")
+    # The step's session is a plain session here: the login must allow it.
+    v.add(origins=[ORIGIN], username=USER, password=SENTINEL, handle="example",
+          allow_sessions="all")
     v.add(origins=["https://other.test"], username="x", password=SENTINEL, handle="other")
     step = await _step(steps)
     with pytest.raises(vault.VaultError) as info:
@@ -457,6 +461,8 @@ async def test_r4_email_codes_follow_the_credential_s_opt_in(steps: Any) -> None
     vault_login.attach(SimpleNamespace(sessions=None))
     assert login_handoff.EMAIL_CODE_POLICY is vault_login.email_code_policy
     step = await _step(steps, need={"kind": "otp", "otpChannel": "email"})
+    # The session logged in with this credential there (browser_login / fillStep).
+    vault_login.bind_step_credential(steps.core, "sess-1", ORIGIN, row["id"])
     with pytest.raises(login_handoff.StepError) as info:
         await steps.store.answer_email_code(step.id, "123456", "no-reply@example.test", 9e12)
     assert info.value.reason == "email_codes_off"  # not opted in
@@ -632,6 +638,9 @@ async def test_session_create_gives_the_browser_task_its_logins(
         assert made.ok, made.error
         worker = daemon.core.sessions.get(made.meta["sessionId"])
         assert worker.credential_allowance == {row["id"]}
+        # Bound to this task and the person's turn that asked (p3sec-vault).
+        assert worker.credential_grant[row["id"]]["task"] == worker.id
+        assert worker.credential_grant[row["id"]]["personTurn"] == "t-h"
         assert "browser_login" in worker.session_tools
         # credentials are for browser tasks only.
         plain = await create(ctx, {"project": "x", "credentials": ["example"]})

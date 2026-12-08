@@ -232,25 +232,64 @@ async def credential_confirm(ctx: ToolContext, args: dict[str, Any]) -> ToolResu
     return await _propose(ctx, "credential_confirm", dict(args))
 
 
+#: What a reported message holds in the model's history from then on.
+LEAK_MARK = "[message removed: it held a password or secret (credential_report_leak)]"
+#: How far back a report may point (the person's messages, newest first).
+MAX_MESSAGES_BACK = 20
+
+
+def _redact_person_message(session: Any, back: int) -> bool:
+    """The ``back``-th newest person message of ``session``'s history, replaced by
+    :data:`LEAK_MARK` (the stored provider history follows at the next save)."""
+    history = getattr(session, "history", None)
+    messages = list(getattr(history, "messages", None) or [])
+    seen = 0
+    for message in reversed(messages):
+        source = getattr(message, "source", None)
+        producer = source.get("producer") if isinstance(source, dict) else None
+        if message.role != "user" or producer not in (None, "user"):
+            continue  # a tool result, a notice, Jarvis's own steer: not the person's
+        seen += 1
+        if seen == back:
+            message.content = LEAK_MARK
+            message.turn_context = None
+            with contextlib.suppress(Exception):
+                history.mark_rewritten()
+            return True
+    return False
+
+
 async def credential_report_leak(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
-    """Jarvis noticed a likely secret in its own context (no value is passed)."""
+    """Jarvis noticed a likely secret in its own context (no value is passed).
+
+    The report names the message by position (``messagesBack``: 1 is the
+    person's newest message), never by quoting it: the server removes that
+    message from the model's history.  A free-text ``where`` is accepted for
+    older callers but copied nowhere (review: it went to the ledger and the
+    notice and could carry the secret itself)."""
     from snowpea_core.jarvis.vault_login import tell_person
 
-    where = " ".join(str(args.get("where") or "").split())[:200]
+    try:
+        back = int(args.get("messagesBack") or 0)
+    except (TypeError, ValueError):
+        back = 0
+    redacted = 0 < back <= MAX_MESSAGES_BACK and _redact_person_message(ctx.session, back)
     with contextlib.suppress(Exception):
         from snowpea_core.jarvis.delegation import engine_for
 
         engine_for(ctx.core).ledger.append({
-            "type": "vault", "action": "leak_reported", "where": where,
-            "sessionId": ctx.session.id})
+            "type": "vault", "action": "leak_reported", "sessionId": ctx.session.id,
+            "messagesBack": back or None, "redacted": bool(redacted)})
     await tell_person(ctx.core, (
         "A password may have been typed into a chat with Jarvis"
-        + (f" ({where})" if where else "")
+        + (" (Jarvis no longer sees that message)" if redacted else "")
         + ". Delete that message where you can, consider changing the password, and use "
         "Settings › Jarvis › Logins next time."))
     return jt._result(
-        "the person was told. Do not repeat, quote or use the value; point them to the secure "
-        "form (Settings › Jarvis › Logins)")
+        "the person was told"
+        + ("; that message is removed from your context" if redacted else "")
+        + ". Do not repeat, quote or use the value; point them to the secure form "
+        "(Settings › Jarvis › Logins)")
 
 
 _NOTE = {"type": "string", "description": "Why, in one sentence for the person."}
@@ -290,10 +329,12 @@ def tools() -> list[Tool]:
         ),
         jt._tool(
             "credential_report_leak",
-            "You noticed what looks like a password or secret in your context: report it (never "
-            "repeat it). The person is told to delete it and change it.",
-            {"where": {"type": "string",
-                       "description": "Which message, without quoting the secret."}},
+            "You noticed what looks like a password or secret in a message the person sent: "
+            "report it by position (never repeat it). The server removes that message from "
+            "your context and tells the person to delete it and change the password.",
+            {"messagesBack": {"type": "integer", "minimum": 1, "maximum": MAX_MESSAGES_BACK,
+                              "description": "Which of the person's messages: 1 is their "
+                                             "newest, 2 the one before, and so on."}},
             [],
             credential_report_leak,
         ),

@@ -997,6 +997,12 @@ async def session_steer_handler(
         if removed:
             text = f"{text}\n\n{secret_scrub.model_note(removed)}"
             secret_scrub.record(core, removed)
+        # M90 §9.6.3 (b): a login steered into Jarvis's (or a Jarvis task's)
+        # running turn is captured exactly as a prompt's is (review: the steer
+        # path skipped it, so the pair reached the model and the event).
+        from snowpea_core.agent.prompt_refs import capture_logins
+
+        _clean, text = capture_logins(core, session, text, text)
         session.rpc_steers.append(text)
         session.user_waiting.set()
         return SessionSteerResult(ok=True, started=False)

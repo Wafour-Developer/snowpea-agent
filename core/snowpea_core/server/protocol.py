@@ -13585,6 +13585,14 @@ class JarvisVaultIdParams(Payload):
 
 class JarvisVaultCredentialResult(Payload):
     credential: JarvisCredential
+    logoutComplete: bool | None = Field(
+        default=None,
+        description=(
+            "revoke with logout only: true when every browser profile forgot the login's "
+            "sites now; false when one could not (its browser was not running, or refused): "
+            "core forgets them there before that profile is used again."
+        ),
+    )
 
 
 class JarvisVaultUse(Payload):

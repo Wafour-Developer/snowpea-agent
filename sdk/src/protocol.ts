@@ -4665,6 +4665,8 @@ export interface JarvisVaultAddResult {
     /** The masked username (ab***@gmail.com). */
     userHint: string;
   };
+  /** revoke with logout only: true when every browser profile forgot the login's sites now; false when one could not (its browser was not running, or refused): core forgets them there before that profile is used again. */
+  logoutComplete?: boolean | null;
 }
 
 /** `jarvis.vault.fillStep` params. Answer a login step of the browser (WP8 'credential' step) from the secure form: a saved login for the step's exact origin (ref), or a typed one, optionally saved. Goes through login_handoff.answer_credential; values are never logged or returned. A remote web login needs reauth and the tunnel unlock (V3). */
@@ -4806,6 +4808,8 @@ export interface JarvisVaultReplaceResult {
     /** The masked username (ab***@gmail.com). */
     userHint: string;
   };
+  /** revoke with logout only: true when every browser profile forgot the login's sites now; false when one could not (its browser was not running, or refused): core forgets them there before that profile is used again. */
+  logoutComplete?: boolean | null;
 }
 
 /** `jarvis.vault.revoke` params. Delete a login for good (logout: also forget its sites' cookies in Jarvis's browser). A remote web login needs reauth and the tunnel unlock (V3). */
@@ -4851,6 +4855,8 @@ export interface JarvisVaultRevokeResult {
     /** The masked username (ab***@gmail.com). */
     userHint: string;
   };
+  /** revoke with logout only: true when every browser profile forgot the login's sites now; false when one could not (its browser was not running, or refused): core forgets them there before that profile is used again. */
+  logoutComplete?: boolean | null;
 }
 
 /** `jarvis.vault.update` params. Label, confirmEachUse, expiresAt, allowSessions (never origins). A remote web login may only narrow. */
@@ -4900,6 +4906,8 @@ export interface JarvisVaultUpdateResult {
     /** The masked username (ab***@gmail.com). */
     userHint: string;
   };
+  /** revoke with logout only: true when every browser profile forgot the login's sites now; false when one could not (its browser was not running, or refused): core forgets them there before that profile is used again. */
+  logoutComplete?: boolean | null;
 }
 
 /** `jarvis.vault.uses` params. A login's recent uses from the Jarvis ledger (handle and origin only). */
