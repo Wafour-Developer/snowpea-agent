@@ -16,6 +16,7 @@ import { Box, Text, useInput } from "ink";
 import { mouseReports } from "../input/mouse.js";
 
 import type { ApprovalDecision, ApprovalScope, Mode } from "../rpc/sdk.js";
+import { recommendationLines } from "../slash/decisions.js";
 import { refusalWords } from "../state/errors.js";
 import { askReasonWords, askSettingLine, isUncheckable, readUncheckedWhy, uncheckedLine } from "../state/ask-why.js";
 import { ALWAYS_ASKS, alwaysAsksReason, alwaysAsksYou } from "../state/jarvis.js";
@@ -239,6 +240,12 @@ export function ApprovalPrompt({
           {request.note}
         </Text>
       ) : null}
+      {recommendationLines((request as { jarvisRecommendation?: unknown }).jarvisRecommendation).map((line, index) => (
+        <Text key={`${request.requestId}-r${index}`} color="cyan" wrap="wrap">
+          {index === 0 ? "  ◆ " : "    "}
+          {line}
+        </Text>
+      ))}
       {formatArgs(request.args).map((line, index) => (
         <Text key={`${request.requestId}-a${index}`} dimColor wrap="wrap">
           {"  "}

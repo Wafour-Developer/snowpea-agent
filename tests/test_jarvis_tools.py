@@ -168,6 +168,24 @@ async def test_tools_exist_only_on_the_jarvis_session(tmp_path: Path) -> None:
             "credential_request",
             "credential_confirm",
             "credential_report_leak",
+            # M90 WP17: the agenda store belongs to Jarvis's own session.
+            "agenda_list",
+            "agenda_add",
+            "agenda_update",
+            "agenda_close",
+            # M90 WP16: the periodic review's report gate.
+            "loop_report",
+            # M90 WP18: status questions to project agents.
+            "session_ask",
+            # M90 WP19: answering agents (escalate, cite, propose a record).
+            "request_escalate",
+            "precedent_list",
+            "decision_record_propose",
+            # M90 WP23: writes through MCP — one confirmed call, or a standing order.
+            "mcp_action_propose",
+            "standing_order_propose",
+            "order_list",
+            "order_run",
             # terminal sessions (1.73.0, hooks.tools)
             "terminal_list",
             "terminal_read",
@@ -774,7 +792,10 @@ async def test_a_transcript_cannot_grant_anything(
             {"scope": "session", "target": worker.id, "level": "full"},
         ):
             result = await _call(core, "delegation_set", args)
-            assert not result.ok and "nothing you read" in result.error
+            # M90 WP23: the turn read agent output (tainted), so it is refused before
+            # the delegation rules are even asked.
+            assert not result.ok and ("nothing you read" in result.error
+                                      or "untrusted content" in result.error)
         assert engine.list_grants() == []
         assert core.approvals.list() == []
         # Even the person's own turn only raises the question; unanswered, nothing changes.
@@ -867,7 +888,9 @@ async def test_writes_stay_in_the_jarvis_folder(tmp_path: Path) -> None:
         assert done.ok
         assert (await _call(core, "todo_list", {})).output == "the to-do list is empty"
         assert "[x]" in (await _call(core, "todo_list", {"includeDone": True})).output
-        assert json.loads((folder / "todos.json").read_text())["todos"][0]["done"] is True
+        # M90 §18.11.4: the to-do lives in the agenda; the old file is not written any more.
+        assert not (folder / "todos.json").exists()
+        assert core.jarvis.agenda.get(added.meta["id"], actor="person").status == "done"
     finally:
         await daemon.stop()
 

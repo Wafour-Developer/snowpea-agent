@@ -216,6 +216,19 @@ JARVIS_ROWS: dict[str, str] = {
     "jarvis.delegation.set": "ynnnnnn",  # review 8, H8-2 (was yynnnn)
     "jarvis.delegation.revoke": "yyyyyyn",  # only takes authority away
     "jarvis.takeover": "yyyyyyn",
+    # M90 WP17: the agenda: people read it (a remote login too); a local person writes it.
+    "jarvis.agenda.list": "yynnnnn", "jarvis.agenda.get": "yynnnnn",
+    "jarvis.agenda.create": "ynnnnnn", "jarvis.agenda.update": "ynnnnnn",
+    "jarvis.agenda.close": "ynnnnnn",
+    # M90 WP16: the periodic review is a person's from any surface (grants nothing).
+    "jarvis.loop.status": "yynnnnn", "jarvis.loop.run": "yynnnnn",
+    "jarvis.loop.pause": "yynnnnn", "jarvis.loop.resume": "yynnnnn",
+    "jarvis.loop.reports": "yynnnnn",
+    # M90 WP19: decision records only take authority away (a remote login too).
+    "jarvis.decisions.list": "yynnnnn", "jarvis.decisions.revoke": "yynnnnn",
+    "jarvis.decisions.update": "yynnnnn", "jarvis.decision.correct": "yynnnnn",
+    # M90 WP23: standing orders — list and revoke only take authority away.
+    "jarvis.orders.list": "yynnnnn", "jarvis.orders.revoke": "yynnnnn",
 }
 #: The two M-1 rows (was yynyyy / yynyny).
 ACCOUNT_ROWS: dict[str, str] = {

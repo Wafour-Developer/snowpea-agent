@@ -1257,8 +1257,16 @@ function applySessionEvent(
       // Replay has no live clock; the event's own timestamp is the only one.
       const stamped = Date.parse(typeof event.ts === "string" ? event.ts : "");
       const text = started.prompt ?? "";
+      // A Jarvis status turn (M90 sessionAside) was offered no tools and ran none: say so in the transcript.
+      const statusLine: Message | null =
+        (started as { noTools?: boolean | null }).noTools === true
+          ? { id: nextId("msg"), role: "system", text: "Status check from Jarvis (tools off)", streaming: false }
+          : null;
       return {
         ...base,
+        ...(statusLine
+          ? { messages: [...base.messages, statusLine], timeline: pushTimeline(base, { kind: "message", id: statusLine.id }) }
+          : {}),
         turnActive: true,
         turnStartedAt: Number.isFinite(stamped) ? stamped : Date.now(),
         turnWaited: waited,

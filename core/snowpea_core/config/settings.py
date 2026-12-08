@@ -1044,6 +1044,77 @@ class JarvisBudgetSettings(_Model):
     dailyTokens: int = Field(default=2_000_000, ge=0)
 
 
+class JarvisLoopQuietHours(_Model):
+    """When only ``urgent`` loop reports reach the person (M90 §18.2)."""
+
+    #: ``HH:MM``, read in ``timezone``; an end before the start runs past midnight.
+    start: str = "22:00"
+    end: str = "08:00"
+    #: IANA zone; ``None`` is the daemon's.
+    timezone: str | None = None
+    #: The days on which quiet hours start (``mon`` … ``sun``); ``None`` is every day.
+    days: list[Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]] | None = None
+
+    @field_validator("start", "end")
+    @classmethod
+    def _clock_time(cls, value: str) -> str:
+        parts = value.strip().split(":")
+        if (len(parts) != 2 or not all(part.isdigit() and len(part) == 2 for part in parts)
+                or int(parts[0]) > 23 or int(parts[1]) > 59):
+            raise ValueError("quiet hours are HH:MM (00:00-23:59)")
+        return value.strip()
+
+    @field_validator("timezone")
+    @classmethod
+    def _zone(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        try:
+            ZoneInfo(value.strip())
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"unknown time zone {value!r}") from exc
+        return value.strip()
+
+
+class JarvisLoopSettings(_Model):
+    """Jarvis's periodic review of every exposed project (M90 §18.2)."""
+
+    #: On while Jarvis mode is on (L1); the loop stops with Jarvis mode.
+    enabled: bool = True
+    #: Minutes between regular ticks (L3).
+    intervalMinutes: int = Field(default=60, ge=5, le=24 * 60)
+    #: Quiet ticks double the interval up to this (L3).
+    maxIntervalMinutes: int = Field(default=240, ge=5, le=7 * 24 * 60)
+    #: Quiet ticks in a row before the interval doubles.
+    quietTicksBeforeBackoff: int = Field(default=3, ge=1, le=100)
+    #: ``None``: off (L4).
+    quietHours: JarvisLoopQuietHours | None = None
+    #: The loop's share of ``jarvis.budget.dailyTokens``; past it the loop is table-only.
+    dailyTokenShare: float = Field(default=0.4, ge=0.0, le=1.0)
+    #: A review wake is interrupted once it used this many tokens (``truncated``).
+    maxTokensPerTick: int = Field(default=60_000, ge=1000, le=2_000_000)
+    #: A request waiting for the person this long is an early trigger.
+    waitingNudgeMinutes: int = Field(default=120, ge=1, le=7 * 24 * 60)
+    #: ``session_ask`` (§18.4): at most one status question per session this often.
+    askPerSessionMinutes: int = Field(default=30, ge=1, le=24 * 60)
+    #: ``session_ask``: at most this many status questions per rolling hour, in total.
+    asksPerHour: int = Field(default=12, ge=0, le=200)
+    #: M90 §18.8 loop breaker: Jarvis's answers, prompts and asks per session per
+    #: hour; past it everything for that session is the person's for the hour.
+    maxActionsPerSessionHour: int = Field(default=10, ge=1, le=1000)
+    #: M90 §18.5-18.6 (L6): Jarvis may answer by citing the person's decision records.
+    precedents: bool = True
+    #: M90 §18.7 (L5): no delay; Jarvis's direct answers go out at once.  Kept as a
+    #: setting with its decided default; only 0 is acted on in this release.
+    answerDelaySeconds: int = Field(default=0, ge=0, le=600)
+    #: M90 §18.5: the person's own patterns (case-insensitive text, or a glob with
+    #: ``*``/``?``) matched against a request's text and command: a match is always
+    #: the person's, whatever was delegated or decided before.  A local person's only.
+    alwaysAsk: list[str] = Field(default_factory=list, max_length=200)
+
+
 class JarvisMessengerSettings(_Model):
     """Messenger behaviour in Jarvis mode (M19, 1.53.0)."""
 
@@ -1210,6 +1281,71 @@ class JarvisVaultSettings(_Model):
     maxAttemptsPerDay: int = Field(default=5, ge=1, le=50)
 
 
+class JarvisAgendaCalendarSettings(_Model):
+    """Calendar items (M90 §18.11.1, L9): on once Calendar is connected."""
+
+    enabled: bool = True
+    syncMinutes: int = Field(default=30, ge=5, le=24 * 60)
+    remindLeadMinutes: int = Field(default=10, ge=1, le=24 * 60)
+    prepareLeadMinutes: int = Field(default=60, ge=1, le=24 * 60)
+
+
+class JarvisAgendaMailSettings(_Model):
+    """Mail items (M90 §18.11.1): on once the mail server is connected."""
+
+    enabled: bool = True
+    syncMinutes: int = Field(default=60, ge=5, le=24 * 60)
+    #: ``HH:MM-HH:MM`` in the daemon's local time; ``None`` is any hour.
+    workingHours: str | None = None
+
+
+class JarvisAgendaNewsSettings(_Model):
+    """News topics (M90 §18.11.1, L12): none until the person adds some."""
+
+    topics: list[str] = Field(default_factory=list, max_length=10)
+    #: Cron expression, daemon-local time.
+    schedule: str = "0 8 * * *"
+    source: Literal["search"] = "search"
+
+
+class JarvisAgendaMcpSettings(_Model):
+    """Read probes of other MCP servers (M90 §18.11.5, L14)."""
+
+    #: At most this many probe calls per loop tick (0 turns probes off).
+    probesPerTick: int = Field(default=5, ge=0, le=20)
+
+
+class JarvisAgendaSettings(_Model):
+    """What fills the agenda besides Jarvis's own items (M90 §18.11)."""
+
+    calendar: JarvisAgendaCalendarSettings = Field(default_factory=JarvisAgendaCalendarSettings)
+    mail: JarvisAgendaMailSettings = Field(default_factory=JarvisAgendaMailSettings)
+    news: JarvisAgendaNewsSettings = Field(default_factory=JarvisAgendaNewsSettings)
+    mcp: JarvisAgendaMcpSettings = Field(default_factory=JarvisAgendaMcpSettings)
+
+
+class JarvisPersonSettings(_Model):
+    """Who the person is, for what may reach only them (M90 §18.11.2, L10/L11)."""
+
+    #: The person's own mail addresses: the only recipients a standing order may
+    #: send to without asking.  A local person's setting (``jarvis.*``).
+    addresses: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("addresses")
+    @classmethod
+    def _addresses(cls, value: list[str]) -> list[str]:
+        out: list[str] = []
+        for raw in value:
+            text = str(raw or "").strip().lower()
+            if not text:
+                continue
+            if text.count("@") != 1 or any(ch in text for ch in " ,;<>\"'\t\r\n"):
+                raise ValueError(f"not a mail address: {raw!r}")
+            if text not in out:
+                out.append(text)
+        return out
+
+
 class JarvisSettings(_Model):
     """Jarvis mode (M19, beta, 1.53.0): one supervising session per daemon.
 
@@ -1244,7 +1380,13 @@ class JarvisSettings(_Model):
     proactive: JarvisProactiveSettings = Field(default_factory=JarvisProactiveSettings)
     briefing: JarvisBriefingSettings = Field(default_factory=JarvisBriefingSettings)
     briefings: JarvisBriefingsSettings = Field(default_factory=JarvisBriefingsSettings)
+    #: M90 §18.11: calendar, mail and news items.
+    agenda: JarvisAgendaSettings = Field(default_factory=JarvisAgendaSettings)
+    #: M90 §18.11.2: the person's own addresses (standing orders, L10/L11).
+    person: JarvisPersonSettings = Field(default_factory=JarvisPersonSettings)
     budget: JarvisBudgetSettings = Field(default_factory=JarvisBudgetSettings)
+    #: M90 §18.2: the periodic review (jarvis/loop.py).
+    loop: JarvisLoopSettings = Field(default_factory=JarvisLoopSettings)
     messenger: JarvisMessengerSettings = Field(default_factory=JarvisMessengerSettings)
     notify: JarvisNotifySettings = Field(default_factory=JarvisNotifySettings)
     #: M90 §3: proposals (jarvis/proposals.py).

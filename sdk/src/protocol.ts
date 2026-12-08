@@ -401,6 +401,17 @@ export interface ApprovalListResult {
     folder?: string | null;
     /** Why this is asked whatever the mode (1.24.0): 'agent-switch' for a call in the rest of a turn session.setAgent {guardTurn} guarded. Such an answer is never remembered. */
     guard?: string | null;
+    /** M90 (jarvisPrecedents): Jarvis handed this request to the person with its summary and recommendation (request_escalate). Show it labelled as Jarvis's beside the unchanged request; the person's answer goes to the agent as theirs. Null otherwise. */
+    jarvisRecommendation?: {
+      /** UTC ISO time Jarvis wrote it. */
+      at: string;
+      /** What Jarvis recommends (at most 300 characters). */
+      recommendation: string;
+      /** Jarvis's one-paragraph summary (at most 600 characters). */
+      summary: string;
+      /** Why (at most 300 characters). */
+      why?: string | null;
+    } | null;
     /** 1.68.0 (jobApprovals): the request comes from a run of this scheduled job (a routine), with nobody watching: it is in the shared queue (approval.pending to every surface, the messenger's private chat when one is bound) and waits settings scheduler.approvalTimeoutSec (or the job's approvalTimeoutSec). The card may offer scope 'task': remembered for this job across its runs (JobInfo.grants). Null otherwise. */
     job?: {
       /** The job's id (job.list jobId). */
@@ -432,7 +443,7 @@ export interface ApprovalListResult {
       /** The proposal's id (jarvis.proposal.list), 'pp-…'. */
       id: string;
       /** What the proposal changes. */
-      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request";
+      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request" | "mcp_probe" | "decision_record" | "mcp_action" | "standing_order";
       /** Server-written facts: what changes, where. */
       lines?: string[];
       /** Only a person at this machine confirms it (an app, the TUI or the local web page): a remote web login and a messenger may decline or press 'later' only (jarvis_person_only, details.reason 'local_only'). */
@@ -566,6 +577,17 @@ export interface ApprovalRequestParams {
   folder?: string | null;
   /** Why this is asked whatever the mode (1.24.0): 'agent-switch' for a call in the rest of a turn session.setAgent {guardTurn} guarded. Such an answer is never remembered. */
   guard?: string | null;
+  /** M90 (jarvisPrecedents): Jarvis handed this request to the person with its summary and recommendation (request_escalate). Show it labelled as Jarvis's beside the unchanged request; the person's answer goes to the agent as theirs. Null otherwise. */
+  jarvisRecommendation?: {
+    /** UTC ISO time Jarvis wrote it. */
+    at: string;
+    /** What Jarvis recommends (at most 300 characters). */
+    recommendation: string;
+    /** Jarvis's one-paragraph summary (at most 600 characters). */
+    summary: string;
+    /** Why (at most 300 characters). */
+    why?: string | null;
+  } | null;
   /** 1.68.0 (jobApprovals): the request comes from a run of this scheduled job (a routine), with nobody watching: it is in the shared queue (approval.pending to every surface, the messenger's private chat when one is bound) and waits settings scheduler.approvalTimeoutSec (or the job's approvalTimeoutSec). The card may offer scope 'task': remembered for this job across its runs (JobInfo.grants). Null otherwise. */
   job?: {
     /** The job's id (job.list jobId). */
@@ -597,7 +619,7 @@ export interface ApprovalRequestParams {
     /** The proposal's id (jarvis.proposal.list), 'pp-…'. */
     id: string;
     /** What the proposal changes. */
-    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request";
+    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request" | "mcp_probe" | "decision_record" | "mcp_action" | "standing_order";
     /** Server-written facts: what changes, where. */
     lines?: string[];
     /** Only a person at this machine confirms it (an app, the TUI or the local web page): a remote web login and a messenger may decline or press 'later' only (jarvis_person_only, details.reason 'local_only'). */
@@ -725,6 +747,15 @@ export interface ApprovalRespondParams {
   reason?: string;
   /** 1.56.0: the remote sign-in password again, to allow Jarvis's delegation_set proposal from a remote web login while settings jarvis.delegation.remoteGrant is on (session or project scope, no guarded classes, at most 24 h). Checked like a sign-in and counted with its failures; never stored, logged or echoed. Ignored on every other answer. */
   reauth?: string | null;
+  /** M90 (jarvisPrecedents): 'Remember this for similar requests' — the person's answer also becomes a decision record (jarvis.decisions.list) Jarvis may cite for the same request later. Independent of scope (which stores an allow rule). */
+  remember?: {
+    /** UTC ISO expiry, at most 180 days ahead; null: 30 days (or never with never). */
+    expiresAt?: string | null;
+    /** No expiry, chosen explicitly by the person. */
+    never?: boolean;
+    /** session (this session), project (this project) or global (everywhere). */
+    scope?: "session" | "project" | "global";
+  } | null;
   /** Request being answered. */
   requestId: string;
   /** How long the decision applies. From a remote web login (and a connector) an allow never stores a rule (1.55.0): 'project', 'always' and 'site' are applied as 'session'; the result's scope and approval.resolved say what applied. */
@@ -3394,6 +3425,261 @@ export interface IntegrationUninstallResult {
   })[];
 }
 
+/** `jarvis.agenda.close` params. Mark an agenda item done with an optional outcome. Local person only (jarvisAgenda). */
+export interface JarvisAgendaCloseParams {
+  id: string;
+  outcome?: string | null;
+}
+
+/** `jarvis.agenda.close` result. */
+export interface JarvisAgendaCloseResult {
+  action?: "follow_up" | "ask_agent" | "ask_person" | "watch" | "report" | "digest" | "remind" | "prepare" | "person_task" | "run" | "propose";
+  actionable?: boolean;
+  createdAt: string;
+  createdBy: "person" | "jarvis";
+  detail?: string;
+  dueAt?: string | null;
+  editedAt: string;
+  editedBy: "person" | "jarvis";
+  history?: ({
+    /** When the change was recorded, in UTC. */
+    at: string;
+    by: "person" | "jarvis";
+    /** Related ledger records. */
+    ledgerIds?: string[];
+    /** A check, note or outcome. */
+    note?: string | null;
+    operation: "create" | "update" | "close";
+    /** The status after the change. */
+    status: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+  })[];
+  id: string;
+  jobId?: string | null;
+  kind?: "project" | "calendar" | "mail" | "news" | "recurring" | "mcp" | "other";
+  nextCheckAt?: string | null;
+  /** The associated project is hidden from Jarvis. */
+  paused?: boolean;
+  /** Canonical project root. */
+  project?: string | null;
+  sessionId?: string | null;
+  source: "person" | "jarvis" | "loop" | "request" | "briefing" | "schedule" | "calendar" | "mail" | "news" | "mcp";
+  status?: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+  title: string;
+  /** Server-selected tool profile. */
+  tools?: string;
+  watch?: Record<string, unknown> | null;
+}
+
+/** `jarvis.agenda.create` params. Create a person-owned agenda item. Local person only (jarvisAgenda). */
+export interface JarvisAgendaCreateParams {
+  action?: "follow_up" | "ask_agent" | "ask_person" | "watch" | "report" | "digest" | "remind" | "prepare" | "person_task" | "run" | "propose";
+  actionable?: boolean;
+  /** Clipped to 2,000 characters. */
+  detail?: string;
+  dueAt?: string | null;
+  jobId?: string | null;
+  kind?: "project" | "calendar" | "mail" | "news" | "recurring" | "mcp" | "other";
+  ledgerIds?: string[];
+  nextCheckAt?: string | null;
+  note?: string | null;
+  /** Project root, name or alias. */
+  project?: string | null;
+  sessionId?: string | null;
+  /** Clipped to 160 characters. */
+  title: string;
+  watch?: Record<string, unknown> | null;
+}
+
+/** `jarvis.agenda.create` result. */
+export interface JarvisAgendaCreateResult {
+  action?: "follow_up" | "ask_agent" | "ask_person" | "watch" | "report" | "digest" | "remind" | "prepare" | "person_task" | "run" | "propose";
+  actionable?: boolean;
+  createdAt: string;
+  createdBy: "person" | "jarvis";
+  detail?: string;
+  dueAt?: string | null;
+  editedAt: string;
+  editedBy: "person" | "jarvis";
+  history?: ({
+    /** When the change was recorded, in UTC. */
+    at: string;
+    by: "person" | "jarvis";
+    /** Related ledger records. */
+    ledgerIds?: string[];
+    /** A check, note or outcome. */
+    note?: string | null;
+    operation: "create" | "update" | "close";
+    /** The status after the change. */
+    status: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+  })[];
+  id: string;
+  jobId?: string | null;
+  kind?: "project" | "calendar" | "mail" | "news" | "recurring" | "mcp" | "other";
+  nextCheckAt?: string | null;
+  /** The associated project is hidden from Jarvis. */
+  paused?: boolean;
+  /** Canonical project root. */
+  project?: string | null;
+  sessionId?: string | null;
+  source: "person" | "jarvis" | "loop" | "request" | "briefing" | "schedule" | "calendar" | "mail" | "news" | "mcp";
+  status?: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+  title: string;
+  /** Server-selected tool profile. */
+  tools?: string;
+  watch?: Record<string, unknown> | null;
+}
+
+/** `jarvis.agenda.get` params. Get one agenda item and its history. People only, a remote web login too (jarvisAgenda). */
+export interface JarvisAgendaGetParams {
+  id: string;
+}
+
+/** `jarvis.agenda.get` result. */
+export interface JarvisAgendaGetResult {
+  action?: "follow_up" | "ask_agent" | "ask_person" | "watch" | "report" | "digest" | "remind" | "prepare" | "person_task" | "run" | "propose";
+  actionable?: boolean;
+  createdAt: string;
+  createdBy: "person" | "jarvis";
+  detail?: string;
+  dueAt?: string | null;
+  editedAt: string;
+  editedBy: "person" | "jarvis";
+  history?: ({
+    /** When the change was recorded, in UTC. */
+    at: string;
+    by: "person" | "jarvis";
+    /** Related ledger records. */
+    ledgerIds?: string[];
+    /** A check, note or outcome. */
+    note?: string | null;
+    operation: "create" | "update" | "close";
+    /** The status after the change. */
+    status: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+  })[];
+  id: string;
+  jobId?: string | null;
+  kind?: "project" | "calendar" | "mail" | "news" | "recurring" | "mcp" | "other";
+  nextCheckAt?: string | null;
+  /** The associated project is hidden from Jarvis. */
+  paused?: boolean;
+  /** Canonical project root. */
+  project?: string | null;
+  sessionId?: string | null;
+  source: "person" | "jarvis" | "loop" | "request" | "briefing" | "schedule" | "calendar" | "mail" | "news" | "mcp";
+  status?: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+  title: string;
+  /** Server-selected tool profile. */
+  tools?: string;
+  watch?: Record<string, unknown> | null;
+}
+
+/** `jarvis.agenda.list` params. List agenda items, including paused items. People only, a remote web login too (jarvisAgenda). */
+export interface JarvisAgendaListParams {
+  kind?: "project" | "calendar" | "mail" | "news" | "recurring" | "mcp" | "other" | null;
+  /** Project root, name or alias. */
+  project?: string | null;
+  status?: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped" | null;
+}
+
+/** `jarvis.agenda.list` result. */
+export interface JarvisAgendaListResult {
+  items: ({
+    action?: "follow_up" | "ask_agent" | "ask_person" | "watch" | "report" | "digest" | "remind" | "prepare" | "person_task" | "run" | "propose";
+    actionable?: boolean;
+    createdAt: string;
+    createdBy: "person" | "jarvis";
+    detail?: string;
+    dueAt?: string | null;
+    editedAt: string;
+    editedBy: "person" | "jarvis";
+    history?: ({
+      /** When the change was recorded, in UTC. */
+      at: string;
+      by: "person" | "jarvis";
+      /** Related ledger records. */
+      ledgerIds?: string[];
+      /** A check, note or outcome. */
+      note?: string | null;
+      operation: "create" | "update" | "close";
+      /** The status after the change. */
+      status: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+    })[];
+    id: string;
+    jobId?: string | null;
+    kind?: "project" | "calendar" | "mail" | "news" | "recurring" | "mcp" | "other";
+    nextCheckAt?: string | null;
+    /** The associated project is hidden from Jarvis. */
+    paused?: boolean;
+    /** Canonical project root. */
+    project?: string | null;
+    sessionId?: string | null;
+    source: "person" | "jarvis" | "loop" | "request" | "briefing" | "schedule" | "calendar" | "mail" | "news" | "mcp";
+    status?: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+    title: string;
+    /** Server-selected tool profile. */
+    tools?: string;
+    watch?: Record<string, unknown> | null;
+  })[];
+}
+
+/** `jarvis.agenda.update` params. Edit an agenda item or append a note. Local person only (jarvisAgenda). */
+export interface JarvisAgendaUpdateParams {
+  action?: "follow_up" | "ask_agent" | "ask_person" | "watch" | "report" | "digest" | "remind" | "prepare" | "person_task" | "run" | "propose" | null;
+  actionable?: boolean | null;
+  detail?: string | null;
+  dueAt?: string | null;
+  id: string;
+  jobId?: string | null;
+  kind?: "project" | "calendar" | "mail" | "news" | "recurring" | "mcp" | "other" | null;
+  ledgerIds?: string[];
+  nextCheckAt?: string | null;
+  note?: string | null;
+  project?: string | null;
+  sessionId?: string | null;
+  status?: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped" | null;
+  title?: string | null;
+  watch?: Record<string, unknown> | null;
+}
+
+/** `jarvis.agenda.update` result. */
+export interface JarvisAgendaUpdateResult {
+  action?: "follow_up" | "ask_agent" | "ask_person" | "watch" | "report" | "digest" | "remind" | "prepare" | "person_task" | "run" | "propose";
+  actionable?: boolean;
+  createdAt: string;
+  createdBy: "person" | "jarvis";
+  detail?: string;
+  dueAt?: string | null;
+  editedAt: string;
+  editedBy: "person" | "jarvis";
+  history?: ({
+    /** When the change was recorded, in UTC. */
+    at: string;
+    by: "person" | "jarvis";
+    /** Related ledger records. */
+    ledgerIds?: string[];
+    /** A check, note or outcome. */
+    note?: string | null;
+    operation: "create" | "update" | "close";
+    /** The status after the change. */
+    status: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+  })[];
+  id: string;
+  jobId?: string | null;
+  kind?: "project" | "calendar" | "mail" | "news" | "recurring" | "mcp" | "other";
+  nextCheckAt?: string | null;
+  /** The associated project is hidden from Jarvis. */
+  paused?: boolean;
+  /** Canonical project root. */
+  project?: string | null;
+  sessionId?: string | null;
+  source: "person" | "jarvis" | "loop" | "request" | "briefing" | "schedule" | "calendar" | "mail" | "news" | "mcp";
+  status?: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+  title: string;
+  /** Server-selected tool profile. */
+  tools?: string;
+  watch?: Record<string, unknown> | null;
+}
+
 /** `jarvis.briefing.get` params. Jarvis mode (1.53.0, WP8): the periodic briefing's settings and next run. */
 export type JarvisBriefingGetParams = Record<string, unknown>;
 
@@ -3609,12 +3895,375 @@ export interface JarvisBrowserStopResult {
   version?: string | null;
 }
 
+/** `jarvis.decision.correct` params. 'Correct this' on one of Jarvis's direct answers: the correction goes to the agent (steered, or as a new turn), is ledgered, Jarvis is told and learns; a cited record is revoked, narrowed or kept, and disabled after two corrections. People only (jarvisPrecedents). */
+export interface JarvisDecisionCorrectParams {
+  /** The ledger id of Jarvis's direct answer ('jl-…'). */
+  ledgerId: string;
+  /** When the answer cited a decision record: revoke it, narrow it (its scope one step: global -> this project, project -> this session) or keep it (this case was different). Left out: the result asks (askPrecedent). */
+  precedentAction?: "revoke" | "narrow" | "keep" | null;
+  /** The person's correction (at most 2,000 characters); sent to the agent. */
+  text: string;
+}
+
+/** `jarvis.decision.correct` result. */
+export interface JarvisDecisionCorrectResult {
+  /** The answer cited a record and no precedentAction was given: ask the person to revoke, narrow or keep it (jarvis.decisions.revoke/update). */
+  askPrecedent?: boolean;
+  /** The correction's ledger id. */
+  correctionId: string;
+  /** steered into the running turn, started a turn, or none (session gone). */
+  delivered: "steered" | "started" | "none";
+  /** The cited record as it stands after the correction. */
+  precedent?: {
+    /** Two corrections disable it. */
+    corrections?: number;
+    createdAt: string;
+    /** Past expiresAt: it matches nothing. */
+    expired?: boolean;
+    /** UTC ISO; null: never. */
+    expiresAt?: string | null;
+    /** 'dr-…'. */
+    id: string;
+    kind: "question" | "approval";
+    lastUsedAt?: string | null;
+    /** What a decision record matches; the server checks it on structured fields only (M90 §18.6). Question fields for kind 'question', approval fields for 'approval'. */
+    match: {
+      /** Question: the recorded answer; Jarvis's must equal it. */
+      answers?: ({
+        /** Labels the human picked, in the order offered. */
+        selected?: string[];
+        /** Free text, for 'Other' or no options. */
+        text?: string | null;
+      })[] | null;
+      /** Approval: the engine's verdict class (never a guarded or 'never' one). */
+      classification?: "risky" | null;
+      /** Approval: this exact command. */
+      command?: string | null;
+      /** Approval: commands starting with this prefix and a space (a plain command line: no ; & | ` $ < > or newline after it). */
+      commandPrefix?: string | null;
+      /** Approval: the recorded decision; Jarvis's must equal it. */
+      decision?: "allow" | "deny" | null;
+      /** Question: hash of the normalised questions and option sets. */
+      fingerprint?: string | null;
+      /** Question: each question's normalised option labels. */
+      options?: string[][] | null;
+      /** Approval: this path, or anything under it (inside the scope's project). */
+      path?: string | null;
+      /** Question: the normalised question texts, in order. */
+      questions?: string[] | null;
+      /** Question: also match a re-worded question (token Jaccard >= 0.7 per question) with the identical option sets. */
+      similar?: boolean;
+      /** Approval: the tool name. */
+      tool?: string | null;
+    };
+    scope: "session" | "project" | "global";
+    /** Where a decision record came from: always a person's own act. */
+    source: {
+      /** UTC ISO time it was created. */
+      at: string;
+      /** The person's surface that created it. */
+      by: string;
+      /** proposal: the person's human-turn message (turn) id. */
+      messageRef?: string | null;
+      proposalId?: string | null;
+      requestId?: string | null;
+      /** answer: a relayed request answered with 'remember'; proposal: a confirmed decision_record proposal quoting the person's message. */
+      type: "answer" | "proposal";
+    };
+    state?: "active" | "revoked" | "disabled";
+    stateAt?: string | null;
+    stateBy?: string | null;
+    /** The person's decision in the person's own words. */
+    statement: string;
+    /** session: the session id; project: the project root. */
+    target?: string | null;
+    uses?: number;
+  } | null;
+}
+
+/** `jarvis.decisions.list` params. The person's decision records (precedents Jarvis may cite) and Jarvis's direct-answer accuracy over 30 days. People only, a remote web login too (jarvisPrecedents). */
+export interface JarvisDecisionsListParams {
+  /** Only this scope. */
+  scope?: "session" | "project" | "global" | null;
+  /** Only records in this state. */
+  state?: "active" | "revoked" | "disabled" | null;
+}
+
+/** `jarvis.decisions.list` result. */
+export interface JarvisDecisionsListResult {
+  /** Newest first. */
+  records?: ({
+    /** Two corrections disable it. */
+    corrections?: number;
+    createdAt: string;
+    /** Past expiresAt: it matches nothing. */
+    expired?: boolean;
+    /** UTC ISO; null: never. */
+    expiresAt?: string | null;
+    /** 'dr-…'. */
+    id: string;
+    kind: "question" | "approval";
+    lastUsedAt?: string | null;
+    /** What a decision record matches; the server checks it on structured fields only (M90 §18.6). Question fields for kind 'question', approval fields for 'approval'. */
+    match: {
+      /** Question: the recorded answer; Jarvis's must equal it. */
+      answers?: ({
+        /** Labels the human picked, in the order offered. */
+        selected?: string[];
+        /** Free text, for 'Other' or no options. */
+        text?: string | null;
+      })[] | null;
+      /** Approval: the engine's verdict class (never a guarded or 'never' one). */
+      classification?: "risky" | null;
+      /** Approval: this exact command. */
+      command?: string | null;
+      /** Approval: commands starting with this prefix and a space (a plain command line: no ; & | ` $ < > or newline after it). */
+      commandPrefix?: string | null;
+      /** Approval: the recorded decision; Jarvis's must equal it. */
+      decision?: "allow" | "deny" | null;
+      /** Question: hash of the normalised questions and option sets. */
+      fingerprint?: string | null;
+      /** Question: each question's normalised option labels. */
+      options?: string[][] | null;
+      /** Approval: this path, or anything under it (inside the scope's project). */
+      path?: string | null;
+      /** Question: the normalised question texts, in order. */
+      questions?: string[] | null;
+      /** Question: also match a re-worded question (token Jaccard >= 0.7 per question) with the identical option sets. */
+      similar?: boolean;
+      /** Approval: the tool name. */
+      tool?: string | null;
+    };
+    scope: "session" | "project" | "global";
+    /** Where a decision record came from: always a person's own act. */
+    source: {
+      /** UTC ISO time it was created. */
+      at: string;
+      /** The person's surface that created it. */
+      by: string;
+      /** proposal: the person's human-turn message (turn) id. */
+      messageRef?: string | null;
+      proposalId?: string | null;
+      requestId?: string | null;
+      /** answer: a relayed request answered with 'remember'; proposal: a confirmed decision_record proposal quoting the person's message. */
+      type: "answer" | "proposal";
+    };
+    state?: "active" | "revoked" | "disabled";
+    stateAt?: string | null;
+    stateBy?: string | null;
+    /** The person's decision in the person's own words. */
+    statement: string;
+    /** session: the session id; project: the project root. */
+    target?: string | null;
+    uses?: number;
+  })[];
+  /** Jarvis's direct-answer accuracy (M90 §18.7): answers without a correction / all. */
+  stats: {
+    /** (answers - corrected) / answers; null with no answers. */
+    accuracy?: number | null;
+    answers: number;
+    /** 'approval' and 'question'. */
+    byKind?: Record<string, {
+      /** Direct answers by Jarvis (approvals and questions). */
+      answers: number;
+      /** Of those, how many the person corrected. */
+      corrected: number;
+    }>;
+    corrected: number;
+    /** The window, in days (30). */
+    days: number;
+    /** Answers that cited a record. */
+    precedentAnswers?: number;
+  };
+}
+
+/** `jarvis.decisions.revoke` params. Revoke a decision record: Jarvis may no longer cite it. People only (jarvisPrecedents). */
+export interface JarvisDecisionsRevokeParams {
+  /** The record ('dr-…'). */
+  id: string;
+}
+
+/** `jarvis.decisions.revoke` result. */
+export interface JarvisDecisionsRevokeResult {
+  /** Two corrections disable it. */
+  corrections?: number;
+  createdAt: string;
+  /** Past expiresAt: it matches nothing. */
+  expired?: boolean;
+  /** UTC ISO; null: never. */
+  expiresAt?: string | null;
+  /** 'dr-…'. */
+  id: string;
+  kind: "question" | "approval";
+  lastUsedAt?: string | null;
+  /** What a decision record matches; the server checks it on structured fields only (M90 §18.6). Question fields for kind 'question', approval fields for 'approval'. */
+  match: {
+    /** Question: the recorded answer; Jarvis's must equal it. */
+    answers?: ({
+      /** Labels the human picked, in the order offered. */
+      selected?: string[];
+      /** Free text, for 'Other' or no options. */
+      text?: string | null;
+    })[] | null;
+    /** Approval: the engine's verdict class (never a guarded or 'never' one). */
+    classification?: "risky" | null;
+    /** Approval: this exact command. */
+    command?: string | null;
+    /** Approval: commands starting with this prefix and a space (a plain command line: no ; & | ` $ < > or newline after it). */
+    commandPrefix?: string | null;
+    /** Approval: the recorded decision; Jarvis's must equal it. */
+    decision?: "allow" | "deny" | null;
+    /** Question: hash of the normalised questions and option sets. */
+    fingerprint?: string | null;
+    /** Question: each question's normalised option labels. */
+    options?: string[][] | null;
+    /** Approval: this path, or anything under it (inside the scope's project). */
+    path?: string | null;
+    /** Question: the normalised question texts, in order. */
+    questions?: string[] | null;
+    /** Question: also match a re-worded question (token Jaccard >= 0.7 per question) with the identical option sets. */
+    similar?: boolean;
+    /** Approval: the tool name. */
+    tool?: string | null;
+  };
+  scope: "session" | "project" | "global";
+  /** Where a decision record came from: always a person's own act. */
+  source: {
+    /** UTC ISO time it was created. */
+    at: string;
+    /** The person's surface that created it. */
+    by: string;
+    /** proposal: the person's human-turn message (turn) id. */
+    messageRef?: string | null;
+    proposalId?: string | null;
+    requestId?: string | null;
+    /** answer: a relayed request answered with 'remember'; proposal: a confirmed decision_record proposal quoting the person's message. */
+    type: "answer" | "proposal";
+  };
+  state?: "active" | "revoked" | "disabled";
+  stateAt?: string | null;
+  stateBy?: string | null;
+  /** The person's decision in the person's own words. */
+  statement: string;
+  /** session: the session id; project: the project root. */
+  target?: string | null;
+  uses?: number;
+}
+
+/** `jarvis.decisions.update` params. Narrow a decision record (scope, expiry, match); widening is a new record. People only; a 'global' record a local person only (jarvisPrecedents). */
+export interface JarvisDecisionsUpdateParams {
+  /** An earlier expiry (UTC ISO); never later than the current one. */
+  expiresAt?: string | null;
+  id: string;
+  /** A tighter match: similar off, a commandPrefix replaced by an exact command it covers, a path under the old one. Fields left out keep their value. */
+  match?: {
+    /** Question: the recorded answer; Jarvis's must equal it. */
+    answers?: ({
+      /** Labels the human picked, in the order offered. */
+      selected?: string[];
+      /** Free text, for 'Other' or no options. */
+      text?: string | null;
+    })[] | null;
+    /** Approval: the engine's verdict class (never a guarded or 'never' one). */
+    classification?: "risky" | null;
+    /** Approval: this exact command. */
+    command?: string | null;
+    /** Approval: commands starting with this prefix and a space (a plain command line: no ; & | ` $ < > or newline after it). */
+    commandPrefix?: string | null;
+    /** Approval: the recorded decision; Jarvis's must equal it. */
+    decision?: "allow" | "deny" | null;
+    /** Question: hash of the normalised questions and option sets. */
+    fingerprint?: string | null;
+    /** Question: each question's normalised option labels. */
+    options?: string[][] | null;
+    /** Approval: this path, or anything under it (inside the scope's project). */
+    path?: string | null;
+    /** Question: the normalised question texts, in order. */
+    questions?: string[] | null;
+    /** Question: also match a re-worded question (token Jaccard >= 0.7 per question) with the identical option sets. */
+    similar?: boolean;
+    /** Approval: the tool name. */
+    tool?: string | null;
+  } | null;
+  /** A narrower scope: global -> project -> session. */
+  scope?: "session" | "project" | "global" | null;
+  /** With scope: the project root (inside the old project) or the session id. */
+  target?: string | null;
+}
+
+/** `jarvis.decisions.update` result. */
+export interface JarvisDecisionsUpdateResult {
+  /** Two corrections disable it. */
+  corrections?: number;
+  createdAt: string;
+  /** Past expiresAt: it matches nothing. */
+  expired?: boolean;
+  /** UTC ISO; null: never. */
+  expiresAt?: string | null;
+  /** 'dr-…'. */
+  id: string;
+  kind: "question" | "approval";
+  lastUsedAt?: string | null;
+  /** What a decision record matches; the server checks it on structured fields only (M90 §18.6). Question fields for kind 'question', approval fields for 'approval'. */
+  match: {
+    /** Question: the recorded answer; Jarvis's must equal it. */
+    answers?: ({
+      /** Labels the human picked, in the order offered. */
+      selected?: string[];
+      /** Free text, for 'Other' or no options. */
+      text?: string | null;
+    })[] | null;
+    /** Approval: the engine's verdict class (never a guarded or 'never' one). */
+    classification?: "risky" | null;
+    /** Approval: this exact command. */
+    command?: string | null;
+    /** Approval: commands starting with this prefix and a space (a plain command line: no ; & | ` $ < > or newline after it). */
+    commandPrefix?: string | null;
+    /** Approval: the recorded decision; Jarvis's must equal it. */
+    decision?: "allow" | "deny" | null;
+    /** Question: hash of the normalised questions and option sets. */
+    fingerprint?: string | null;
+    /** Question: each question's normalised option labels. */
+    options?: string[][] | null;
+    /** Approval: this path, or anything under it (inside the scope's project). */
+    path?: string | null;
+    /** Question: the normalised question texts, in order. */
+    questions?: string[] | null;
+    /** Question: also match a re-worded question (token Jaccard >= 0.7 per question) with the identical option sets. */
+    similar?: boolean;
+    /** Approval: the tool name. */
+    tool?: string | null;
+  };
+  scope: "session" | "project" | "global";
+  /** Where a decision record came from: always a person's own act. */
+  source: {
+    /** UTC ISO time it was created. */
+    at: string;
+    /** The person's surface that created it. */
+    by: string;
+    /** proposal: the person's human-turn message (turn) id. */
+    messageRef?: string | null;
+    proposalId?: string | null;
+    requestId?: string | null;
+    /** answer: a relayed request answered with 'remember'; proposal: a confirmed decision_record proposal quoting the person's message. */
+    type: "answer" | "proposal";
+  };
+  state?: "active" | "revoked" | "disabled";
+  stateAt?: string | null;
+  stateBy?: string | null;
+  /** The person's decision in the person's own words. */
+  statement: string;
+  /** session: the session id; project: the project root. */
+  target?: string | null;
+  uses?: number;
+}
+
 /** `jarvis.delegation.list` params. Jarvis mode (1.53.0, WP2): delegation grants in force. */
 export interface JarvisDelegationListParams {
   /** Also list expired and revoked grants. */
   includeExpired?: boolean;
   /** Only this scope. */
-  scope?: "global" | "project" | "session" | null;
+  scope?: "session" | "project" | "global" | null;
   /** Only grants for this project root or session. */
   target?: string | null;
 }
@@ -3863,8 +4512,8 @@ export interface JarvisEscalationsListResult {
     id: string;
     /** How prominently to show it: in-app badge always, OS notification from normal (jarvis.notify.os), messenger from high (jarvis.notify.messenger). */
     importance?: "low" | "normal" | "high" | "urgent";
-    /** 1.55.0 (additive): 'tamper' when something outside snowpea changed Jarvis's delegation rules on disk and snowpea kept its own (reason stays 'error'); a machine-readable marker so clients need not match the wording. Absent from the event otherwise (null in jarvis.escalations.list rows). */
-    kind?: "tamper" | null;
+    /** 1.55.0 (additive): 'tamper' when something outside snowpea changed Jarvis's delegation rules on disk and snowpea kept its own (reason stays 'error'); a machine-readable marker so clients need not match the wording. Absent from the event otherwise (null in jarvis.escalations.list rows). M90 (jarvisLoop): 'loop' for what Jarvis's periodic review tells the person (a loop_report, a catch-up after quiet hours, a review that keeps failing); open the Loop tab. */
+    kind?: "tamper" | "loop" | null;
     /** Its project root. */
     project?: string | null;
     /** guarded/risky/never: an approval the engine routed to the person ('never': never delegable, the person may still allow it); question: a question routed to the person; finished/error/stalled: a turn ended that way in a fully delegated session; budget: Jarvis is out of allowance; jarvis: Jarvis chose to ask the person. */
@@ -3936,6 +4585,19 @@ export interface JarvisLedgerResult {
   entries?: ({
     /** Engine verdict for an approval. 'never' means never delegable: always the person's to answer (they may still allow it), not blocked. */
     classification?: "safe" | "risky" | "guarded" | "never" | null;
+    /** M90: a direct answer by Jarvis (an approval or question it decided): offer 'Correct this' (jarvis.decision.correct). Null otherwise. */
+    correctable?: boolean | null;
+    /** M90: the person's latest correction of it, when one. */
+    correction?: {
+      /** UTC ISO time. */
+      at: string;
+      /** The person's surface. */
+      by: string;
+      /** The correction's ledger id. */
+      id: string;
+      /** What the person did with the cited decision record, if any. */
+      precedentAction?: "revoke" | "narrow" | "keep" | null;
+    } | null;
     /** jarvis (the model, within the engine's options), person, or auto (the engine alone). */
     decidedBy: "jarvis" | "person" | "auto";
     /** 'allow' or 'deny' for an approval; null for other kinds. */
@@ -3957,6 +4619,8 @@ export interface JarvisLedgerResult {
     importance?: "low" | "normal" | "high" | "urgent";
     /** approval or question answered; continue (a stopped or incomplete turn was resumed); prompt or interrupt sent to the session; escalate (handed to the person); unrestricted (an external session was created, opened or switched to mode 'unrestricted' or, since 1.56.0, another personOnly native mode named in summary — always decidedBy 'person', with external and project). */
     kind: "approval" | "question" | "continue" | "prompt" | "interrupt" | "escalate" | "unrestricted";
+    /** M90 (jarvisPrecedents): the decision record ('dr-…') Jarvis cited and the server matched; null when none was cited. */
+    precedentId?: string | null;
     /** Project root of that session. */
     project?: string | null;
     /** True on a 'risky' approval the engine judged read-only but would not allow alone (rule 'exec:read-like', 1.53.0): a read-only git form at the project's top level, an inspection from an external CLI's shell, or one with a glob, a recursive or symlink-following option or an expansion. Jarvis decides these at either level, once. */
@@ -3975,9 +4639,200 @@ export interface JarvisLedgerResult {
     tool?: string | null;
     /** UTC ISO time it was decided. */
     ts: string;
+    /** M90: Jarvis's reason for citing the precedent. */
+    why?: string | null;
   })[];
   /** Cursor for the next page; null at the end. */
   nextBefore?: string | null;
+}
+
+/** `jarvis.loop.pause` params. Pause the periodic review until a time, or until resumed. People only (jarvisLoop). */
+export interface JarvisLoopPauseParams {
+  /** UTC ISO time the pause ends; null = until resumed. */
+  until?: string | null;
+}
+
+/** `jarvis.loop.pause` result. */
+export interface JarvisLoopPauseResult {
+  /** How many times quiet ticks doubled the interval; 0 = none. */
+  backoff: number;
+  /** jarvis.loop.enabled, and Jarvis mode is running. */
+  enabled: boolean;
+  /** The interval now, after any backoff. */
+  intervalMinutes: number;
+  lastReport?: {
+    /** UTC ISO time it was written. */
+    at: string;
+    /** Held by quiet hours; sent in one catch-up summary after them. */
+    held?: boolean;
+    /** lr-… id. */
+    id: string;
+    /** low: stored only (Loop tab); normal: in-app and the next briefing; high and urgent: also OS notifications and the messenger. Only urgent passes quiet hours. */
+    importance: "low" | "normal" | "high" | "urgent";
+    /** The review's report file in Jarvis's folder, when written. */
+    path?: string | null;
+    /** Jarvis's words for the person (at most 2,000 characters). */
+    text: string;
+  } | null;
+  lastTickAt?: string | null;
+  nextTickAt?: string | null;
+  /** Paused by a person (jarvis.loop.pause). */
+  paused: boolean;
+  /** When the pause ends by itself; null with paused = until resumed. */
+  pausedUntil?: string | null;
+  quietHours?: {
+    /** Quiet hours are on right now. */
+    active: boolean;
+    /** Days they start on; null is all. */
+    days?: string[] | null;
+    /** HH:MM; before start means past midnight. */
+    end: string;
+    /** HH:MM. */
+    start: string;
+    /** IANA zone; null is the daemon's. */
+    timezone?: string | null;
+  } | null;
+  /** The loop's share of the daily tokens is spent: ticks are table-only today. */
+  tokenShareSpent?: boolean;
+  /** Tokens the loop's review wakes used today. */
+  tokensToday: number;
+}
+
+/** `jarvis.loop.reports` params. A page of the review's reports, newest first. People only (jarvisLoop). */
+export interface JarvisLoopReportsParams {
+  /** Only reports older than this time. */
+  before?: string | null;
+  limit?: number;
+}
+
+/** `jarvis.loop.reports` result. */
+export interface JarvisLoopReportsResult {
+  /** Older reports exist. */
+  more?: boolean;
+  /** Newest first. */
+  reports: ({
+    /** UTC ISO time it was written. */
+    at: string;
+    /** Held by quiet hours; sent in one catch-up summary after them. */
+    held?: boolean;
+    /** lr-… id. */
+    id: string;
+    /** low: stored only (Loop tab); normal: in-app and the next briefing; high and urgent: also OS notifications and the messenger. Only urgent passes quiet hours. */
+    importance: "low" | "normal" | "high" | "urgent";
+    /** The review's report file in Jarvis's folder, when written. */
+    path?: string | null;
+    /** Jarvis's words for the person (at most 2,000 characters). */
+    text: string;
+  })[];
+}
+
+/** `jarvis.loop.resume` params. End a pause of the periodic review. People only (jarvisLoop). */
+export type JarvisLoopResumeParams = Record<string, unknown>;
+
+/** `jarvis.loop.resume` result. */
+export interface JarvisLoopResumeResult {
+  /** How many times quiet ticks doubled the interval; 0 = none. */
+  backoff: number;
+  /** jarvis.loop.enabled, and Jarvis mode is running. */
+  enabled: boolean;
+  /** The interval now, after any backoff. */
+  intervalMinutes: number;
+  lastReport?: {
+    /** UTC ISO time it was written. */
+    at: string;
+    /** Held by quiet hours; sent in one catch-up summary after them. */
+    held?: boolean;
+    /** lr-… id. */
+    id: string;
+    /** low: stored only (Loop tab); normal: in-app and the next briefing; high and urgent: also OS notifications and the messenger. Only urgent passes quiet hours. */
+    importance: "low" | "normal" | "high" | "urgent";
+    /** The review's report file in Jarvis's folder, when written. */
+    path?: string | null;
+    /** Jarvis's words for the person (at most 2,000 characters). */
+    text: string;
+  } | null;
+  lastTickAt?: string | null;
+  nextTickAt?: string | null;
+  /** Paused by a person (jarvis.loop.pause). */
+  paused: boolean;
+  /** When the pause ends by itself; null with paused = until resumed. */
+  pausedUntil?: string | null;
+  quietHours?: {
+    /** Quiet hours are on right now. */
+    active: boolean;
+    /** Days they start on; null is all. */
+    days?: string[] | null;
+    /** HH:MM; before start means past midnight. */
+    end: string;
+    /** HH:MM. */
+    start: string;
+    /** IANA zone; null is the daemon's. */
+    timezone?: string | null;
+  } | null;
+  /** The loop's share of the daily tokens is spent: ticks are table-only today. */
+  tokenShareSpent?: boolean;
+  /** Tokens the loop's review wakes used today. */
+  tokensToday: number;
+}
+
+/** `jarvis.loop.run` params. Run a review tick now ('check now'), also while paused. A tick with nothing changed or due stays quiet (no model call). People only (jarvisLoop). */
+export type JarvisLoopRunParams = Record<string, unknown>;
+
+/** `jarvis.loop.run` result. */
+export interface JarvisLoopRunResult {
+  /** Why not, when started is false. */
+  reason?: string | null;
+  /** A tick runs now (or right after the one running). */
+  started: boolean;
+}
+
+/** `jarvis.loop.status` params. Jarvis's periodic review: on, paused, last and next tick, backoff, quiet hours, tokens today, the last report. People only, a remote web login too (jarvisLoop). */
+export type JarvisLoopStatusParams = Record<string, unknown>;
+
+/** `jarvis.loop.status` result. */
+export interface JarvisLoopStatusResult {
+  /** How many times quiet ticks doubled the interval; 0 = none. */
+  backoff: number;
+  /** jarvis.loop.enabled, and Jarvis mode is running. */
+  enabled: boolean;
+  /** The interval now, after any backoff. */
+  intervalMinutes: number;
+  lastReport?: {
+    /** UTC ISO time it was written. */
+    at: string;
+    /** Held by quiet hours; sent in one catch-up summary after them. */
+    held?: boolean;
+    /** lr-… id. */
+    id: string;
+    /** low: stored only (Loop tab); normal: in-app and the next briefing; high and urgent: also OS notifications and the messenger. Only urgent passes quiet hours. */
+    importance: "low" | "normal" | "high" | "urgent";
+    /** The review's report file in Jarvis's folder, when written. */
+    path?: string | null;
+    /** Jarvis's words for the person (at most 2,000 characters). */
+    text: string;
+  } | null;
+  lastTickAt?: string | null;
+  nextTickAt?: string | null;
+  /** Paused by a person (jarvis.loop.pause). */
+  paused: boolean;
+  /** When the pause ends by itself; null with paused = until resumed. */
+  pausedUntil?: string | null;
+  quietHours?: {
+    /** Quiet hours are on right now. */
+    active: boolean;
+    /** Days they start on; null is all. */
+    days?: string[] | null;
+    /** HH:MM; before start means past midnight. */
+    end: string;
+    /** HH:MM. */
+    start: string;
+    /** IANA zone; null is the daemon's. */
+    timezone?: string | null;
+  } | null;
+  /** The loop's share of the daily tokens is spent: ticks are table-only today. */
+  tokenShareSpent?: boolean;
+  /** Tokens the loop's review wakes used today. */
+  tokensToday: number;
 }
 
 /** `jarvis.onboarding.get` params. Jarvis setup (M90 §2, capability jarvisOnboarding): every step and its state from $SNOWPEA_HOME/jarvis/onboarding.json, with the conditions checked now (a step whose condition holds becomes 'done' by itself). People only; a remote web login too. */
@@ -4070,6 +4925,129 @@ export interface JarvisOnboardingSetResult {
     /** Where the step stands. */
     state: "pending" | "done" | "skipped" | "later";
   }>;
+}
+
+/** `jarvis.orders.list` params. The person's standing orders: what a worker may call without asking, within argument constraints, a daily cap and an expiry. People only, a remote web login too (jarvisStandingOrders). */
+export interface JarvisOrdersListParams {
+  /** Only orders in this state. */
+  state?: "active" | "revoked" | null;
+}
+
+/** `jarvis.orders.list` result. */
+export interface JarvisOrdersListResult {
+  /** Newest first. */
+  orders?: ({
+    /** Argument name -> what it may be. Arguments not named are refused. */
+    constraints: Record<string, {
+      /** Exactly this JSON value. */
+      equals?: unknown;
+      /** A string at most this long. */
+      maxLength?: number | null;
+      /** One of these JSON values. */
+      oneOf?: unknown[] | null;
+      /** The value (a string, or a list of strings; comma-separated addresses too) is only addresses in jarvis.person.addresses (the person's own). */
+      personAddresses?: boolean | null;
+      /** A string starting with this. */
+      prefix?: string | null;
+    }>;
+    createdAt: string;
+    /** Calls allowed per UTC day. */
+    dailyCap: number;
+    expired?: boolean;
+    /** UTC ISO; at most 180 days (default 90). */
+    expiresAt: string;
+    /** 'so-…'. */
+    id: string;
+    /** The agenda item it serves. */
+    itemId?: string | null;
+    /** The scheduler job it serves. */
+    jobId?: string | null;
+    lastUsedAt?: string | null;
+    /** The MCP server whose tools it covers. */
+    server: string;
+    /** Where a decision record came from: always a person's own act. */
+    source: {
+      /** UTC ISO time it was created. */
+      at: string;
+      /** The person's surface that created it. */
+      by: string;
+      /** proposal: the person's human-turn message (turn) id. */
+      messageRef?: string | null;
+      proposalId?: string | null;
+      requestId?: string | null;
+      /** answer: a relayed request answered with 'remember'; proposal: a confirmed decision_record proposal quoting the person's message. */
+      type: "answer" | "proposal";
+    };
+    state?: "active" | "revoked";
+    stateAt?: string | null;
+    stateBy?: string | null;
+    /** The person's words the order was made from. */
+    statement: string;
+    /** The tool names on that server (not prefixed). */
+    tools: string[];
+    uses?: number;
+    usesToday?: number;
+  })[];
+}
+
+/** `jarvis.orders.revoke` params. End a standing order now; its calls go back to the person. People only, a remote web login too (it only takes authority away; jarvisStandingOrders). */
+export interface JarvisOrdersRevokeParams {
+  /** The standing order ('so-…'). */
+  id: string;
+}
+
+/** `jarvis.orders.revoke` result. */
+export interface JarvisOrdersRevokeResult {
+  /** Argument name -> what it may be. Arguments not named are refused. */
+  constraints: Record<string, {
+    /** Exactly this JSON value. */
+    equals?: unknown;
+    /** A string at most this long. */
+    maxLength?: number | null;
+    /** One of these JSON values. */
+    oneOf?: unknown[] | null;
+    /** The value (a string, or a list of strings; comma-separated addresses too) is only addresses in jarvis.person.addresses (the person's own). */
+    personAddresses?: boolean | null;
+    /** A string starting with this. */
+    prefix?: string | null;
+  }>;
+  createdAt: string;
+  /** Calls allowed per UTC day. */
+  dailyCap: number;
+  expired?: boolean;
+  /** UTC ISO; at most 180 days (default 90). */
+  expiresAt: string;
+  /** 'so-…'. */
+  id: string;
+  /** The agenda item it serves. */
+  itemId?: string | null;
+  /** The scheduler job it serves. */
+  jobId?: string | null;
+  lastUsedAt?: string | null;
+  /** The MCP server whose tools it covers. */
+  server: string;
+  /** Where a decision record came from: always a person's own act. */
+  source: {
+    /** UTC ISO time it was created. */
+    at: string;
+    /** The person's surface that created it. */
+    by: string;
+    /** proposal: the person's human-turn message (turn) id. */
+    messageRef?: string | null;
+    proposalId?: string | null;
+    requestId?: string | null;
+    /** answer: a relayed request answered with 'remember'; proposal: a confirmed decision_record proposal quoting the person's message. */
+    type: "answer" | "proposal";
+  };
+  state?: "active" | "revoked";
+  stateAt?: string | null;
+  stateBy?: string | null;
+  /** The person's words the order was made from. */
+  statement: string;
+  /** The tool names on that server (not prefixed). */
+  tools: string[];
+  uses?: number;
+  usesToday?: number;
 }
 
 /** `jarvis.overview` params. Jarvis mode (1.53.0, WP3): one row per supervised session, snowpea and external. Since 1.56.0 (jarvisSessionSwitch) only sessions whose Jarvis switch is on; hiddenCount says how many are not shared. */
@@ -4353,7 +5331,7 @@ export interface JarvisProposalListResult {
     /** 'pp-…'; ApprovalProposal.id. */
     id: string;
     /** What it changes. */
-    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request";
+    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request" | "mcp_probe" | "decision_record" | "mcp_action" | "standing_order";
     /** Made outside the person's own turn (a wake): the proactive rate limits apply. */
     proactive?: boolean;
     /** The approval request carrying the card while it is open. */
@@ -7376,6 +8354,17 @@ export interface QuestionListResult {
       /** The CLI's own session (thread, chat) id. */
       id: string;
     } | null;
+    /** As ApprovalRequest.jarvisRecommendation (M90, jarvisPrecedents). */
+    jarvisRecommendation?: {
+      /** UTC ISO time Jarvis wrote it. */
+      at: string;
+      /** What Jarvis recommends (at most 300 characters). */
+      recommendation: string;
+      /** Jarvis's one-paragraph summary (at most 600 characters). */
+      summary: string;
+      /** Why (at most 300 characters). */
+      why?: string | null;
+    } | null;
     /** What a personOnly question decides (1.54.0): 'mode' for a mode picker. Null for an ordinary question. */
     kind?: "mode" | null;
     /** True when only a person may decide this question (1.54.0): it is personOnly. Clients label it "always asks you". Null otherwise. */
@@ -7423,6 +8412,17 @@ export interface QuestionRequestParams {
     cli: "claude" | "codex" | "agy" | "cursor";
     /** The CLI's own session (thread, chat) id. */
     id: string;
+  } | null;
+  /** As ApprovalRequest.jarvisRecommendation (M90, jarvisPrecedents). */
+  jarvisRecommendation?: {
+    /** UTC ISO time Jarvis wrote it. */
+    at: string;
+    /** What Jarvis recommends (at most 300 characters). */
+    recommendation: string;
+    /** Jarvis's one-paragraph summary (at most 600 characters). */
+    summary: string;
+    /** Why (at most 300 characters). */
+    why?: string | null;
   } | null;
   /** What a personOnly question decides (1.54.0): 'mode' for a mode picker. Null for an ordinary question. */
   kind?: "mode" | null;
@@ -7484,6 +8484,15 @@ export interface QuestionRespondParams {
     /** Free text, for 'Other' or no options. */
     text?: string | null;
   })[];
+  /** M90 (jarvisPrecedents): as ApprovalRespondParams.remember — the answer becomes a decision record Jarvis may cite when the same question comes again. Refused (invalid_params) before answering for an empty answer, a secret question or one that mentions a guarded action. */
+  remember?: {
+    /** UTC ISO expiry, at most 180 days ahead; null: 30 days (or never with never). */
+    expiresAt?: string | null;
+    /** No expiry, chosen explicitly by the person. */
+    never?: boolean;
+    /** session (this session), project (this project) or global (everywhere). */
+    scope?: "session" | "project" | "global";
+  } | null;
   /** Batch being answered. */
   requestId: string;
 }
@@ -12748,6 +13757,17 @@ export interface ApprovalPendingPayload {
     folder?: string | null;
     /** Why this is asked whatever the mode (1.24.0): 'agent-switch' for a call in the rest of a turn session.setAgent {guardTurn} guarded. Such an answer is never remembered. */
     guard?: string | null;
+    /** M90 (jarvisPrecedents): Jarvis handed this request to the person with its summary and recommendation (request_escalate). Show it labelled as Jarvis's beside the unchanged request; the person's answer goes to the agent as theirs. Null otherwise. */
+    jarvisRecommendation?: {
+      /** UTC ISO time Jarvis wrote it. */
+      at: string;
+      /** What Jarvis recommends (at most 300 characters). */
+      recommendation: string;
+      /** Jarvis's one-paragraph summary (at most 600 characters). */
+      summary: string;
+      /** Why (at most 300 characters). */
+      why?: string | null;
+    } | null;
     /** 1.68.0 (jobApprovals): the request comes from a run of this scheduled job (a routine), with nobody watching: it is in the shared queue (approval.pending to every surface, the messenger's private chat when one is bound) and waits settings scheduler.approvalTimeoutSec (or the job's approvalTimeoutSec). The card may offer scope 'task': remembered for this job across its runs (JobInfo.grants). Null otherwise. */
     job?: {
       /** The job's id (job.list jobId). */
@@ -12779,7 +13799,7 @@ export interface ApprovalPendingPayload {
       /** The proposal's id (jarvis.proposal.list), 'pp-…'. */
       id: string;
       /** What the proposal changes. */
-      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request";
+      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request" | "mcp_probe" | "decision_record" | "mcp_action" | "standing_order";
       /** Server-written facts: what changes, where. */
       lines?: string[];
       /** Only a person at this machine confirms it (an app, the TUI or the local web page): a remote web login and a messenger may decline or press 'later' only (jarvis_person_only, details.reason 'local_only'). */
@@ -12896,8 +13916,19 @@ export interface ApprovalResolvedPayload {
 export interface ApprovalRouteChangedPayload {
   /** As ApprovalPendingNotification.hostToolsFrom. */
   hostToolsFrom?: string | null;
-  /** jarvis_enabled (it was waiting when Jarvis mode came on and has just been routed), jarvis_disabled (routing ended), paused (the person took the session back or typed in it: Jarvis's requests there are the person's), resumed (handed back, or the quiet time ran out: routed again), budget (Jarvis's allowance ran out), declined (Jarvis's turn ended without deciding it), refused (the engine refused Jarvis's or its own decision, e.g. on a re-check). 1.56.0 (jarvisSessionSwitch): session_on (the session's Jarvis switch was turned on while it waited: routed as if it had just been asked), session_off (the switch was turned off: route null, the person's as with Jarvis mode off). */
-  reason: "jarvis_enabled" | "jarvis_disabled" | "paused" | "resumed" | "budget" | "declined" | "refused" | "session_on" | "session_off";
+  /** With reason 'escalated': Jarvis's summary and recommendation (M90). */
+  jarvisRecommendation?: {
+    /** UTC ISO time Jarvis wrote it. */
+    at: string;
+    /** What Jarvis recommends (at most 300 characters). */
+    recommendation: string;
+    /** Jarvis's one-paragraph summary (at most 600 characters). */
+    summary: string;
+    /** Why (at most 300 characters). */
+    why?: string | null;
+  } | null;
+  /** jarvis_enabled (it was waiting when Jarvis mode came on and has just been routed), jarvis_disabled (routing ended), paused (the person took the session back or typed in it: Jarvis's requests there are the person's), resumed (handed back, or the quiet time ran out: routed again), budget (Jarvis's allowance ran out), declined (Jarvis's turn ended without deciding it), refused (the engine refused Jarvis's or its own decision, e.g. on a re-check). 1.56.0 (jarvisSessionSwitch): session_on (the session's Jarvis switch was turned on while it waited: routed as if it had just been asked), session_off (the switch was turned off: route null, the person's as with Jarvis mode off). M90 (jarvisPrecedents): escalated (Jarvis handed it to the person with jarvisRecommendation). */
+  reason: "jarvis_enabled" | "jarvis_disabled" | "paused" | "resumed" | "budget" | "declined" | "refused" | "session_on" | "session_off" | "escalated";
   /** The waiting request. */
   requestId: string;
   /** The new route; null when Jarvis mode went off (no routing). */
@@ -13266,8 +14297,8 @@ export interface IntegrationChangedPayload {
 
 /** `jarvis.access` notification payload. */
 export interface JarvisAccessPayload {
-  /** read (transcript or digest), prompt, steer, interrupt, create (a new session), approval or question (answered one). */
-  action: "read" | "prompt" | "steer" | "interrupt" | "create" | "approval" | "question";
+  /** read (transcript or digest), prompt, steer, interrupt, create (a new session), approval or question (answered one). M90 (sessionAside): ask — Jarvis asked the session a status question (session_ask); the summary is 'Jarvis asked: …'. */
+  action: "read" | "prompt" | "steer" | "interrupt" | "create" | "approval" | "question" | "ask";
   /** The external session, when it was one. */
   external?: {
     /** claude, codex, agy or cursor. */
@@ -13287,6 +14318,13 @@ export interface JarvisAccessPayload {
   summary?: string;
   /** UTC ISO time. */
   ts: string;
+}
+
+/** `jarvis.agenda.changed` notification payload. */
+export interface JarvisAgendaChangedPayload {
+  by: "person" | "jarvis";
+  id: string;
+  operation: "create" | "update" | "close";
 }
 
 /** `jarvis.browser.state` notification payload. */
@@ -13319,6 +14357,19 @@ export interface JarvisDecisionPayload {
   entry: {
     /** Engine verdict for an approval. 'never' means never delegable: always the person's to answer (they may still allow it), not blocked. */
     classification?: "safe" | "risky" | "guarded" | "never" | null;
+    /** M90: a direct answer by Jarvis (an approval or question it decided): offer 'Correct this' (jarvis.decision.correct). Null otherwise. */
+    correctable?: boolean | null;
+    /** M90: the person's latest correction of it, when one. */
+    correction?: {
+      /** UTC ISO time. */
+      at: string;
+      /** The person's surface. */
+      by: string;
+      /** The correction's ledger id. */
+      id: string;
+      /** What the person did with the cited decision record, if any. */
+      precedentAction?: "revoke" | "narrow" | "keep" | null;
+    } | null;
     /** jarvis (the model, within the engine's options), person, or auto (the engine alone). */
     decidedBy: "jarvis" | "person" | "auto";
     /** 'allow' or 'deny' for an approval; null for other kinds. */
@@ -13340,6 +14391,8 @@ export interface JarvisDecisionPayload {
     importance?: "low" | "normal" | "high" | "urgent";
     /** approval or question answered; continue (a stopped or incomplete turn was resumed); prompt or interrupt sent to the session; escalate (handed to the person); unrestricted (an external session was created, opened or switched to mode 'unrestricted' or, since 1.56.0, another personOnly native mode named in summary — always decidedBy 'person', with external and project). */
     kind: "approval" | "question" | "continue" | "prompt" | "interrupt" | "escalate" | "unrestricted";
+    /** M90 (jarvisPrecedents): the decision record ('dr-…') Jarvis cited and the server matched; null when none was cited. */
+    precedentId?: string | null;
     /** Project root of that session. */
     project?: string | null;
     /** True on a 'risky' approval the engine judged read-only but would not allow alone (rule 'exec:read-like', 1.53.0): a read-only git form at the project's top level, an inspection from an external CLI's shell, or one with a glob, a recursive or symlink-following option or an expansion. Jarvis decides these at either level, once. */
@@ -13358,7 +14411,25 @@ export interface JarvisDecisionPayload {
     tool?: string | null;
     /** UTC ISO time it was decided. */
     ts: string;
+    /** M90: Jarvis's reason for citing the precedent. */
+    why?: string | null;
   };
+}
+
+/** `jarvis.decision.corrected` notification payload. */
+export interface JarvisDecisionCorrectedPayload {
+  correctionId: string;
+  ledgerId: string;
+  precedentId?: string | null;
+  sessionId?: string | null;
+}
+
+/** `jarvis.decisions.changed` notification payload. */
+export interface JarvisDecisionsChangedPayload {
+  /** person, jarvis (a use) or system (auto-disable). */
+  by: string;
+  id: string;
+  operation: "created" | "used" | "revoked" | "updated" | "disabled" | "corrected";
 }
 
 /** `jarvis.delegation.changed` notification payload. */
@@ -13407,8 +14478,8 @@ export interface JarvisEscalationPayload {
   id: string;
   /** How prominently to show it: in-app badge always, OS notification from normal (jarvis.notify.os), messenger from high (jarvis.notify.messenger). */
   importance?: "low" | "normal" | "high" | "urgent";
-  /** 1.55.0 (additive): 'tamper' when something outside snowpea changed Jarvis's delegation rules on disk and snowpea kept its own (reason stays 'error'); a machine-readable marker so clients need not match the wording. Absent from the event otherwise (null in jarvis.escalations.list rows). */
-  kind?: "tamper" | null;
+  /** 1.55.0 (additive): 'tamper' when something outside snowpea changed Jarvis's delegation rules on disk and snowpea kept its own (reason stays 'error'); a machine-readable marker so clients need not match the wording. Absent from the event otherwise (null in jarvis.escalations.list rows). M90 (jarvisLoop): 'loop' for what Jarvis's periodic review tells the person (a loop_report, a catch-up after quiet hours, a review that keeps failing); open the Loop tab. */
+  kind?: "tamper" | "loop" | null;
   /** Its project root. */
   project?: string | null;
   /** guarded/risky/never: an approval the engine routed to the person ('never': never delegable, the person may still allow it); question: a question routed to the person; finished/error/stalled: a turn ended that way in a fully delegated session; budget: Jarvis is out of allowance; jarvis: Jarvis chose to ask the person. */
@@ -13431,6 +14502,38 @@ export interface JarvisEscalationPayload {
 export interface JarvisEscalationDismissedPayload {
   /** Dismissed escalation ids. */
   ids: string[];
+}
+
+/** `jarvis.loop.report` notification payload. */
+export interface JarvisLoopReportPayload {
+  /** UTC ISO time it was written. */
+  at: string;
+  /** Held by quiet hours; sent in one catch-up summary after them. */
+  held?: boolean;
+  /** lr-… id. */
+  id: string;
+  /** low: stored only (Loop tab); normal: in-app and the next briefing; high and urgent: also OS notifications and the messenger. Only urgent passes quiet hours. */
+  importance: "low" | "normal" | "high" | "urgent";
+  /** The review's report file in Jarvis's folder, when written. */
+  path?: string | null;
+  /** Jarvis's words for the person (at most 2,000 characters). */
+  text: string;
+}
+
+/** `jarvis.loop.tick` notification payload. */
+export interface JarvisLoopTickPayload {
+  /** UTC ISO time the tick started. */
+  at: string;
+  /** The review wake ended in an error. */
+  failed?: boolean | null;
+  /** Nothing changed or was due: no model call. */
+  quiet: boolean;
+  /** What started it: the schedule, an early trigger, or a person (run). */
+  reason: "regular" | "early" | "person";
+  /** Something changed but Jarvis was not woken (budget or token share spent). */
+  tableOnly?: boolean | null;
+  /** The review wake hit jarvis.loop.maxTokensPerTick. */
+  truncated?: boolean | null;
 }
 
 /** `jarvis.onboarding.changed` notification payload. */
@@ -13459,6 +14562,14 @@ export interface JarvisOnboardingChangedPayload {
       state: "pending" | "done" | "skipped" | "later";
     }>;
   };
+}
+
+/** `jarvis.orders.changed` notification payload. */
+export interface JarvisOrdersChangedPayload {
+  /** person, worker (a call) or system. */
+  by: string;
+  id: string;
+  operation: "created" | "used" | "revoked" | "refused";
 }
 
 /** `jarvis.project.changed` notification payload. */
@@ -13505,7 +14616,7 @@ export interface JarvisProposalChangedPayload {
     /** 'pp-…'; ApprovalProposal.id. */
     id: string;
     /** What it changes. */
-    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request";
+    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request" | "mcp_probe" | "decision_record" | "mcp_action" | "standing_order";
     /** Made outside the person's own turn (a wake): the proactive rate limits apply. */
     proactive?: boolean;
     /** The approval request carrying the card while it is open. */
@@ -13816,6 +14927,17 @@ export interface QuestionPendingPayload {
       /** The CLI's own session (thread, chat) id. */
       id: string;
     } | null;
+    /** As ApprovalRequest.jarvisRecommendation (M90, jarvisPrecedents). */
+    jarvisRecommendation?: {
+      /** UTC ISO time Jarvis wrote it. */
+      at: string;
+      /** What Jarvis recommends (at most 300 characters). */
+      recommendation: string;
+      /** Jarvis's one-paragraph summary (at most 600 characters). */
+      summary: string;
+      /** Why (at most 300 characters). */
+      why?: string | null;
+    } | null;
     /** What a personOnly question decides (1.54.0): 'mode' for a mode picker. Null for an ordinary question. */
     kind?: "mode" | null;
     /** True when only a person may decide this question (1.54.0): it is personOnly. Clients label it "always asks you". Null otherwise. */
@@ -13867,8 +14989,19 @@ export interface QuestionResolvedPayload {
 
 /** `question.route.changed` notification payload. */
 export interface QuestionRouteChangedPayload {
-  /** jarvis_enabled (it was waiting when Jarvis mode came on and has just been routed), jarvis_disabled (routing ended), paused (the person took the session back or typed in it: Jarvis's requests there are the person's), resumed (handed back, or the quiet time ran out: routed again), budget (Jarvis's allowance ran out), declined (Jarvis's turn ended without deciding it), refused (the engine refused Jarvis's or its own decision, e.g. on a re-check). 1.56.0 (jarvisSessionSwitch): session_on (the session's Jarvis switch was turned on while it waited: routed as if it had just been asked), session_off (the switch was turned off: route null, the person's as with Jarvis mode off). */
-  reason: "jarvis_enabled" | "jarvis_disabled" | "paused" | "resumed" | "budget" | "declined" | "refused" | "session_on" | "session_off";
+  /** With reason 'escalated': Jarvis's summary and recommendation (M90). */
+  jarvisRecommendation?: {
+    /** UTC ISO time Jarvis wrote it. */
+    at: string;
+    /** What Jarvis recommends (at most 300 characters). */
+    recommendation: string;
+    /** Jarvis's one-paragraph summary (at most 600 characters). */
+    summary: string;
+    /** Why (at most 300 characters). */
+    why?: string | null;
+  } | null;
+  /** jarvis_enabled (it was waiting when Jarvis mode came on and has just been routed), jarvis_disabled (routing ended), paused (the person took the session back or typed in it: Jarvis's requests there are the person's), resumed (handed back, or the quiet time ran out: routed again), budget (Jarvis's allowance ran out), declined (Jarvis's turn ended without deciding it), refused (the engine refused Jarvis's or its own decision, e.g. on a re-check). 1.56.0 (jarvisSessionSwitch): session_on (the session's Jarvis switch was turned on while it waited: routed as if it had just been asked), session_off (the switch was turned off: route null, the person's as with Jarvis mode off). M90 (jarvisPrecedents): escalated (Jarvis handed it to the person with jarvisRecommendation). */
+  reason: "jarvis_enabled" | "jarvis_disabled" | "paused" | "resumed" | "budget" | "declined" | "refused" | "session_on" | "session_off" | "escalated";
   /** The waiting request. */
   requestId: string;
   /** The new route; null when Jarvis mode went off (no routing). */
@@ -14966,6 +16099,8 @@ export interface TurnStartedEventPayload {
   /** Who started the turn (1.8.0). 'system' = session.continue: the input is a [system] note, no message.user is emitted, and surfaces show a status line instead of a user bubble. Exception (1.53.0): a Jarvis wake (reason 'jarvis-intake') emits its text as message.user with origin {kind: 'system', surface: null} right after this event; prompt stays null. */
   initiator?: "user" | "system";
   kind?: "turn.started";
+  /** True for a Jarvis status turn (M90 sessionAside, session_ask modes idle/queue): the turn was offered no tools and ran none, so it could not start or change work. Null on every other turn. */
+  noTools?: boolean | null;
   /** The prompt that opened it; null when there is none. */
   prompt?: string | null;
   /** True when this turn waited in the prompt queue first. */
@@ -15217,12 +16352,21 @@ export interface MethodMap {
   "integration.install": { params: IntegrationInstallParams; result: IntegrationInstallResult };
   "integration.list": { params: IntegrationListParams; result: IntegrationListResult };
   "integration.uninstall": { params: IntegrationUninstallParams; result: IntegrationUninstallResult };
+  "jarvis.agenda.close": { params: JarvisAgendaCloseParams; result: JarvisAgendaCloseResult };
+  "jarvis.agenda.create": { params: JarvisAgendaCreateParams; result: JarvisAgendaCreateResult };
+  "jarvis.agenda.get": { params: JarvisAgendaGetParams; result: JarvisAgendaGetResult };
+  "jarvis.agenda.list": { params: JarvisAgendaListParams; result: JarvisAgendaListResult };
+  "jarvis.agenda.update": { params: JarvisAgendaUpdateParams; result: JarvisAgendaUpdateResult };
   "jarvis.briefing.get": { params: JarvisBriefingGetParams; result: JarvisBriefingGetResult };
   "jarvis.briefing.set": { params: JarvisBriefingSetParams; result: JarvisBriefingSetResult };
   "jarvis.browser.clearProfile": { params: JarvisBrowserClearProfileParams; result: JarvisBrowserClearProfileResult };
   "jarvis.browser.start": { params: JarvisBrowserStartParams; result: JarvisBrowserStartResult };
   "jarvis.browser.status": { params: JarvisBrowserStatusParams; result: JarvisBrowserStatusResult };
   "jarvis.browser.stop": { params: JarvisBrowserStopParams; result: JarvisBrowserStopResult };
+  "jarvis.decision.correct": { params: JarvisDecisionCorrectParams; result: JarvisDecisionCorrectResult };
+  "jarvis.decisions.list": { params: JarvisDecisionsListParams; result: JarvisDecisionsListResult };
+  "jarvis.decisions.revoke": { params: JarvisDecisionsRevokeParams; result: JarvisDecisionsRevokeResult };
+  "jarvis.decisions.update": { params: JarvisDecisionsUpdateParams; result: JarvisDecisionsUpdateResult };
   "jarvis.delegation.list": { params: JarvisDelegationListParams; result: JarvisDelegationListResult };
   "jarvis.delegation.revoke": { params: JarvisDelegationRevokeParams; result: JarvisDelegationRevokeResult };
   "jarvis.delegation.set": { params: JarvisDelegationSetParams; result: JarvisDelegationSetResult };
@@ -15232,9 +16376,16 @@ export interface MethodMap {
   "jarvis.escalations.list": { params: JarvisEscalationsListParams; result: JarvisEscalationsListResult };
   "jarvis.handback": { params: JarvisHandbackParams; result: JarvisHandbackResult };
   "jarvis.ledger": { params: JarvisLedgerParams; result: JarvisLedgerResult };
+  "jarvis.loop.pause": { params: JarvisLoopPauseParams; result: JarvisLoopPauseResult };
+  "jarvis.loop.reports": { params: JarvisLoopReportsParams; result: JarvisLoopReportsResult };
+  "jarvis.loop.resume": { params: JarvisLoopResumeParams; result: JarvisLoopResumeResult };
+  "jarvis.loop.run": { params: JarvisLoopRunParams; result: JarvisLoopRunResult };
+  "jarvis.loop.status": { params: JarvisLoopStatusParams; result: JarvisLoopStatusResult };
   "jarvis.onboarding.get": { params: JarvisOnboardingGetParams; result: JarvisOnboardingGetResult };
   "jarvis.onboarding.restart": { params: JarvisOnboardingRestartParams; result: JarvisOnboardingRestartResult };
   "jarvis.onboarding.set": { params: JarvisOnboardingSetParams; result: JarvisOnboardingSetResult };
+  "jarvis.orders.list": { params: JarvisOrdersListParams; result: JarvisOrdersListResult };
+  "jarvis.orders.revoke": { params: JarvisOrdersRevokeParams; result: JarvisOrdersRevokeResult };
   "jarvis.overview": { params: JarvisOverviewParams; result: JarvisOverviewResult };
   "jarvis.project.alias": { params: JarvisProjectAliasParams; result: JarvisProjectAliasResult };
   "jarvis.project.expose": { params: JarvisProjectExposeParams; result: JarvisProjectExposeResult };
@@ -15529,12 +16680,21 @@ export type ClientMethod =
   | "integration.install"
   | "integration.list"
   | "integration.uninstall"
+  | "jarvis.agenda.close"
+  | "jarvis.agenda.create"
+  | "jarvis.agenda.get"
+  | "jarvis.agenda.list"
+  | "jarvis.agenda.update"
   | "jarvis.briefing.get"
   | "jarvis.briefing.set"
   | "jarvis.browser.clearProfile"
   | "jarvis.browser.start"
   | "jarvis.browser.status"
   | "jarvis.browser.stop"
+  | "jarvis.decision.correct"
+  | "jarvis.decisions.list"
+  | "jarvis.decisions.revoke"
+  | "jarvis.decisions.update"
   | "jarvis.delegation.list"
   | "jarvis.delegation.revoke"
   | "jarvis.delegation.set"
@@ -15544,9 +16704,16 @@ export type ClientMethod =
   | "jarvis.escalations.list"
   | "jarvis.handback"
   | "jarvis.ledger"
+  | "jarvis.loop.pause"
+  | "jarvis.loop.reports"
+  | "jarvis.loop.resume"
+  | "jarvis.loop.run"
+  | "jarvis.loop.status"
   | "jarvis.onboarding.get"
   | "jarvis.onboarding.restart"
   | "jarvis.onboarding.set"
+  | "jarvis.orders.list"
+  | "jarvis.orders.revoke"
   | "jarvis.overview"
   | "jarvis.project.alias"
   | "jarvis.project.expose"
@@ -15781,13 +16948,19 @@ export interface EventMap {
   "guidelines.changed": GuidelinesChangedPayload;
   "integration.changed": IntegrationChangedPayload;
   "jarvis.access": JarvisAccessPayload;
+  "jarvis.agenda.changed": JarvisAgendaChangedPayload;
   "jarvis.browser.state": JarvisBrowserStatePayload;
   "jarvis.credential.used": JarvisCredentialUsedPayload;
   "jarvis.decision": JarvisDecisionPayload;
+  "jarvis.decision.corrected": JarvisDecisionCorrectedPayload;
+  "jarvis.decisions.changed": JarvisDecisionsChangedPayload;
   "jarvis.delegation.changed": JarvisDelegationChangedPayload;
   "jarvis.escalation": JarvisEscalationPayload;
   "jarvis.escalation.dismissed": JarvisEscalationDismissedPayload;
+  "jarvis.loop.report": JarvisLoopReportPayload;
+  "jarvis.loop.tick": JarvisLoopTickPayload;
   "jarvis.onboarding.changed": JarvisOnboardingChangedPayload;
+  "jarvis.orders.changed": JarvisOrdersChangedPayload;
   "jarvis.project.changed": JarvisProjectChangedPayload;
   "jarvis.proposal.changed": JarvisProposalChangedPayload;
   "jarvis.session.changed": JarvisSessionChangedPayload;
@@ -15841,13 +17014,19 @@ export const EVENT_NAMES: readonly EventName[] = [
   "guidelines.changed",
   "integration.changed",
   "jarvis.access",
+  "jarvis.agenda.changed",
   "jarvis.browser.state",
   "jarvis.credential.used",
   "jarvis.decision",
+  "jarvis.decision.corrected",
+  "jarvis.decisions.changed",
   "jarvis.delegation.changed",
   "jarvis.escalation",
   "jarvis.escalation.dismissed",
+  "jarvis.loop.report",
+  "jarvis.loop.tick",
   "jarvis.onboarding.changed",
+  "jarvis.orders.changed",
   "jarvis.project.changed",
   "jarvis.proposal.changed",
   "jarvis.session.changed",

@@ -1772,6 +1772,7 @@ class ExternalManager:
         origin: dict[str, Any] | None = None,
         confirmation: PersonConfirmation | None = None,
         trust: bool = False,
+        steer: bool = True,
     ) -> dict[str, str]:
         """``external.send``: start a turn; the reply streams as ``external.event``.
 
@@ -1782,14 +1783,16 @@ class ExternalManager:
         CLI's ``defaultMode`` (``unrestricted`` only for a person; anyone else
         gets ``jarvis_person_only``).  During a running turn a CLI that can steer
         (``capabilities.steer``) takes the text into that turn; the others answer
-        ``session_busy``.
+        ``session_busy``.  ``steer=False`` (a Jarvis status question, M90
+        §18.4) answers ``session_busy`` during a running turn whatever the CLI
+        can do: a busy agent is never steered for a status question.
         """
         if not text or not text.strip():
             raise ExternalError(errors.INVALID_PARAMS, "empty prompt")
         record, found = await self._load(cli, session_id)
         try:
             return await self._send(record, found, text, conn=conn, origin=origin,
-                                    confirmation=confirmation, trust=trust)
+                                    confirmation=confirmation, trust=trust, steer=steer)
         except ExternalError:
             await self._maybe_forget(record)
             raise
@@ -1797,7 +1800,7 @@ class ExternalManager:
     async def _send(
         self, record: _Record, found: Discovery, text: str, *, conn: Any,
         origin: dict[str, Any] | None, confirmation: PersonConfirmation | None = None,
-        trust: bool = False,
+        trust: bool = False, steer: bool = True,
     ) -> dict[str, str]:
         cli = record.cli
         async with record.lock:
@@ -1843,7 +1846,7 @@ class ExternalManager:
                     "only the person may send to it",
                 )
             if record.turn_id is not None:
-                if record.adapter.capabilities.steer and channel.can_steer:
+                if steer and record.adapter.capabilities.steer and channel.can_steer:
                     self._subscribe(record, conn)
                     return await self._steer(record, channel, text, conn=conn, origin=origin)
                 raise ExternalError(

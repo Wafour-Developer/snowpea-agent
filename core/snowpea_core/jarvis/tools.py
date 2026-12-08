@@ -40,7 +40,6 @@ import json
 import os
 import re
 import secrets
-import uuid
 from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -154,7 +153,9 @@ them moving, and tell the person what matters.
 What you do
 - Read: session_list (the overview), session_read (a session's digest or its recent \
 trajectory), ledger_read (what was decided and by whom), project_list (project names \
-and aliases). Use them before you act; never guess what a session did.
+and aliases). Use them before you act; never guess what a session did. Only when a \
+transcript cannot answer, session_ask asks the agent a status question (askMode aside \
+writes nothing to its session); it never interrupts or steers a busy agent.
 - Keep work moving: approval_decide and question_answer answer what the delegation \
 engine routed to you (your wake message lists them). session_prompt, session_steer and \
 session_interrupt instruct a worker session; session_create starts a new snowpea \
@@ -481,6 +482,16 @@ def _not_paused(service: JarvisService, session_id: str) -> None:
         )
 
 
+def _not_over_cap(service: JarvisService, session_id: str) -> None:
+    """M90 §18.8: Jarvis's actions per session per hour; the prompt counts as one."""
+    from snowpea_core.jarvis import answering
+
+    reason = answering.breaker_refusal(service, session_id)
+    if reason is not None:
+        raise Refused(reason)
+    answering.note_action(service, session_id)
+
+
 def _plain(text: str) -> str:
     if text.lstrip().startswith("/"):
         raise Refused(
@@ -503,6 +514,55 @@ def _result(output: str, **meta: Any) -> ToolResult:
     return ToolResult(ok=True, output=output, meta=meta or None)
 
 
+def _request_of(core: Any, name: str, args: dict[str, Any]) -> Any:
+    request_id = str(args.get("requestId") or "").strip()
+    if not request_id:
+        return None
+    if name == "approval_decide":
+        return core.approvals.get(request_id)
+    if name == "question_answer":
+        return core.questions.get(request_id)
+    return None
+
+
+def taint_targets(ctx: ToolContext, name: str, args: dict[str, Any]) -> list[str]:
+    """The sessions an agent action of ``name`` aims at (M90 §18.11.3)."""
+    from snowpea_core.jarvis import taint
+
+    if name not in taint.AGENT_ACTIONS:
+        return []
+    request = _request_of(ctx.core, name, args)
+    if request is not None:
+        return [str(getattr(request, "sessionId", "") or "")]
+    if name.startswith("terminal_"):
+        return [str(args.get("id") or args.get("sessionId") or "")]
+    return [str(args.get("sessionId") or "")]
+
+
+async def taint_refused(ctx: ToolContext, name: str, args: dict[str, Any], why: str) -> None:
+    """A refusal for a tainted turn: ledgered; a request Jarvis was to answer goes to
+    the person (§18.11.3: "each refused, ledgered")."""
+    from snowpea_core.jarvis import taint
+
+    service = getattr(ctx.core, "jarvis", None)
+    if service is None:
+        return
+    request = _request_of(ctx.core, name, args)
+    session_id = (str(getattr(request, "sessionId", "") or "") if request is not None
+                  else str(args.get("sessionId") or "") or None)
+    if request is not None:
+        kind = "approval" if name == "approval_decide" else "question"
+        with contextlib.suppress(Exception):
+            await service.change_route(kind, request.requestId, "person", "tainted")
+    taint_now = taint.of_turn(ctx.session)
+    with contextlib.suppress(Exception):
+        service.record_decision(
+            kind="escalate", decided_by="auto", session_id=session_id or None,
+            request_id=getattr(request, "requestId", None), tool=name,
+            summary=f"refused Jarvis's {name}: its turn read untrusted content",
+            reason=f"tainted: {taint_now.describe()}"[:300], importance="normal")
+
+
 def _tool(
     name: str,
     description: str,
@@ -512,10 +572,24 @@ def _tool(
     tag: str = "read",
 ) -> Tool:
     async def guarded(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+        from snowpea_core.jarvis import taint
+
+        args = dict(args or {})
+        # M90 §18.11.3 (L13): a turn that read untrusted content answers and
+        # instructs no agent and widens nothing — held here, for every tool.
+        why = taint.refusal(ctx.session, name, taint_targets(ctx, name, args))
+        if why is not None:
+            await taint_refused(ctx, name, args, why)
+            return ToolResult(ok=False, error=why)
         try:
-            return await run(ctx, dict(args or {}))
+            result = await run(ctx, args)
         except Refused as exc:
             return ToolResult(ok=False, error=str(exc))
+        if isinstance(result, ToolResult) and result.output:
+            # What the tool put in front of the model (agent output, an MCP
+            # result) taints the rest of this turn.
+            taint.note_text(ctx.session, result.output)
+        return result
 
     return Tool(
         name=name,
@@ -797,6 +871,7 @@ async def session_prompt(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     if when_busy not in (None, "queue", "steer"):
         raise Refused("whenBusy must be 'queue' or 'steer'")
     _not_paused(service, target.session_id)
+    _not_over_cap(service, target.session_id)
     _authorized(service, ctx, target.session_id, target.project)
     if target.machine_id:
         from snowpea_core.jarvis import remote_work
@@ -832,6 +907,7 @@ async def session_steer(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     )
     text = _plain(_text(args, "text", limit=PROMPT_MAX_CHARS))
     _not_paused(service, target.session_id)
+    _not_over_cap(service, target.session_id)
     _authorized(service, ctx, target.session_id, target.project)
     if target.machine_id:
         from snowpea_core.jarvis import remote_work
@@ -1174,20 +1250,38 @@ async def approval_decide(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     if classified is None:
         classified = service.classify_request(request, session)
     classify, project = classified
+    from snowpea_core.jarvis import answering
+
+    precedent_id = _text(args, "precedentId", required=False, limit=64) or None
+    why = _text(args, "why", required=False, limit=500) or None
+    record = None
     try:
-        verdict = service.engine.validate_decision(
-            classify,
-            decision,
-            scope="once",
-            request_id=request_id,
-            project=project,
-            external=request.external,
-            exposed=service.projects.exposed(project),
-            budget_exhausted=service.budget_exhausted(),
-        )
+        # M90 §18.5-18.6: the never-list, then a cited precedent replaces the
+        # engine's re-check (only a risky:staged request may be answered so).
+        verdict, record = answering.check_approval_answer(
+            service, request, session, classify, project, decision, precedent_id)
+        if verdict is None:
+            verdict = service.engine.validate_decision(
+                classify,
+                decision,
+                scope="once",
+                request_id=request_id,
+                project=project,
+                external=request.external,
+                exposed=service.projects.exposed(project),
+                budget_exhausted=service.budget_exhausted(),
+            )
     except DecisionRefused as exc:
         await service.change_route("approval", request_id, "person", "refused")
-        raise Refused(f"not yours to decide: {exc}; it waits for the person") from exc
+        if precedent_id:
+            # §18.6: a refused citation is ledgered with its reason.
+            service.record_decision(
+                kind="escalate", decided_by="auto", session_id=request.sessionId,
+                project=project, request_id=request_id, tool=request.tool,
+                summary=f"refused Jarvis's answer citing {precedent_id}; the person decides",
+                reason=str(exc)[:300], importance="normal", precedent_id=precedent_id)
+        raise Refused(f"not yours to decide: {exc}; it waits for the person (add your "
+                      "recommendation with request_escalate)") from exc
     if await core.approvals.respond(request_id, decision, "once", by="jarvis",
                                     reason=reason) is None:
         # The person (or another surface) answered first: nothing was decided here.
@@ -1212,9 +1306,16 @@ async def approval_decide(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         reason=reason,
         importance=importance,
         verdict=verdict.verdict,
+        precedent_id=record.id if record is not None else None,
+        why=why if record is not None else None,
+        extra={"key": answering._approval_key(request),
+               **({"matched": record.match.model_dump(mode="json", exclude_none=True)}
+                  if record is not None else {})},
     )
+    answering.after_answer(service, request.sessionId, record=record)
     await _access(service, target, "approval", f"{decision} {what}"[:160])
-    return _result(f"{decision} {request.tool} once ({classification})")
+    cited = f", citing {record.id}" if record is not None else ""
+    return _result(f"{decision} {request.tool} once ({classification}{cited})")
 
 
 async def question_answer(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
@@ -1248,6 +1349,10 @@ async def question_answer(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     from snowpea_core.jarvis.service import question_text
 
     text, secret = question_text(request)
+    from snowpea_core.jarvis import answering
+
+    precedent_id = _text(args, "precedentId", required=False, limit=64) or None
+    why = _text(args, "why", required=False, limit=500) or None
     try:
         service.engine.validate_question_answer(
             request.sessionId,
@@ -1258,12 +1363,24 @@ async def question_answer(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
             text=text,
             secret=secret,
         )
+        # M90 §18.5-18.8: the never-list beyond the engine, the loop breakers and,
+        # with precedentId, the person's decision record checked by the server.
+        record = answering.check_question_answer(
+            service, request, session, target.project, answers, precedent_id)
     except DecisionRefused as exc:
         await service.change_route("question", request_id, "person", "refused")
-        raise Refused(f"not yours to answer: {exc}") from exc
+        if precedent_id:
+            service.record_decision(
+                kind="escalate", decided_by="auto", session_id=request.sessionId,
+                project=target.project, request_id=request_id,
+                summary=f"refused Jarvis's answer citing {precedent_id}; the person decides",
+                reason=str(exc)[:300], importance="normal", precedent_id=precedent_id)
+        raise Refused(f"not yours to answer: {exc} (add your recommendation with "
+                      "request_escalate)") from exc
     if not await core.questions.respond(request_id, answers, by="jarvis"):
         raise Refused("the question was already answered")
     first = request.questions[0].question if request.questions else "a question"
+    fp = answering.question_fp(request)
     service.record_decision(
         kind="question",
         decided_by="jarvis",
@@ -1272,9 +1389,15 @@ async def question_answer(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         project=target.project,
         request_id=request_id,
         importance="normal",
+        precedent_id=record.id if record is not None else None,
+        why=why if record is not None else None,
+        extra={"key": fp,
+               **({"matched": record.match.model_dump(mode="json", exclude_none=True)}
+                  if record is not None else {})},
     )
+    answering.after_answer(service, request.sessionId, fp=fp, record=record)
     await _access(service, target, "question", f"answered {first}"[:160])
-    return _result("answered")
+    return _result("answered" + (f", citing {record.id}" if record is not None else ""))
 
 
 # ---------------------------------------------------------------------------
@@ -1518,12 +1641,21 @@ def _next_due(item: dict[str, Any]) -> str | None:
             return due.isoformat()
 
 
+def _todo_actor(ctx: ToolContext) -> Any:
+    """The person's own request makes a person's to-do; anything else is Jarvis's item."""
+    return "person" if human_turn(ctx.session) else "jarvis"
+
+
 async def todo_add(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+    """An alias of an agenda person_task (M90 §18.11.4)."""
+    from snowpea_core.jarvis import agenda_fold
+    from snowpea_core.jarvis.agenda import AgendaError
+    from snowpea_core.server.protocol import JarvisAgendaCreateParams
+
     service = _service(ctx)
     text = _text(args, "text", limit=500)
-    book = TodoBook(service.folder())
-    items = book.load()
-    if len([i for i in items if not i.get("done")]) >= TODO_MAX:
+    agenda_fold.import_todos(service)
+    if len(agenda_fold.todo_items(service)) >= TODO_MAX:
         raise Refused(f"the list holds at most {TODO_MAX} open items")
     due = _text(args, "due", required=False, limit=40) or None
     repeat = _text(args, "repeat", required=False, limit=10) or None
@@ -1532,56 +1664,61 @@ async def todo_add(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
             raise Refused("repeat is daily, weekly or monthly")
         if due is None or _due_date(due) is None:
             raise Refused("a repeating to-do needs a due date, YYYY-MM-DD")
-    item = {
-        "id": f"t-{uuid.uuid4().hex[:6]}",
-        "text": text,
-        "due": due,
-        "repeat": repeat,
-        "project": _text(args, "project", required=False, limit=200) or None,
-        "done": False,
-        "createdAt": service.now_iso(),
-    }
-    items.append(item)
-    book.save(items)
-    return _result(f"added {item['id']}: {text}", id=item["id"])
+    project = _text(args, "project", required=False, limit=200) or None
+    due_at = agenda_fold.due_at(due) if due and _due_date(due) is not None else None
+    detail = text if len(text) > 160 else ""
+    if due and due_at is None:
+        detail = f"{detail}\ndue: {due}".strip()
+    params = JarvisAgendaCreateParams(
+        title=text[:160], detail=detail, kind="project" if project else "other",
+        action="person_task", project=project, dueAt=due_at,
+        watch={"repeat": repeat} if repeat else None,
+    )
+    actor = _todo_actor(ctx)
+    try:
+        item = service.agenda.create(params, actor=actor, source=actor)
+    except AgendaError as exc:
+        raise Refused(str(exc)) from exc
+    await service.agenda_changed(item)
+    return _result(f"added {item.id}: {text}", id=item.id)
 
 
 async def todo_list(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+    from snowpea_core.jarvis import agenda_fold
+
     service = _service(ctx)
-    items = TodoBook(service.folder()).load()
-    if not args.get("includeDone"):
-        items = [i for i in items if not i.get("done")]
+    agenda_fold.import_todos(service)
+    items = agenda_fold.todo_items(service, include_done=bool(args.get("includeDone")))
     if not items:
         return _result("the to-do list is empty")
-    lines = [
-        f"{'[x]' if i.get('done') else '[ ]'} {i.get('id')} {i.get('text')}"
-        + (f" (due {i['due']}" + (f", {i['repeat']}" if i.get("repeat") else "") + ")"
-           if i.get("due") else "")
-        + (f" [{i['project']}]" if i.get("project") else "")
-        for i in items
-    ]
+    lines = [agenda_fold.todo_line(service, item) for item in items]
     return _result("\n".join(lines), count=len(items))
 
 
 async def todo_done(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+    from snowpea_core.jarvis import agenda_fold
+    from snowpea_core.jarvis.agenda import AgendaError
+
     service = _service(ctx)
     todo_id = _text(args, "id", limit=40)
-    book = TodoBook(service.folder())
-    items = book.load()
-    for item in items:
-        if item.get("id") == todo_id:
-            moved = _next_due(item)
-            if moved is not None:
-                # A repeating to-do stays open, due on its next day.
-                item["due"] = moved
-                item["lastDoneAt"] = service.now_iso()
-                book.save(items)
-                return _result(f"done: {item.get('text')} (next due {moved})")
-            item["done"] = True
-            item["doneAt"] = service.now_iso()
-            book.save(items)
-            return _result(f"done: {item.get('text')}")
-    raise Refused(f"no to-do {todo_id}")
+    agenda_fold.import_todos(service)
+    item = agenda_fold.find_todo(service, todo_id)
+    if item is None or item.status in ("done", "dropped"):
+        raise Refused(f"no to-do {todo_id}")
+    moved = _next_due(
+        {"repeat": (item.watch or {}).get("repeat"), "due": agenda_fold.due_day(item)}
+    )
+    try:
+        # A repeating to-do stays open, due on its next day.
+        after = service.agenda.step_task(
+            item.id, actor=_todo_actor(ctx),
+            note=f"done (next due {moved})" if moved else "done",
+            next_due=agenda_fold.due_at(moved) if moved else None,
+        )
+    except AgendaError as exc:
+        raise Refused(str(exc)) from exc
+    await service.agenda_changed(after)
+    return _result(f"done: {item.title}" + (f" (next due {moved})" if moved else ""))
 
 
 # ---------------------------------------------------------------------------
@@ -1742,11 +1879,15 @@ def build_tools(service: JarvisService) -> list[Tool]:
         _tool(
             "approval_decide",
             "Allow or deny, once, an approval the engine routed to you (listed in your wake "
-            "message). The server re-checks it; anything else is the person's.",
+            "message). The server re-checks it; anything else is the person's. When the "
+            "person already decided it, cite their decision record with precedentId (the "
+            "wake line names it; precedent_list) and why: the server checks the match.",
             {
                 "requestId": {"type": "string"},
                 "decision": {"type": "string", "enum": ["allow", "deny"]},
                 "reason": {"type": "string", "description": "Shown to the worker and the person."},
+                "precedentId": {"type": "string", "description": "A decision record 'dr-…'."},
+                "why": {"type": "string", "description": "Why the record covers this request."},
             },
             ["requestId", "decision"],
             approval_decide,
@@ -1755,9 +1896,12 @@ def build_tools(service: JarvisService) -> list[Tool]:
         _tool(
             "question_answer",
             "Answer a worker's question routed to you: one entry per question, with the "
-            "chosen option labels and/or text.",
+            "chosen option labels and/or text. When the person already decided it, give "
+            "exactly their recorded answer and cite the record with precedentId and why.",
             {
                 "requestId": {"type": "string"},
+                "precedentId": {"type": "string", "description": "A decision record 'dr-…'."},
+                "why": {"type": "string"},
                 "answers": {
                     "type": "array",
                     "items": {

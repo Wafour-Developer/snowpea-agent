@@ -24,7 +24,7 @@ import contextlib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from snowpea_core.jarvis import briefing
+from snowpea_core.jarvis import agenda_fold, briefing
 from snowpea_core.jarvis import tools as jt
 from snowpea_core.jarvis.service import JarvisError
 from snowpea_core.scheduler import services
@@ -50,7 +50,9 @@ def _require_person(ctx: ToolContext) -> None:
 
 
 def _jarvis_jobs(jobs: list[Job]) -> list[Job]:
-    return [j for j in jobs if j.target == "jarvis-task" and j.state != "cancelled"]
+    """The person's assistant tasks; the server's own sync jobs are not among them."""
+    return [j for j in jobs if j.target == "jarvis-task" and j.state != "cancelled"
+            and (j.target_data or {}).get("kind") not in agenda_fold.HIDDEN_KINDS]
 
 
 def _line(service: JarvisService, job: Job) -> str:
@@ -88,9 +90,20 @@ def _job_hidden(service: JarvisService, job: Job) -> bool:
         return True
 
 
+async def _mirror(service: JarvisService, job: Job) -> None:
+    """Keep the job's agenda mirror in step (§18.11.4); the job stays the source of truth."""
+    try:
+        item = agenda_fold.mirror_job(service, job)
+        if item is not None:
+            await service.agenda_changed(item)
+    except Exception:  # noqa: BLE001 - the mirror never blocks the schedule tools
+        pass
+
+
 async def _find(ctx: ToolContext, job_id: str) -> Job:
     job = await services(ctx.core).get(job_id)
-    if job is None or job.target != "jarvis-task":
+    if job is None or job.target != "jarvis-task" or (
+            (job.target_data or {}).get("kind") in agenda_fold.HIDDEN_KINDS):
         raise jt.Refused(f"no assistant task {job_id!r}; see schedule_list")
     return job
 
@@ -248,6 +261,7 @@ async def schedule_create(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         summary=f"scheduled {parsed.display!r}: {task[:120]}",
         importance="normal",
     )
+    await _mirror(service, job)
     return jt._result(f"scheduled {_line(service, job)}", id=job.id)
 
 
@@ -278,16 +292,23 @@ async def schedule_update(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     except ValueError as exc:
         raise jt.Refused(str(exc)) from exc
     assert updated is not None
+    await _mirror(service, updated)
     return jt._result(f"updated {_line(service, updated)}", id=updated.id)
 
 
 async def schedule_remove(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
-    jt._service(ctx)
+    service = jt._service(ctx)
     _require_person(ctx)
     job = await _find(ctx, jt._text(args, "id", limit=40))
     if (job.target_data or {}).get("kind") == "briefing":
         raise jt.Refused("the briefing is turned off with briefing_set enabled=false")
     await services(ctx.core).delete(job.id)
+    closed = service.agenda.finish_ref(
+        agenda_fold.mirror_ref(job.id), status="dropped", note="the job was removed",
+        even_if_person_edited=True,
+    )
+    if closed is not None:
+        await service.agenda_changed(closed)
     return jt._result(f"removed {job.id}")
 
 

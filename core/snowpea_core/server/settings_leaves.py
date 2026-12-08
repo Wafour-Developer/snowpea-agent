@@ -235,6 +235,11 @@ PLAIN: dict[str, str] = {
     "context": "autoCompact autoCompactPercent keepLastMessages",
     "daemon": "idleTimeoutSec keepAwake",
     "jarvis": (
+        "agenda.calendar.enabled agenda.calendar.prepareLeadMinutes "
+        "agenda.calendar.remindLeadMinutes agenda.calendar.syncMinutes agenda.mail.enabled "
+        "agenda.mail.syncMinutes agenda.mail.workingHours agenda.mcp.probesPerTick "
+        "agenda.news.schedule "
+        "agenda.news.source agenda.news.topics "
         "briefing.enabled briefing.instructions briefing.schedule briefing.sections "
         "briefing.timezone briefings.projects.[].enabled briefings.projects.[].instructions "
         "briefings.projects.[].project briefings.projects.[].schedule "
@@ -244,10 +249,16 @@ PLAIN: dict[str, str] = {
         "delegation.projectTtlHours enabled exposeBrowser external.clis.*.defaultMode "
         "external.clis.*.enabled external.enabled external.idleSec external.maxProcesses "
         "external.view "
-        "folder messenger.allowGrants messenger.route model notify.inApp notify.messenger "
+        "folder loop.alwaysAsk loop.answerDelaySeconds loop.askPerSessionMinutes "
+        "loop.asksPerHour loop.dailyTokenShare loop.enabled "
+        "loop.intervalMinutes loop.maxActionsPerSessionHour loop.maxIntervalMinutes "
+        "loop.maxTokensPerTick loop.precedents loop.quietHours.days loop.quietHours.end "
+        "loop.quietHours.start "
+        "loop.quietHours.timezone loop.quietTicksBeforeBackoff loop.waitingNudgeMinutes "
+        "messenger.allowGrants messenger.route model notify.inApp notify.messenger "
         "notify.os proactive.decided proactive.error proactive.finished proactive.needsYou "
-        "onboarding.remindDays proposals.proactive quietMinutes stallMinutes "
-        "vault.chatCapture vault.enabled vault.maxAttemptsPerDay"
+        "onboarding.remindDays person.addresses proposals.proactive quietMinutes "
+        "stallMinutes vault.chatCapture vault.enabled vault.maxAttemptsPerDay"
     ),
     "lsp": "autoInstall disabled enable enabled idleTimeoutSec",
     "mcp": "enabled permissions.*",
@@ -302,6 +313,8 @@ PLAIN_BY_REVIEW: dict[str, str] = {
     "allowlist.[].origin": "a site a rule is limited to; allowlist is a local person's",
     "allowlist.[].host_tools_from": "a browser profile a rule belongs to; a local person's",
     "jarvis.budget.dailyTokens": "a number of tokens",
+    "jarvis.loop.dailyTokenShare": "a share of the daily tokens",
+    "jarvis.loop.maxTokensPerTick": "a number of tokens",
     "jarvis.folder": "Jarvis's write root, validated; jarvis.* is a local person's",
     "security.protectedPaths.custom.[].path": "a path to protect; security.* is a local person's",
     "checkpoints.scanShellWrites": "a switch",

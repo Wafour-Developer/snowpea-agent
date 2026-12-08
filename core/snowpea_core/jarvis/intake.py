@@ -99,6 +99,8 @@ class PendingItem:
     request_id: str
     route: str
     summary: str
+    #: Monotonic time it was raised (the loop's "waiting longer than" trigger).
+    raised_mono: float | None = None
 
 
 @dataclass
@@ -129,6 +131,9 @@ class Digest:
     unfinished_since: float | None = None
     #: A stall was reported for the current stretch of stillness.
     stall_reported: bool = False
+    #: The running turn is Jarvis's own status turn (M90 §18.4, ``noTools``):
+    #: its end never wakes Jarvis by itself (read on the next tick).
+    status_turn: bool = False
 
     def touch(self, ts: str | None) -> None:
         if ts and (self.last_activity is None or ts >= self.last_activity):
@@ -221,6 +226,11 @@ class Budget:
         if self.wakes_this_hour() >= int(settings.wakesPerHour):
             return True
         cap = int(settings.dailyTokens)
+        return bool(cap) and self.tokens_today() >= cap
+
+    def tokens_spent(self) -> bool:
+        """Today's token allowance is used up (the wake rate aside)."""
+        cap = int(self._settings().dailyTokens)
         return bool(cap) and self.tokens_today() >= cap
 
     def count_wake(self) -> None:
@@ -473,6 +483,7 @@ class Intake:
             digest.unfinished_since = None
             # An error belongs to the turn that hit it; the next one starts clean.
             digest.last_error = None
+            digest.status_turn = payload.get("noTools") is True
             self._plan_stall()
         elif kind == "message.user":
             origin = payload.get("origin")
@@ -501,6 +512,11 @@ class Intake:
             if digest.partial.strip() and not digest.last_answer:
                 digest.last_answer = digest.partial.strip()[-ANSWER_TAIL:]
             digest.partial = ""
+            if digest.status_turn:
+                # M90 §18.8: a status turn's answer never wakes Jarvis by itself;
+                # the waiting session_ask or the next tick reads it.
+                digest.status_turn = False
+                return
             if reason == "complete" and _says_work_remains(digest.last_answer):
                 digest.unfinished_since = self.service.clock.monotonic()
                 self._plan_stall()
@@ -610,7 +626,9 @@ class Intake:
             route = request.get("route") or service.route_question(request, session) or "person"
         paused = service.engine.pause_state(session_id).paused
         self._requests[request_id] = session_id
-        digest.pending[request_id] = PendingItem(kind, request_id, str(route), summary)
+        digest.pending[request_id] = PendingItem(
+            kind, request_id, str(route), summary, raised_mono=service.clock.monotonic()
+        )
         digest.touch(service.now_iso())
         label = service.label(digest)
         if route == "auto" and decision is not None:
@@ -622,6 +640,11 @@ class Intake:
                 if decision is not None and getattr(decision.verdict, "read_only", False)
                 else ""
             )
+            # M90 §18.6-18.7: the person's matching record and a past correction.
+            from snowpea_core.jarvis import answering
+
+            marker += answering.wake_hint(service, kind, request, decision,
+                                          digest.project)[:220]
             self._queue_routed(
                 WakeItem(
                     _one_line(f"{kind} {request_id}{marker} in {label}: {summary}", LINE_MAX),
@@ -718,6 +741,11 @@ class Intake:
         request_id = str(params.get("requestId") or "")
         session_id = self._requests.pop(request_id, None)
         self.service.forget_request(request_id)
+        # M90 §18.5: Jarvis hears how a request it escalated was answered.
+        from snowpea_core.jarvis import answering
+
+        if request_id in answering.breakers_of(self.service).escalated:
+            self.service._soon(answering.on_resolved(self.service, "resolved", dict(params)))
         if session_id is None:
             return
         digest = self.digests.get(session_id)

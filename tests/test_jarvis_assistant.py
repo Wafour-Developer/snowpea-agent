@@ -24,11 +24,14 @@ from _support import make_shared_daemon as make_daemon
 from aiohttp import web
 
 from snowpea_core.config.credentials import CredentialStore
-from snowpea_core.jarvis import briefing, presets
-from snowpea_core.jarvis import tools as jarvis_tools
+from snowpea_core.jarvis import agenda_fold, briefing, presets
 from snowpea_core.providers.base import ChatMessage, StreamEvent, ToolCall, Usage
 from snowpea_core.scheduler.jobs import utc_now
-from snowpea_core.server.protocol import CAPABILITIES, PENDING_CAPABILITIES
+from snowpea_core.server.protocol import (
+    CAPABILITIES,
+    PENDING_CAPABILITIES,
+    JarvisAgendaCreateParams,
+)
 from snowpea_core.session.history import message_text
 from snowpea_core.tools import mcp_catalog, mcp_client, mcp_config
 from snowpea_core.tools.registry import ToolContext
@@ -354,7 +357,11 @@ async def test_list_apply_is_idempotent_and_tags_the_tools(
         )
         assert again["already"] is True
         assert (core.paths.home / ".mcp.json").read_text() == before
-        assert len([j for j in await core.scheduler.list() if j.target == "jarvis-task"]) == 1
+        # (The agenda's own mail_sync job, M90 §18.11, is not the person's recipe job.)
+        assert len([
+            j for j in await core.scheduler.list()
+            if j.target == "jarvis-task" and j.target_data["kind"] != "mail_sync"
+        ]) == 1
 
         listed = (await client.ok("mcp.preset.list", {}))["presets"]
         assert next(p for p in listed if p["id"] == "fakemail")["appliedServers"] == [
@@ -562,8 +569,12 @@ async def test_briefing_set_get_fire_and_restart(
         client = await connect(http, daemon)
         worker = await core.sessions.create(tmp_path / "proj", mode="auto")
         worker.title = "Fix the login bug"
-        todo = jarvis_tools.TodoBook(core.jarvis.folder())
-        todo.save([{"id": "t-1", "text": "renew the cert", "due": "2026-12-01", "done": False}])
+        core.jarvis.agenda.create(
+            JarvisAgendaCreateParams(
+                title="renew the cert", action="person_task", dueAt="2026-12-01T00:00:00Z",
+            ),
+            actor="person",
+        )
 
         on = await client.ok(
             "jarvis.briefing.set",
@@ -664,6 +675,9 @@ async def test_the_briefing_covers_mail_through_the_isolated_worker(
         core = daemon.core
         client = await connect(http, daemon)
         await client.ok("mcp.preset.apply", _apply_params(log))
+        # Only the briefing fires here, not the agenda's own mail sync (§18.11).
+        core.settings.jarvis.agenda.mail.enabled = False
+        await core.jarvis.sync_agenda()
         await briefing.set_briefing(core, enabled=True, sections=["mail"])
         job = await briefing._job(core)
         await _idle(core.jarvis.session())
@@ -904,14 +918,15 @@ async def test_recurring_todos_come_back_after_they_are_done(
         assert "next due" in done.output
         listing = await _jcall(core, "todo_list", {})
         assert "water plants" in listing.output and "weekly" in listing.output
-        item = jarvis_tools.TodoBook(core.jarvis.folder()).load()[0]
-        assert item["done"] is False and item["due"] > "2026-01-05"
+        # M90 §18.11.4: the to-do is an agenda person_task now.
+        item = agenda_fold.todo_items(core.jarvis)[0]
+        assert item.status == "open" and agenda_fold.due_day(item) > "2026-01-05"
         # A plain to-do still closes.
         plain = await _jcall(core, "todo_add", {"text": "once", "due": "2026-02-01"})
         await _jcall(core, "todo_done", {"id": plain.meta["id"]})
         assert [
-            i for i in jarvis_tools.TodoBook(core.jarvis.folder()).load() if i["text"] == "once"
-        ][0]["done"]
+            i for i in agenda_fold.todo_items(core.jarvis, include_done=True) if i.title == "once"
+        ][0].status == "done"
     finally:
         await daemon.stop()
 

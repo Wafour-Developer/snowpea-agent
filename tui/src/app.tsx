@@ -62,6 +62,12 @@ import { pendingNote } from "./slash/browserLogin.js";
 import { loginsSubCommands, parseLoginsCommand } from "./slash/vaultLogins.js";
 import { runLoginsCommand } from "./hooks/vaultLogins.js";
 import { CodePrompt } from "./components/CodePrompt.js";
+import { agendaLoopSubCommands, parseAgendaCommand, parseLoopCommand } from "./slash/agendaLoop.js";
+import { runAgendaCommand, runLoopCommand } from "./hooks/agendaLoop.js";
+import { decisionsSubCommands, parseDecisionsCommand } from "./slash/decisions.js";
+import { runDecisionsCommand } from "./hooks/decisions.js";
+import { RememberStep } from "./components/RememberStep.js";
+import { rememberOffered, type Remember } from "./slash/remember.js";
 import { WebScreen } from "./components/WebScreen.js";
 import { useWebScreen, type WebScreenHook } from "./hooks/useWebScreen.js";
 import { webRemoteSupported } from "./state/web-remote.js";
@@ -297,6 +303,12 @@ const VAULT_REVOKE_OPTIONS: ConfirmOption<boolean>[] = [
 /** `/browser uninstall`: delete the module, or not (M90 §16). */
 const BROWSER_REMOVE_OPTIONS: ConfirmOption<boolean>[] = [
   { label: "Delete the browser module", value: true, shortcut: "y", danger: true },
+  { label: "Keep it", value: false, shortcut: "n" },
+];
+
+/** `/jarvis decisions revoke`: revoke the record, or not (M90 §18.5). */
+const DECISION_REVOKE_OPTIONS: ConfirmOption<boolean>[] = [
+  { label: "Revoke the decision", value: true, shortcut: "y", danger: true },
   { label: "Keep it", value: false, shortcut: "n" },
 ];
 
@@ -736,6 +748,13 @@ export function App({
   } | null>(null);
   /** The install job `/browser install|update` started: its progress events print as notes. */
   const browserProgressRef = useRef(new ProgressPrinter());
+  /** "Remember this answer" (M90 §18.5): the step waiting between the person's choice and its sending. */
+  const [rememberAsk, setRememberAsk] = useState<{ done: (remember: Remember | null) => void } | null>(null);
+  /** `/jarvis decisions revoke`: the question waiting for the person's answer. */
+  const [decisionAsk, setDecisionAsk] = useState<{
+    question: string;
+    answer: (yes: boolean) => void;
+  } | null>(null);
   /** What the open picker chooses: the session's model, or the vision model. */
   const [pickerPurpose, setPickerPurpose] = useState<"model" | "vision">("model");
   /** `/skill create` with no arguments: the three questions are up. */
@@ -1631,6 +1650,8 @@ export function App({
       ...ttsSubCommands(draft),
       ...voiceSubCommands(draft),
       ...jarvisSubCommands(draft),
+      ...agendaLoopSubCommands(draft),
+      ...decisionsSubCommands(draft),
       ...securitySubCommands(draft),
       ...guidelinesSubCommands(draft),
       ...browserSubCommands(draft),
@@ -2393,6 +2414,56 @@ export function App({
    * `/guidelines [show | diff]` (M90 §17.3): the person's global guidelines.
    * The edit borrows the terminal the way `/skill edit` does.
    */
+  /**
+   * `/jarvis decisions …` (M90 §18.5-18.7): the decision records, revoke, and
+   * "Correct this". Tried before the Jarvis screens' own parser.
+   */
+  const decisionsCommand = useCallback(
+    (line: string): boolean => {
+      const command = parseDecisionsCommand(line);
+      if (!command) return false;
+      void runDecisionsCommand(command, {
+        call: (method, params) => client.call(method as any, (params ?? {}) as any),
+        capabilities: client.serverCapabilities?.() ?? [],
+        note: (text, warning) => dispatch({ type: "note", text, ...(warning ? { warning: true } : {}) }),
+        toast: showToast,
+        confirm: (question) =>
+          new Promise<boolean>((resolve) => {
+            setDecisionAsk({
+              question,
+              answer: (yes) => {
+                setDecisionAsk(null);
+                resolve(yes);
+              },
+            });
+          }),
+      }).catch(() => dispatch({ type: "note", text: "/jarvis decisions failed" }));
+      return true;
+    },
+    [client, showToast],
+  );
+
+  /**
+   * `/jarvis agenda …` and `/jarvis loop …` (M90 §18): tried before the Jarvis
+   * screens' own parser, which does not know them.
+   */
+  const agendaLoopCommand = useCallback(
+    (line: string): boolean => {
+      const agenda = parseAgendaCommand(line);
+      const loop = agenda ? null : parseLoopCommand(line);
+      if (!agenda && !loop) return false;
+      const deps = {
+        call: (method: string, params?: Record<string, unknown>) => client.call(method as any, (params ?? {}) as any),
+        capabilities: client.serverCapabilities?.() ?? [],
+        note: (text: string, warning?: boolean) => dispatch({ type: "note", text, ...(warning ? { warning: true } : {}) }),
+      };
+      const run = agenda ? runAgendaCommand(agenda, deps) : runLoopCommand(loop!, deps);
+      void run.catch(() => dispatch({ type: "note", text: "/jarvis failed" }));
+      return true;
+    },
+    [client],
+  );
+
   const guidelinesCommand = useCallback(
     (line: string): boolean => {
       const command = parseGuidelinesCommand(line);
@@ -2852,8 +2923,17 @@ export function App({
         history?.add(text, workdir);
         return;
       }
-      // `/jarvis logins` first: the Jarvis screens' parser would call it a usage error.
+      // `/jarvis logins`, `/jarvis decisions`, `/jarvis agenda` and `/jarvis loop` first:
+      // the Jarvis screens' parser would call them a usage error.
       if (loginsCommand(text)) {
+        history?.add(text, workdir);
+        return;
+      }
+      if (decisionsCommand(text)) {
+        history?.add(text, workdir);
+        return;
+      }
+      if (agendaLoopCommand(text)) {
         history?.add(text, workdir);
         return;
       }
@@ -3198,6 +3278,8 @@ export function App({
       editSkill,
       guidelinesCommand,
       browserCommand,
+      agendaLoopCommand,
+      decisionsCommand,
       openMcpCatalog,
       openMcpConfigure,
       showToast,
@@ -3333,21 +3415,42 @@ export function App({
 
   const decideApproval = useCallback(
     (answer: ApprovalAnswer, reason?: string) => {
-      if (answer.switchToAuto) {
-        if (state.mode === "plan") planThenAuto();
-        else changeMode("auto");
+      const entry = state.pendingApproval;
+      const finish = (remember: Remember | null): void => {
+        if (answer.switchToAuto) {
+          if (state.mode === "plan") planThenAuto();
+          else changeMode("auto");
+        }
+        const requestId = entry?.requestId;
+        const resolve = requestId ? approvalResolvers.current.get(requestId) : undefined;
+        if (requestId) approvalResolvers.current.delete(requestId);
+        if (requestId) dispatch({ type: "approval/resolved", requestId });
+        // `reason` is only ever set by "No, with reason"; the daemon quotes it
+        // back to the model as the tool's refusal (M15b §1).
+        const { decision, scope } = answer;
+        if (requestId) rememberChosenScope(requestId, decision, scope);
+        if (requestId && remember) {
+          // The interactive reply cannot carry `remember`: answer through approval.respond, like a proposal's press.
+          void client
+            .respondApproval(requestId, decision, scope, reason, undefined, remember)
+            .catch((error: unknown) => dispatch({ type: "error", message: rpcErrorText(error) }));
+          return;
+        }
+        resolve?.(reason ? { decision, scope, reason } : { decision, scope });
+      };
+      // M90 §18.5: offer "remember this answer" before the answer goes out.
+      if (entry && rememberOffered({ capabilities: client.serverCapabilities?.() ?? [], personOnly: entry.personOnly === true, guard: (entry as { guard?: string | null }).guard ?? null })) {
+        setRememberAsk({
+          done: (remember) => {
+            setRememberAsk(null);
+            finish(remember);
+          },
+        });
+        return;
       }
-      const requestId = state.pendingApproval?.requestId;
-      const resolve = requestId ? approvalResolvers.current.get(requestId) : undefined;
-      if (requestId) approvalResolvers.current.delete(requestId);
-      if (requestId) dispatch({ type: "approval/resolved", requestId });
-      // `reason` is only ever set by "No, with reason"; the daemon quotes it
-      // back to the model as the tool's refusal (M15b §1).
-      const { decision, scope } = answer;
-      if (requestId) rememberChosenScope(requestId, decision, scope);
-      resolve?.(reason ? { decision, scope, reason } : { decision, scope });
+      finish(null);
     },
-    [changeMode, planThenAuto, state.mode, state.pendingApproval],
+    [changeMode, client, planThenAuto, state.mode, state.pendingApproval],
   );
 
   /**
@@ -3383,13 +3486,41 @@ export function App({
 
   const answerQuestion = useCallback(
     (answers: QuestionAnswerItem[]) => {
-      const requestId = state.pendingQuestion?.requestId;
-      const resolve = requestId ? questionResolvers.current.get(requestId) : undefined;
-      if (requestId) questionResolvers.current.delete(requestId);
-      if (requestId) dispatch({ type: "question/resolved", requestId });
-      resolve?.({ answers });
+      const entry = state.pendingQuestion;
+      const finish = (remember: Remember | null): void => {
+        const requestId = entry?.requestId;
+        const resolve = requestId ? questionResolvers.current.get(requestId) : undefined;
+        if (requestId) questionResolvers.current.delete(requestId);
+        if (requestId) dispatch({ type: "question/resolved", requestId });
+        if (requestId && remember) {
+          // The interactive reply cannot carry `remember`: answer through question.respond.
+          void client.respondQuestion(requestId, answers, remember).catch((error: unknown) => dispatch({ type: "error", message: rpcErrorText(error) }));
+          return;
+        }
+        resolve?.({ answers });
+      };
+      // M90 §18.5: not for a person-only batch, a secret answer or a declined (empty) one.
+      const q = entry as { personOnly?: boolean; neverDelegable?: boolean; kind?: string | null; questions?: Array<{ secret?: boolean }> } | null;
+      if (
+        entry &&
+        rememberOffered({
+          capabilities: client.serverCapabilities?.() ?? [],
+          personOnly: q?.personOnly === true || q?.neverDelegable === true || q?.kind === "mode",
+          secret: (q?.questions ?? []).some((question) => question.secret === true),
+          empty: answers.length === 0,
+        })
+      ) {
+        setRememberAsk({
+          done: (remember) => {
+            setRememberAsk(null);
+            finish(remember);
+          },
+        });
+        return;
+      }
+      finish(null);
     },
-    [state.pendingQuestion],
+    [client, state.pendingQuestion],
   );
 
   const respondQueued = useCallback(
@@ -3399,14 +3530,26 @@ export function App({
       const personOnly = state.approvalQueue.find((entry) => entry.requestId === requestId)?.personOnly === true;
       rememberChosenScope(requestId, decision, personOnly ? "once" : scope);
       const known = knownApprovalsRef.current.find((request) => request.requestId === requestId);
-      void client
-        .respondApproval(requestId, decision, personOnly ? "once" : scope, reason)
-        .then((result: unknown) => {
-          // Core kept an allow narrower than chosen: the result's scope says what applies.
-          const line = respondResultNote(requestId, result as { scope?: string | null } | null, known);
-          if (line) dispatch({ type: "note", text: line });
-        })
-        .catch((error: unknown) => dispatch({ type: "error", message: rpcErrorText(error) }));
+      const send = (remember: Remember | null): void => {
+        void client
+          .respondApproval(requestId, decision, personOnly ? "once" : scope, reason, undefined, remember)
+          .then((result: unknown) => {
+            // Core kept an allow narrower than chosen: the result's scope says what applies.
+            const line = respondResultNote(requestId, result as { scope?: string | null } | null, known);
+            if (line) dispatch({ type: "note", text: line });
+          })
+          .catch((error: unknown) => dispatch({ type: "error", message: rpcErrorText(error) }));
+      };
+      if (rememberOffered({ capabilities: client.serverCapabilities?.() ?? [], personOnly, guard: (known as { guard?: string | null } | undefined)?.guard ?? null })) {
+        setRememberAsk({
+          done: (remember) => {
+            setRememberAsk(null);
+            send(remember);
+          },
+        });
+        return;
+      }
+      send(null);
     },
     [client, state.approvalQueue],
   );
@@ -3450,6 +3593,8 @@ export function App({
       browserAsk !== null ||
       vaultAsk !== null ||
       codeAsk !== null ||
+      rememberAsk !== null ||
+      decisionAsk !== null ||
       modelPicker ||
       providers.ui !== null ||
       screens.ui !== null ||
@@ -3835,6 +3980,19 @@ export function App({
         </Box>
       ) : null}
 
+      {decisionAsk !== null ? (
+        <Box flexDirection="column">
+          <Text bold>{decisionAsk.question}</Text>
+          <ConfirmMenu<boolean>
+            options={DECISION_REVOKE_OPTIONS}
+            initialIndex={1}
+            escapeValue={false}
+            onChoose={decisionAsk.answer}
+            isActive={state.pendingApproval === null && state.pendingQuestion === null}
+          />
+        </Box>
+      ) : null}
+
       {update.phase === "confirm" ? (
         <ConfirmMenu<boolean>
           options={UPDATE_OPTIONS}
@@ -3854,13 +4012,15 @@ export function App({
       <ApprovalQueue
         requests={proposalEntry && proposalEntry.source === "queue" ? state.approvalQueue.filter((entry) => entry !== proposalEntry) : state.approvalQueue}
         onRespond={respondQueued}
-        isActive={queueFocused && state.pendingApproval === null && state.pendingQuestion === null}
+        isActive={queueFocused && state.pendingApproval === null && state.pendingQuestion === null && rememberAsk === null}
         onBlur={() => setQueueFocused(false)}
       />
 
       <JarvisPanel lines={jarvisPanelLines} />
 
-      {state.pendingQuestion ? (
+      {rememberAsk !== null ? (
+        <RememberStep local onDone={rememberAsk.done} />
+      ) : state.pendingQuestion ? (
         <QuestionPrompt request={state.pendingQuestion} onAnswer={answerQuestion} label={screenQuestionLabel} refusal={openRefusal} />
       ) : proposalEntry && proposalCard ? (
         // A Jarvis proposal (M90): its facts, a picker and one key per button.
@@ -4002,7 +4162,7 @@ export function App({
             setFocus(INPUT_FOCUS);
             void client.interrupt(sessionId).catch(() => undefined);
           }}
-          disabled={skillForm || mcpForm !== null || mcpCatalog !== null || mcpConfigure !== null || showHelp || update.phase === "confirm" || guidelinesAsk !== null || browserAsk !== null || vaultAsk !== null || codeAsk !== null || update.phase === "running" || update.phase === "done" || approvalActive || queueFocused || !isInput(focus) || openAgent !== null || externalViewOnly !== null && externalOpen !== null || screens.ui !== null || security.ui !== null || web.ui !== null || trust.ui !== null || trust.gate !== null || feedback.ui !== null || providers.ui !== null || disk.open}
+          disabled={skillForm || mcpForm !== null || mcpCatalog !== null || mcpConfigure !== null || showHelp || update.phase === "confirm" || guidelinesAsk !== null || browserAsk !== null || vaultAsk !== null || codeAsk !== null || decisionAsk !== null || rememberAsk !== null || update.phase === "running" || update.phase === "done" || approvalActive || queueFocused || !isInput(focus) || openAgent !== null || externalViewOnly !== null && externalOpen !== null || screens.ui !== null || security.ui !== null || web.ui !== null || trust.ui !== null || trust.gate !== null || feedback.ui !== null || providers.ui !== null || disk.open}
         />
       )}
     </>

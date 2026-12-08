@@ -112,6 +112,7 @@ CONTROL: tuple[ControlEntry, ...] = (
     ControlEntry("jarvis/vault", "all", "Jarvis's saved logins (the vault)"),
     ControlEntry("browser/sessions", "all", "the sessions' browser profiles (cookies, logins)"),
     ControlEntry("browser-install.json", "write", "where the snowpea browser is installed"),
+    ControlEntry("jarvis/agenda.db*", "write", "Jarvis's agenda and item history"),
     ControlEntry("jarvis", "write", "Jarvis mode's delegation rules and ledger"),
     ControlEntry("security", "write", "the security check's own records"),
     ControlEntry("state.db*", "write", "the session store",

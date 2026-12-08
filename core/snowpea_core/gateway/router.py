@@ -1995,6 +1995,11 @@ class GatewayRouter:
             return
         if routed and self.jarvis.hidden(request):
             return  # a project hidden from Jarvis is not forwarded by it either (H3)
+        if (routed and not isinstance(request.get("proposal"), dict)
+                and self.jarvis.quiet_hours()):
+            # M90 §18.2: during Jarvis's quiet hours an agent's request stays in the
+            # app; the loop's first tick after them shares what still waits.
+            return
         job = request.get("job") if isinstance(request.get("job"), dict) else None
         label = self.jarvis.label(request) if routed else self._session_label(session_id)
         if job is not None and not routed:

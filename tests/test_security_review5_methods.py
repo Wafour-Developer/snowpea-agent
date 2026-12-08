@@ -48,7 +48,8 @@ TABLE: dict[str, tuple[str, ...]] = {
         "session.create", "session.prompt", "session.steer", "session.interrupt",
         "session.close", "session.rename", "session.setMode", "session.setModel",
         "session.setEffort", "session.setAgent", "session.setActive", "session.pin",
-        "session.archive", "session.deleteSaved", "session.delete", "session.fork", "session.lineage",
+        "session.archive", "session.deleteSaved", "session.delete", "session.fork",
+        "session.lineage",
         "session.compact", "session.continue", "session.notice", "session.artifacts",
         "session.paths",
         "session.attachments",
@@ -135,6 +136,15 @@ TABLE: dict[str, tuple[str, ...]] = {
         "jarvis.project.rename", "jarvis.project.alias", "jarvis.escalations.list",
         "jarvis.escalations.dismiss", "jarvis.ledger", "jarvis.delegation.list",
         "jarvis.handback", "jarvis.briefing.get",
+        "jarvis.agenda.list", "jarvis.agenda.get",
+        # M90 WP16: the periodic review, from any person surface.
+        "jarvis.loop.status", "jarvis.loop.run", "jarvis.loop.pause", "jarvis.loop.resume",
+        "jarvis.loop.reports",
+        # M90 WP19: decision records (list, revoke, narrow, correct) from any person surface.
+        "jarvis.decisions.list", "jarvis.decisions.revoke", "jarvis.decisions.update",
+        "jarvis.decision.correct",
+        # M90 WP23: standing orders (list, revoke) from any person surface.
+        "jarvis.orders.list", "jarvis.orders.revoke",
         # 1.56.0: the per-session Jarvis switch (grants nothing by itself).
         "jarvis.session.set",
         # jarvis.briefing.set: a remote login only turns it off (review 8, H8-2).
@@ -194,6 +204,8 @@ TABLE: dict[str, tuple[str, ...]] = {
         "host.human.needed", "host.human.ended", "host.view.frame", "host.view.ended",
         # M90 §9.6.7: replacing a saved login's value is a local person's.
         "jarvis.vault.replace",
+        # M90 WP17: the agenda's writes; its reads are with the Jarvis reads.
+        "jarvis.agenda.create", "jarvis.agenda.update", "jarvis.agenda.close",
         # Security review 8, H8-2 (was yynnnn): a grant persists; a remote login
         # still revokes, takes over and hands back.
         "jarvis.delegation.set",

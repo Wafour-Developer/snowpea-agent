@@ -2786,7 +2786,58 @@ ProposalKind = Literal[
     # M90 §9.6 (WP25): save a login captured from a chat / ask for a login.
     "credential_confirm",
     "credential_request",
+    "mcp_probe",
+    # M90 §18.6 (jarvisPrecedents): "from now on, X" — a decision record that
+    # quotes the person's own message; the person confirms it with one press.
+    "decision_record",
+    # M90 §18.11.2 (jarvisStandingOrders): one exact MCP call the person confirms
+    # (the server runs exactly those arguments), and a standing order quoting the
+    # person's own message.
+    "mcp_action",
+    "standing_order",
 ]
+
+#: Where a decision record (precedent) applies (M90 §18.6, jarvisPrecedents).
+JarvisPrecedentScope = Literal["session", "project", "global"]
+
+
+class JarvisRecommendation(Payload):
+    """Jarvis's summary and recommendation on a request it handed to the person
+    (``request_escalate``, M90 §18.5, capability jarvisPrecedents).
+
+    Jarvis's own words, clipped plain text: show them labelled as Jarvis's next
+    to the agent's original request (which stays unchanged), never as markup.
+    The person's answer goes to the agent as theirs.
+    """
+
+    summary: str = Field(description="Jarvis's one-paragraph summary (at most 600 characters).")
+    recommendation: str = Field(
+        description="What Jarvis recommends (at most 300 characters)."
+    )
+    why: str | None = Field(default=None, description="Why (at most 300 characters).")
+    at: str = Field(description="UTC ISO time Jarvis wrote it.")
+
+
+class JarvisRemember(Payload):
+    """``approval.respond`` / ``question.respond`` ``remember`` (M90 §18.5, jarvisPrecedents):
+    the person's answer also becomes a decision record Jarvis may cite for similar
+    requests.  Only a person's own answer makes one; a remote web login may not make a
+    'global' one (jarvis_person_only).  An approval is remembered only when the engine
+    judged it 'risky' (never a guarded or never-delegable one); refused (invalid_params)
+    before anything is answered otherwise.
+    """
+
+    scope: JarvisPrecedentScope = Field(
+        default="project",
+        description="session (this session), project (this project) or global (everywhere).",
+    )
+    expiresAt: str | None = Field(
+        default=None,
+        description="UTC ISO expiry, at most 180 days ahead; null: 30 days (or never with never).",
+    )
+    never: bool = Field(
+        default=False, description="No expiry, chosen explicitly by the person."
+    )
 
 #: The buttons a proposal card may carry besides confirm/decline (M90 §3.1).
 ProposalActionId = Literal[
@@ -3106,6 +3157,15 @@ class ApprovalRequest(Payload):
             "the generic person-only card, which still confirms or declines it. Null otherwise."
         ),
     )
+    jarvisRecommendation: JarvisRecommendation | None = Field(
+        default=None,
+        description=(
+            "M90 (jarvisPrecedents): Jarvis handed this request to the person with its "
+            "summary and recommendation (request_escalate). Show it labelled as Jarvis's "
+            "beside the unchanged request; the person's answer goes to the agent as theirs. "
+            "Null otherwise."
+        ),
+    )
 
 
 class ApprovalAskParams(Payload):
@@ -3275,6 +3335,14 @@ class ApprovalRespondParams(Payload):
             "does not offer."
         ),
     )
+    remember: JarvisRemember | None = Field(
+        default=None,
+        description=(
+            "M90 (jarvisPrecedents): 'Remember this for similar requests' — the person's "
+            "answer also becomes a decision record (jarvis.decisions.list) Jarvis may cite "
+            "for the same request later. Independent of scope (which stores an allow rule)."
+        ),
+    )
 
 
 class ApprovalAnswer(Payload):
@@ -3418,6 +3486,10 @@ class QuestionRequest(Payload):
             "Clients label it \"always asks you\". Null otherwise."
         ),
     )
+    jarvisRecommendation: JarvisRecommendation | None = Field(
+        default=None,
+        description="As ApprovalRequest.jarvisRecommendation (M90, jarvisPrecedents).",
+    )
 
 
 class QuestionListResult(Payload):
@@ -3448,6 +3520,15 @@ class QuestionRespondParams(Payload):
     answers: list[QuestionAnswerItem] = Field(
         default_factory=list,
         description="One entry per question, in question order; empty declines the batch.",
+    )
+    remember: JarvisRemember | None = Field(
+        default=None,
+        description=(
+            "M90 (jarvisPrecedents): as ApprovalRespondParams.remember — the answer becomes "
+            "a decision record Jarvis may cite when the same question comes again. Refused "
+            "(invalid_params) before answering for an empty answer, a secret question or "
+            "one that mentions a guarded action."
+        ),
     )
 
 
@@ -7797,6 +7878,14 @@ class TurnStarted(Payload):
     goalId: str | None = Field(
         default=None, description="The goal the round works on (1.50.0); absent otherwise."
     )
+    noTools: bool | None = Field(
+        default=None,
+        description=(
+            "True for a Jarvis status turn (M90 sessionAside, session_ask modes idle/queue): "
+            "the turn was offered no tools and ran none, so it could not start or change "
+            "work. Null on every other turn."
+        ),
+    )
 
 
 class TurnQueued(Payload):
@@ -8347,6 +8436,8 @@ RouteChangeReason = Literal[
     "refused",
     "session_on",
     "session_off",
+    # M90 (jarvisPrecedents): Jarvis handed it to the person with its recommendation.
+    "escalated",
 ]
 
 
@@ -8368,8 +8459,14 @@ class _RouteChanged(Payload):
             "refused Jarvis's or its own decision, e.g. on a re-check). 1.56.0 "
             "(jarvisSessionSwitch): session_on (the session's Jarvis switch was turned on "
             "while it waited: routed as if it had just been asked), session_off (the switch "
-            "was turned off: route null, the person's as with Jarvis mode off)."
+            "was turned off: route null, the person's as with Jarvis mode off). M90 "
+            "(jarvisPrecedents): escalated (Jarvis handed it to the person with "
+            "jarvisRecommendation)."
         )
+    )
+    jarvisRecommendation: JarvisRecommendation | None = Field(
+        default=None,
+        description="With reason 'escalated': Jarvis's summary and recommendation (M90).",
     )
 
 
@@ -9988,6 +10085,106 @@ class JarvisSessionChangedNotification(Payload):
     )
 
 
+PrecedentAction = Literal["revoke", "narrow", "keep"]
+
+
+class JarvisDecisionCorrection(Payload):
+    """The person corrected one of Jarvis's direct answers (M90 §18.7, jarvisPrecedents)."""
+
+    id: str = Field(description="The correction's ledger id.")
+    at: str = Field(description="UTC ISO time.")
+    by: str = Field(description="The person's surface.")
+    precedentAction: PrecedentAction | None = Field(
+        default=None, description="What the person did with the cited decision record, if any."
+    )
+
+
+class JarvisPrecedentMatch(Payload):
+    """What a decision record matches; the server checks it on structured fields only
+    (M90 §18.6).  Question fields for kind 'question', approval fields for 'approval'."""
+
+    fingerprint: str | None = Field(
+        default=None, description="Question: hash of the normalised questions and option sets."
+    )
+    questions: list[str] | None = Field(
+        default=None, description="Question: the normalised question texts, in order."
+    )
+    options: list[list[str]] | None = Field(
+        default=None, description="Question: each question's normalised option labels."
+    )
+    answers: list[QuestionAnswerItem] | None = Field(
+        default=None, description="Question: the recorded answer; Jarvis's must equal it."
+    )
+    similar: bool = Field(
+        default=False,
+        description=(
+            "Question: also match a re-worded question (token Jaccard >= 0.7 per question) "
+            "with the identical option sets."
+        ),
+    )
+    tool: str | None = Field(default=None, description="Approval: the tool name.")
+    classification: Literal["risky"] | None = Field(
+        default=None,
+        description="Approval: the engine's verdict class (never a guarded or 'never' one).",
+    )
+    decision: Decision | None = Field(
+        default=None, description="Approval: the recorded decision; Jarvis's must equal it."
+    )
+    command: str | None = Field(default=None, description="Approval: this exact command.")
+    commandPrefix: str | None = Field(
+        default=None,
+        description=(
+            "Approval: commands starting with this prefix and a space (a plain command line: "
+            "no ; & | ` $ < > or newline after it)."
+        ),
+    )
+    path: str | None = Field(
+        default=None,
+        description="Approval: this path, or anything under it (inside the scope's project).",
+    )
+
+
+class JarvisPrecedentSource(Payload):
+    """Where a decision record came from: always a person's own act."""
+
+    type: Literal["answer", "proposal"] = Field(
+        description="answer: a relayed request answered with 'remember'; proposal: a confirmed "
+        "decision_record proposal quoting the person's message."
+    )
+    requestId: str | None = None
+    proposalId: str | None = None
+    messageRef: str | None = Field(
+        default=None, description="proposal: the person's human-turn message (turn) id."
+    )
+    by: str = Field(description="The person's surface that created it.")
+    at: str = Field(description="UTC ISO time it was created.")
+
+
+class JarvisDecisionRecord(Payload):
+    """A decision record ("already decided", M90 §18.6, capability jarvisPrecedents),
+    kept in $SNOWPEA_HOME/jarvis/decisions.db under the tamper guard.  Only a person
+    creates, widens or extends one; Jarvis may only cite it."""
+
+    id: str = Field(description="'dr-…'.")
+    kind: Literal["question", "approval"]
+    scope: JarvisPrecedentScope
+    target: str | None = Field(
+        default=None, description="session: the session id; project: the project root."
+    )
+    statement: str = Field(description="The person's decision in the person's own words.")
+    source: JarvisPrecedentSource
+    match: JarvisPrecedentMatch
+    createdAt: str
+    expiresAt: str | None = Field(default=None, description="UTC ISO; null: never.")
+    expired: bool = Field(default=False, description="Past expiresAt: it matches nothing.")
+    uses: int = 0
+    lastUsedAt: str | None = None
+    corrections: int = Field(default=0, description="Two corrections disable it.")
+    state: Literal["active", "revoked", "disabled"] = "active"
+    stateAt: str | None = None
+    stateBy: str | None = None
+
+
 class JarvisDecision(Payload):
     """One ledger entry (1.53.0): a decision on behalf of a supervised session."""
 
@@ -10049,6 +10246,26 @@ class JarvisDecision(Payload):
     )
     grantId: str | None = Field(default=None, description="Grant that allowed it, when one did.")
     reason: str = Field(default="", description="Why, as Jarvis or the engine stated it.")
+    precedentId: str | None = Field(
+        default=None,
+        description=(
+            "M90 (jarvisPrecedents): the decision record ('dr-…') Jarvis cited and the server "
+            "matched; null when none was cited."
+        ),
+    )
+    why: str | None = Field(
+        default=None, description="M90: Jarvis's reason for citing the precedent."
+    )
+    correctable: bool | None = Field(
+        default=None,
+        description=(
+            "M90: a direct answer by Jarvis (an approval or question it decided): offer "
+            "'Correct this' (jarvis.decision.correct). Null otherwise."
+        ),
+    )
+    correction: JarvisDecisionCorrection | None = Field(
+        default=None, description="M90: the person's latest correction of it, when one."
+    )
 
 
 class JarvisLedgerParams(Payload):
@@ -10069,6 +10286,183 @@ class JarvisLedgerResult(Payload):
     nextBefore: str | None = Field(
         default=None, description="Cursor for the next page; null at the end."
     )
+
+
+class JarvisDecisionsListParams(Payload):
+    state: Literal["active", "revoked", "disabled"] | None = Field(
+        default=None, description="Only records in this state."
+    )
+    scope: JarvisPrecedentScope | None = Field(default=None, description="Only this scope.")
+
+
+class JarvisAnswerStats(Payload):
+    answers: int = Field(description="Direct answers by Jarvis (approvals and questions).")
+    corrected: int = Field(description="Of those, how many the person corrected.")
+
+
+class JarvisDecisionStats(Payload):
+    """Jarvis's direct-answer accuracy (M90 §18.7): answers without a correction / all."""
+
+    days: int = Field(description="The window, in days (30).")
+    answers: int
+    corrected: int
+    accuracy: float | None = Field(
+        default=None, description="(answers - corrected) / answers; null with no answers."
+    )
+    byKind: dict[str, JarvisAnswerStats] = Field(
+        default_factory=dict, description="'approval' and 'question'."
+    )
+    precedentAnswers: int = Field(default=0, description="Answers that cited a record.")
+
+
+class JarvisDecisionsListResult(Payload):
+    records: list[JarvisDecisionRecord] = Field(default_factory=list, description="Newest first.")
+    stats: JarvisDecisionStats
+
+
+class JarvisDecisionsRevokeParams(Payload):
+    id: str = Field(description="The record ('dr-…').")
+
+
+class JarvisDecisionsUpdateParams(Payload):
+    """Narrow a record: a smaller scope, an earlier expiry, a tighter match.  Widening
+    is a new record.  A 'global' record needs a local person (jarvis_person_only)."""
+
+    id: str
+    scope: JarvisPrecedentScope | None = Field(
+        default=None, description="A narrower scope: global -> project -> session."
+    )
+    target: str | None = Field(
+        default=None,
+        description="With scope: the project root (inside the old project) or the session id.",
+    )
+    expiresAt: str | None = Field(
+        default=None, description="An earlier expiry (UTC ISO); never later than the current one."
+    )
+    match: JarvisPrecedentMatch | None = Field(
+        default=None,
+        description=(
+            "A tighter match: similar off, a commandPrefix replaced by an exact command it "
+            "covers, a path under the old one. Fields left out keep their value."
+        ),
+    )
+
+
+class JarvisDecisionCorrectParams(Payload):
+    ledgerId: str = Field(description="The ledger id of Jarvis's direct answer ('jl-…').")
+    text: str = Field(
+        description="The person's correction (at most 2,000 characters); sent to the agent."
+    )
+    precedentAction: PrecedentAction | None = Field(
+        default=None,
+        description=(
+            "When the answer cited a decision record: revoke it, narrow it (its scope one "
+            "step: global -> this project, project -> this session) or keep it (this case "
+            "was different). Left out: the result asks (askPrecedent)."
+        ),
+    )
+
+
+class JarvisDecisionCorrectResult(Payload):
+    correctionId: str = Field(description="The correction's ledger id.")
+    delivered: Literal["steered", "started", "none"] = Field(
+        description="steered into the running turn, started a turn, or none (session gone)."
+    )
+    precedent: JarvisDecisionRecord | None = Field(
+        default=None, description="The cited record as it stands after the correction."
+    )
+    askPrecedent: bool = Field(
+        default=False,
+        description="The answer cited a record and no precedentAction was given: ask the "
+        "person to revoke, narrow or keep it (jarvis.decisions.revoke/update).",
+    )
+
+
+class JarvisDecisionsChangedNotification(Payload):
+    """A decision record changed (M90 §18.6). Fetch it with jarvis.decisions.list."""
+
+    id: str
+    operation: Literal["created", "used", "revoked", "updated", "disabled", "corrected"]
+    by: str = Field(description="person, jarvis (a use) or system (auto-disable).")
+
+
+class JarvisDecisionCorrectedNotification(Payload):
+    """The person corrected one of Jarvis's direct answers (M90 §18.7)."""
+
+    ledgerId: str
+    correctionId: str
+    sessionId: str | None = None
+    precedentId: str | None = None
+
+
+class JarvisOrderConstraint(Payload):
+    """What one argument of a standing order's call may be (M90 §18.11.2).  Every
+    argument a call carries needs a constraint; an argument with none is outside the
+    order.  The fields set are all checked."""
+
+    personAddresses: bool | None = Field(
+        default=None,
+        description=(
+            "The value (a string, or a list of strings; comma-separated addresses too) "
+            "is only addresses in jarvis.person.addresses (the person's own)."
+        ),
+    )
+    equals: Any = Field(default=None, description="Exactly this JSON value.")
+    oneOf: list[Any] | None = Field(default=None, description="One of these JSON values.")
+    prefix: str | None = Field(default=None, description="A string starting with this.")
+    maxLength: int | None = Field(default=None, ge=0, description="A string at most this long.")
+
+
+class JarvisStandingOrder(Payload):
+    """A standing order (M90 §18.11.2, capability jarvisStandingOrders): the person
+    lets a worker make calls of one MCP server's write tools without asking each time,
+    inside argument constraints, at most dailyCap a day, until it expires.  Kept in
+    $SNOWPEA_HOME/jarvis/decisions.db under the tamper guard.  Made only by a person
+    confirming a standing_order proposal that quotes their own message; in this
+    release it may only target the person themselves (L11)."""
+
+    id: str = Field(description="'so-…'.")
+    statement: str = Field(description="The person's words the order was made from.")
+    source: JarvisPrecedentSource
+    server: str = Field(description="The MCP server whose tools it covers.")
+    tools: list[str] = Field(description="The tool names on that server (not prefixed).")
+    constraints: dict[str, JarvisOrderConstraint] = Field(
+        description="Argument name -> what it may be. Arguments not named are refused."
+    )
+    itemId: str | None = Field(default=None, description="The agenda item it serves.")
+    jobId: str | None = Field(default=None, description="The scheduler job it serves.")
+    dailyCap: int = Field(description="Calls allowed per UTC day.")
+    usesToday: int = 0
+    uses: int = 0
+    lastUsedAt: str | None = None
+    createdAt: str
+    expiresAt: str = Field(description="UTC ISO; at most 180 days (default 90).")
+    expired: bool = False
+    state: Literal["active", "revoked"] = "active"
+    stateAt: str | None = None
+    stateBy: str | None = None
+
+
+class JarvisOrdersListParams(Payload):
+    state: Literal["active", "revoked"] | None = Field(
+        default=None, description="Only orders in this state."
+    )
+
+
+class JarvisOrdersListResult(Payload):
+    orders: list[JarvisStandingOrder] = Field(default_factory=list, description="Newest first.")
+
+
+class JarvisOrdersRevokeParams(Payload):
+    id: str = Field(description="The standing order ('so-…').")
+
+
+class JarvisOrdersChangedNotification(Payload):
+    """A standing order changed (M90 §18.11.2). Fetch it with jarvis.orders.list."""
+
+    id: str
+    operation: Literal["created", "used", "revoked", "refused"]
+    by: str = Field(description="person, worker (a call) or system.")
 
 
 JarvisScope = Literal["global", "project", "session"]
@@ -10345,13 +10739,15 @@ class JarvisEscalationNotification(Payload):
         default=None, description="Its id, to answer with approval.respond / question.respond."
     )
     guardedClass: GuardedClass | None = Field(default=None, description="With reason 'guarded'.")
-    kind: Literal["tamper"] | None = Field(
+    kind: Literal["tamper", "loop"] | None = Field(
         default=None,
         description=(
             "1.55.0 (additive): 'tamper' when something outside snowpea changed Jarvis's "
             "delegation rules on disk and snowpea kept its own (reason stays 'error'); a "
             "machine-readable marker so clients need not match the wording. Absent from the "
-            "event otherwise (null in jarvis.escalations.list rows)."
+            "event otherwise (null in jarvis.escalations.list rows). M90 (jarvisLoop): 'loop' "
+            "for what Jarvis's periodic review tells the person (a loop_report, a catch-up "
+            "after quiet hours, a review that keeps failing); open the Loop tab."
         ),
     )
 
@@ -10425,11 +10821,12 @@ class JarvisAccessNotification(Payload):
         description="The session's owning client (browser host), when it has one.",
     )
     action: Literal[
-        "read", "prompt", "steer", "interrupt", "create", "approval", "question"
+        "read", "prompt", "steer", "interrupt", "create", "approval", "question", "ask"
     ] = Field(
         description=(
             "read (transcript or digest), prompt, steer, interrupt, create (a new session), "
-            "approval or question (answered one)."
+            "approval or question (answered one). M90 (sessionAside): ask — Jarvis asked the "
+            "session a status question (session_ask); the summary is 'Jarvis asked: …'."
         )
     )
     summary: str = Field(default="", description="One short line: what was read or sent.")
@@ -10440,6 +10837,211 @@ class JarvisDelegationChangedNotification(Payload):
 
     reason: Literal["set", "revoked", "expired"] = Field(description="What happened.")
     grant: JarvisGrant = Field(description="The grant as it is now.")
+
+
+AgendaActor = Literal["person", "jarvis"]
+AgendaKind = Literal["project", "calendar", "mail", "news", "recurring", "mcp", "other"]
+AgendaAction = Literal[
+    "follow_up", "ask_agent", "ask_person", "watch", "report", "digest", "remind", "prepare",
+    "person_task", "run", "propose",
+]
+AgendaSource = Literal[
+    "person", "jarvis", "loop", "request", "briefing", "schedule", "calendar", "mail", "news",
+    "mcp",
+]
+AgendaStatus = Literal["open", "waiting_person", "waiting_agent", "done", "dropped"]
+AgendaOperation = Literal["create", "update", "close"]
+
+
+class AgendaHistoryEntry(Payload):
+    at: str = Field(description="When the change was recorded, in UTC.")
+    by: AgendaActor
+    operation: AgendaOperation
+    status: AgendaStatus = Field(description="The status after the change.")
+    note: str | None = Field(default=None, description="A check, note or outcome.")
+    ledgerIds: list[str] = Field(default_factory=list, description="Related ledger records.")
+
+
+class AgendaItem(Payload):
+    id: str
+    title: str
+    detail: str = ""
+    kind: AgendaKind = "other"
+    action: AgendaAction = "follow_up"
+    source: AgendaSource
+    project: str | None = Field(default=None, description="Canonical project root.")
+    sessionId: str | None = None
+    status: AgendaStatus = "open"
+    dueAt: str | None = None
+    nextCheckAt: str | None = None
+    jobId: str | None = None
+    watch: dict[str, Any] | None = None
+    tools: str = Field(default="none", description="Server-selected tool profile.")
+    actionable: bool = True
+    paused: bool = Field(default=False, description="The associated project is hidden from Jarvis.")
+    createdAt: str
+    createdBy: AgendaActor
+    editedAt: str
+    editedBy: AgendaActor
+    history: list[AgendaHistoryEntry] = Field(default_factory=list)
+
+
+class JarvisAgendaListParams(Payload):
+    status: AgendaStatus | None = None
+    project: str | None = Field(default=None, description="Project root, name or alias.")
+    kind: AgendaKind | None = None
+
+
+class JarvisAgendaListResult(Payload):
+    items: list[AgendaItem]
+
+
+class JarvisAgendaGetParams(Payload):
+    id: str
+
+
+class JarvisAgendaCreateParams(Payload):
+    title: str = Field(min_length=1, description="Clipped to 160 characters.")
+    detail: str = Field(default="", description="Clipped to 2,000 characters.")
+    kind: AgendaKind = "other"
+    action: AgendaAction = "follow_up"
+    project: str | None = Field(default=None, description="Project root, name or alias.")
+    sessionId: str | None = None
+    dueAt: str | None = None
+    nextCheckAt: str | None = None
+    jobId: str | None = None
+    watch: dict[str, Any] | None = None
+    actionable: bool = True
+    note: str | None = None
+    ledgerIds: list[str] = Field(default_factory=list, max_length=20)
+
+
+class JarvisAgendaUpdateParams(Payload):
+    id: str
+    title: str | None = None
+    detail: str | None = None
+    kind: AgendaKind | None = None
+    action: AgendaAction | None = None
+    project: str | None = None
+    sessionId: str | None = None
+    status: AgendaStatus | None = None
+    dueAt: str | None = None
+    nextCheckAt: str | None = None
+    jobId: str | None = None
+    watch: dict[str, Any] | None = None
+    actionable: bool | None = None
+    note: str | None = None
+    ledgerIds: list[str] = Field(default_factory=list, max_length=20)
+
+
+class JarvisAgendaCloseParams(Payload):
+    id: str
+    outcome: str | None = None
+
+
+class JarvisAgendaChangedNotification(Payload):
+    """An agenda item was written. Fetch the current item by id."""
+
+    id: str
+    operation: AgendaOperation
+    by: AgendaActor
+
+
+class JarvisLoopReport(Payload):
+    """One report from Jarvis's periodic review (``loop_report``, M90 §18.2)."""
+
+    id: str = Field(description="lr-… id.")
+    at: str = Field(description="UTC ISO time it was written.")
+    importance: JarvisImportance = Field(
+        description=(
+            "low: stored only (Loop tab); normal: in-app and the next briefing; high and "
+            "urgent: also OS notifications and the messenger. Only urgent passes quiet hours."
+        )
+    )
+    text: str = Field(description="Jarvis's words for the person (at most 2,000 characters).")
+    path: str | None = Field(
+        default=None, description="The review's report file in Jarvis's folder, when written."
+    )
+    held: bool = Field(
+        default=False,
+        description="Held by quiet hours; sent in one catch-up summary after them.",
+    )
+
+
+class JarvisLoopQuietHoursInfo(Payload):
+    start: str = Field(description="HH:MM.")
+    end: str = Field(description="HH:MM; before start means past midnight.")
+    timezone: str | None = Field(default=None, description="IANA zone; null is the daemon's.")
+    days: list[str] | None = Field(default=None, description="Days they start on; null is all.")
+    active: bool = Field(description="Quiet hours are on right now.")
+
+
+class JarvisLoopStatusResult(Payload):
+    """``jarvis.loop.status`` (M90 §18.9)."""
+
+    enabled: bool = Field(description="jarvis.loop.enabled, and Jarvis mode is running.")
+    paused: bool = Field(description="Paused by a person (jarvis.loop.pause).")
+    pausedUntil: str | None = Field(
+        default=None, description="When the pause ends by itself; null with paused = until resumed."
+    )
+    lastTickAt: str | None = None
+    nextTickAt: str | None = None
+    intervalMinutes: int = Field(description="The interval now, after any backoff.")
+    backoff: int = Field(description="How many times quiet ticks doubled the interval; 0 = none.")
+    quietHours: JarvisLoopQuietHoursInfo | None = None
+    tokensToday: int = Field(description="Tokens the loop's review wakes used today.")
+    tokenShareSpent: bool = Field(
+        default=False,
+        description="The loop's share of the daily tokens is spent: ticks are table-only today.",
+    )
+    lastReport: JarvisLoopReport | None = None
+
+
+class JarvisLoopRunParams(Payload):
+    pass
+
+
+class JarvisLoopRunResult(Payload):
+    started: bool = Field(description="A tick runs now (or right after the one running).")
+    reason: str | None = Field(default=None, description="Why not, when started is false.")
+
+
+class JarvisLoopPauseParams(Payload):
+    until: str | None = Field(
+        default=None, description="UTC ISO time the pause ends; null = until resumed."
+    )
+
+
+class JarvisLoopResumeParams(Payload):
+    pass
+
+
+class JarvisLoopReportsParams(Payload):
+    before: str | None = Field(default=None, description="Only reports older than this time.")
+    limit: int = Field(default=20, ge=1, le=200)
+
+
+class JarvisLoopReportsResult(Payload):
+    reports: list[JarvisLoopReport] = Field(description="Newest first.")
+    more: bool = Field(default=False, description="Older reports exist.")
+
+
+class JarvisLoopTickNotification(Payload):
+    """A loop tick ended (M90 §18.2)."""
+
+    at: str = Field(description="UTC ISO time the tick started.")
+    quiet: bool = Field(description="Nothing changed or was due: no model call.")
+    truncated: bool | None = Field(
+        default=None, description="The review wake hit jarvis.loop.maxTokensPerTick."
+    )
+    reason: Literal["regular", "early", "person"] = Field(
+        description="What started it: the schedule, an early trigger, or a person (run)."
+    )
+    tableOnly: bool | None = Field(
+        default=None,
+        description="Something changed but Jarvis was not woken (budget or token share spent).",
+    )
+    failed: bool | None = Field(default=None, description="The review wake ended in an error.")
 
 
 class JarvisProject(Payload):
@@ -15168,6 +15770,116 @@ METHODS: dict[str, RpcMethod] = {
             ),
         ),
         _m(
+            "jarvis.agenda.list",
+            JarvisAgendaListParams,
+            JarvisAgendaListResult,
+            "List agenda items, including paused items. People only, a remote web login too "
+            "(jarvisAgenda).",
+        ),
+        _m(
+            "jarvis.agenda.get",
+            JarvisAgendaGetParams,
+            AgendaItem,
+            "Get one agenda item and its history. People only, a remote web login too "
+            "(jarvisAgenda).",
+        ),
+        _m(
+            "jarvis.agenda.create",
+            JarvisAgendaCreateParams,
+            AgendaItem,
+            "Create a person-owned agenda item. Local person only (jarvisAgenda).",
+        ),
+        _m(
+            "jarvis.agenda.update",
+            JarvisAgendaUpdateParams,
+            AgendaItem,
+            "Edit an agenda item or append a note. Local person only (jarvisAgenda).",
+        ),
+        _m(
+            "jarvis.agenda.close",
+            JarvisAgendaCloseParams,
+            AgendaItem,
+            "Mark an agenda item done with an optional outcome. Local person only (jarvisAgenda).",
+        ),
+        _m(
+            "jarvis.loop.status",
+            Empty,
+            JarvisLoopStatusResult,
+            "Jarvis's periodic review: on, paused, last and next tick, backoff, quiet hours, "
+            "tokens today, the last report. People only, a remote web login too (jarvisLoop).",
+        ),
+        _m(
+            "jarvis.loop.run",
+            JarvisLoopRunParams,
+            JarvisLoopRunResult,
+            "Run a review tick now ('check now'), also while paused. A tick with nothing "
+            "changed or due stays quiet (no model call). People only (jarvisLoop).",
+        ),
+        _m(
+            "jarvis.loop.pause",
+            JarvisLoopPauseParams,
+            JarvisLoopStatusResult,
+            "Pause the periodic review until a time, or until resumed. People only (jarvisLoop).",
+        ),
+        _m(
+            "jarvis.loop.resume",
+            JarvisLoopResumeParams,
+            JarvisLoopStatusResult,
+            "End a pause of the periodic review. People only (jarvisLoop).",
+        ),
+        _m(
+            "jarvis.loop.reports",
+            JarvisLoopReportsParams,
+            JarvisLoopReportsResult,
+            "A page of the review's reports, newest first. People only (jarvisLoop).",
+        ),
+        _m(
+            "jarvis.decisions.list",
+            JarvisDecisionsListParams,
+            JarvisDecisionsListResult,
+            "The person's decision records (precedents Jarvis may cite) and Jarvis's "
+            "direct-answer accuracy over 30 days. People only, a remote web login too "
+            "(jarvisPrecedents).",
+        ),
+        _m(
+            "jarvis.decisions.revoke",
+            JarvisDecisionsRevokeParams,
+            JarvisDecisionRecord,
+            "Revoke a decision record: Jarvis may no longer cite it. People only "
+            "(jarvisPrecedents).",
+        ),
+        _m(
+            "jarvis.decisions.update",
+            JarvisDecisionsUpdateParams,
+            JarvisDecisionRecord,
+            "Narrow a decision record (scope, expiry, match); widening is a new record. People "
+            "only; a 'global' record a local person only (jarvisPrecedents).",
+        ),
+        _m(
+            "jarvis.decision.correct",
+            JarvisDecisionCorrectParams,
+            JarvisDecisionCorrectResult,
+            "'Correct this' on one of Jarvis's direct answers: the correction goes to the agent "
+            "(steered, or as a new turn), is ledgered, Jarvis is told and learns; a cited "
+            "record is revoked, narrowed or kept, and disabled after two corrections. People "
+            "only (jarvisPrecedents).",
+        ),
+        _m(
+            "jarvis.orders.list",
+            JarvisOrdersListParams,
+            JarvisOrdersListResult,
+            "The person's standing orders: what a worker may call without asking, within "
+            "argument constraints, a daily cap and an expiry. People only, a remote web "
+            "login too (jarvisStandingOrders).",
+        ),
+        _m(
+            "jarvis.orders.revoke",
+            JarvisOrdersRevokeParams,
+            JarvisStandingOrder,
+            "End a standing order now; its calls go back to the person. People only, a "
+            "remote web login too (it only takes authority away; jarvisStandingOrders).",
+        ),
+        _m(
             "jarvis.delegation.list",
             JarvisDelegationListParams,
             JarvisDelegationListResult,
@@ -16118,6 +16830,15 @@ EVENTS: dict[str, type[BaseModel]] = {
     "jarvis.decision": JarvisDecisionNotification,
     "jarvis.escalation": JarvisEscalationNotification,
     "jarvis.delegation.changed": JarvisDelegationChangedNotification,
+    "jarvis.agenda.changed": JarvisAgendaChangedNotification,
+    # M90 §18.2 (jarvisLoop): a review tick ended; a report was written.
+    "jarvis.loop.tick": JarvisLoopTickNotification,
+    "jarvis.loop.report": JarvisLoopReport,
+    # M90 §18.6-18.7 (jarvisPrecedents).
+    "jarvis.decisions.changed": JarvisDecisionsChangedNotification,
+    "jarvis.decision.corrected": JarvisDecisionCorrectedNotification,
+    # M90 §18.11.2 (jarvisStandingOrders).
+    "jarvis.orders.changed": JarvisOrdersChangedNotification,
     "jarvis.escalation.dismissed": JarvisEscalationsDismissedNotification,
     "jarvis.access": JarvisAccessNotification,
     # 1.56.0: a session's Jarvis switch changed (jarvisSessionSwitch).
@@ -16247,6 +16968,22 @@ CAPABILITIES: list[str] = [
     # jarvis.decision/escalation/delegation.changed, ApprovalRequest.route —
     # M19 WP2 (delegation engine).
     "jarvisDelegation",
+    "jarvisAgenda",
+    # jarvis.loop.status/run/pause/resume/reports, jarvis.loop.tick/report,
+    # loop_report, JarvisEscalationNotification.kind 'loop' — M90 §18.2 (WP16).
+    "jarvisLoop",
+    # session_ask (aside / idle / queue status questions), TurnStarted.noTools,
+    # JarvisAccessNotification.action 'ask' — M90 §18.4 (WP18).
+    "sessionAside",
+    # jarvis.decisions.list/revoke/update, jarvis.decision.correct,
+    # jarvis.decisions.changed, jarvis.decision.corrected, approval/question.respond
+    # remember, *.jarvisRecommendation, JarvisDecision.precedentId/why/correctable/
+    # correction, the decision_record proposal — M90 §18.5-18.7 (WP19).
+    "jarvisPrecedents",
+    # jarvis.orders.list/revoke, jarvis.orders.changed, the mcp_action and
+    # standing_order proposals, tool profiles, actionable:false enforcement and
+    # tainted turns — M90 §18.11.2-18.11.3 (WP23).
+    "jarvisStandingOrders",
     # jarvis.status/enable/disable/overview, jarvis.project.*, jarvis.state,
     # jarvis.escalations.*, jarvis.escalation.dismissed, jarvis.access,
     # SessionSummary.role/jarvis — M19 WP3/WP4 (Jarvis service and tools).
@@ -16696,6 +17433,20 @@ IMPLEMENTED_METHODS: frozenset[str] = frozenset(
         "jarvis.project.expose",
         # 1.56.0 (capability jarvisSessionSwitch)
         "jarvis.session.set",
+        # M90 §18.2 (capability jarvisLoop)
+        "jarvis.loop.status",
+        "jarvis.loop.run",
+        "jarvis.loop.pause",
+        "jarvis.loop.resume",
+        "jarvis.loop.reports",
+        # M90 §18.6-18.7 (capability jarvisPrecedents)
+        "jarvis.decisions.list",
+        "jarvis.decisions.revoke",
+        "jarvis.decisions.update",
+        "jarvis.decision.correct",
+        # M90 §18.11.2 (capability jarvisStandingOrders)
+        "jarvis.orders.list",
+        "jarvis.orders.revoke",
         # M19 WP5 (1.53.0): the external.* family, answered by the common layer
         # (external_unavailable until an adapter for the CLI is registered).
         "external.clis",

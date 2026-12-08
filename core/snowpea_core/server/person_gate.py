@@ -226,6 +226,35 @@ PERSON_METHODS: dict[str, bool] = {
     "jarvis.project.expose": False,
     "jarvis.escalations.dismiss": False,
     "jarvis.briefing.set": False,
+    # M90 WP17: people read the agenda (a remote web login too, like the other
+    # Jarvis reads); only a local person writes it — an item's action, watch and
+    # actionable flag decide what the loop does unattended.
+    "jarvis.agenda.list": False,
+    "jarvis.agenda.get": False,
+    "jarvis.agenda.create": True,
+    "jarvis.agenda.update": True,
+    "jarvis.agenda.close": True,
+    # M90 WP16: the periodic review — a person's from any surface (a remote web
+    # login and the messenger's /jarvis loop too); it widens nothing: run spends
+    # tokens within the loop's own share, pause and resume only stop or restart it.
+    "jarvis.loop.status": False,
+    "jarvis.loop.run": False,
+    "jarvis.loop.pause": False,
+    "jarvis.loop.resume": False,
+    "jarvis.loop.reports": False,
+    # M90 WP19: the person's decision records — read, revoked, narrowed and Jarvis's
+    # answers corrected from any person surface (a remote web login too: all of it
+    # only takes authority away); a 'global' record's narrowing needs a local person
+    # (checked in jarvis/decisions.py). Nothing here makes a record.
+    "jarvis.decisions.list": False,
+    "jarvis.decisions.revoke": False,
+    "jarvis.decisions.update": False,
+    "jarvis.decision.correct": False,
+    # M90 WP23: standing orders — listed and revoked from any person surface (a
+    # remote web login too: revoking only takes authority away). Nothing here
+    # makes one; that is a person confirming a standing_order proposal.
+    "jarvis.orders.list": False,
+    "jarvis.orders.revoke": False,
     # 1.56.0: a session's Jarvis switch — a person's, a remote web login too
     # (per-session state that grants nothing by itself); never Jarvis, a
     # browser, a connector or an in-process caller.

@@ -306,6 +306,8 @@ class ToolRegistry:
         """
         from snowpea_core.tools import deferred as deferred_tools
 
+        if tools_off(session):
+            return []
         allowed = deferred_tools.narrowed(
             getattr(session, "allowed_tools", None) if session is not None else None,
             session,
@@ -343,6 +345,19 @@ class ToolRegistry:
 
     def __len__(self) -> int:
         return len(self._tools)
+
+
+def tools_off(session: Any) -> bool:
+    """The turn ``session`` runs now has tools off (M90 §18.4 ``noTools``).
+
+    A Jarvis status turn (``session_ask`` modes ``idle``/``queue``) answers from
+    what the agent knows; it cannot start or change work, so no tool is
+    offered and a call to one anyway is refused.
+    """
+    if session is None:
+        return False
+    turn = getattr(session, "current_turn", None)
+    return bool(turn) and turn in (getattr(session, "no_tools_turns", None) or ())
 
 
 def _host_tools(session: Any) -> dict[str, Tool]:

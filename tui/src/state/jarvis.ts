@@ -787,7 +787,8 @@ export function respondResultNote(
 
 /** The one quiet line a supervised session shows when Jarvis looked at or instructed it. */
 export function accessLine(event: Pick<JarvisAccessEvent, "action" | "summary">): string {
-  const verb = event.action === "read" ? "read" : "instructed";
+  // `ask` (M90 session_ask): a status question put to the session, answered with tools off.
+  const verb = event.action === "read" ? "read" : event.action === "ask" ? "asked a status question in" : "instructed";
   const raw = (event.summary ?? "").replace(/\s+/g, " ").trim();
   const what = raw.length > 80 ? `${raw.slice(0, 79)}…` : raw;
   return `Jarvis ${verb} this session${what ? ` — ${what}` : ""}`;

@@ -13,8 +13,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 DEFAULT_HOME = Path("~/.snowpea")
+JARVIS_AGENDA_DB = "jarvis/agenda.db"
 
-#: Every name the core creates directly under ``SNOWPEA_HOME`` that is not a
+#: Names the core creates under ``SNOWPEA_HOME`` that are not a
 #: :class:`Paths` property (the modules that own them build the path from their
 #: own constant).  Security review 7, L7-1: the control-plane table
 #: (:mod:`snowpea_core.security.control_plane`) must classify every one of
@@ -23,6 +24,7 @@ DEFAULT_HOME = Path("~/.snowpea")
 #: neither.  A new home file goes here (or becomes a property) first.
 HOME_ENTRIES: tuple[str, ...] = (
     "trust", "jarvis", "security", "external", "mcp-oauth.json", ".mcp.json",
+    JARVIS_AGENDA_DB, JARVIS_AGENDA_DB + "-journal",
     "gateway-chats.json", "hooks.json", "hooks", "plugins", "extensions", "extension-data",
     "skills", "commands", "agents", "lsp", "update-plan.json", "update-helper.ps1",
     "daemon.lock", "setup-state.json", "memory.md", "plans", "sessions", "teams",

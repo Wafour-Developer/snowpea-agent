@@ -991,6 +991,17 @@ REMOTE_LOGIN_ALLOWED: frozenset[str] = REMOTE_LOGIN_METHODS | frozenset({
     "jarvis.session.set",
     # jarvis.briefing.set: only {enabled: false} (jarvis_assist_handlers).
     "jarvis.briefing.get", "jarvis.briefing.set", "mcp.preset.list", "mcp.preset.check",
+    # M90 WP17: the agenda, read-only (person_gate keeps its writes a local person's).
+    "jarvis.agenda.list", "jarvis.agenda.get",
+    # M90 WP16: the periodic review, from any person surface (§18.2 "pause from any").
+    "jarvis.loop.status", "jarvis.loop.run", "jarvis.loop.pause", "jarvis.loop.resume",
+    "jarvis.loop.reports",
+    # M90 WP19: the decision records — list, revoke, narrow (not 'global' ones) and
+    # correcting Jarvis's answers only take authority away (§18.9).
+    "jarvis.decisions.list", "jarvis.decisions.revoke", "jarvis.decisions.update",
+    "jarvis.decision.correct",
+    # M90 WP23: standing orders — list and revoke only take authority away.
+    "jarvis.orders.list", "jarvis.orders.revoke",
 })
 
 #: Security review 8: what a remote web login may no longer call at all — a

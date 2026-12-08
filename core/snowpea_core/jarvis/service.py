@@ -41,7 +41,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from snowpea_core.agent import named
+from snowpea_core.config.paths import JARVIS_AGENDA_DB
 from snowpea_core.jarvis import overview
+from snowpea_core.jarvis.agenda import AgendaStore
 from snowpea_core.jarvis.classify import ClassifyRequest
 from snowpea_core.jarvis.clock import Clock, iso
 from snowpea_core.jarvis.delegation import (
@@ -52,11 +54,14 @@ from snowpea_core.jarvis.delegation import (
 )
 from snowpea_core.jarvis.escalations import EscalationBook
 from snowpea_core.jarvis.intake import Digest, Intake
+from snowpea_core.jarvis.loop import JarvisLoop
 from snowpea_core.jarvis.ports import Hooks, build_engine, is_task_worker
 from snowpea_core.jarvis.projects import ProjectBook
 from snowpea_core.server.protocol import (
+    AgendaItem,
     ApprovalRequest,
     JarvisAccessNotification,
+    JarvisAgendaChangedNotification,
     JarvisDecision,
     JarvisEscalationNotification,
     JarvisStateNotification,
@@ -231,7 +236,22 @@ class JarvisService:
         #: M90 §2: the setup steps (jarvis/onboarding.py), made on first use.
         self.onboarding: Any = None
         self.projects = ProjectBook(core, self.home / "projects.json")
+        self.agenda = AgendaStore(
+            core.paths.home / JARVIS_AGENDA_DB, self.clock,
+            resolve_project=self.projects.resolve, exposed=self._agenda_exposed,
+        )
         self.escalations = EscalationBook(self.home / "escalations.json")
+        #: M90 §18.2: the periodic review, driven by the tick loop below.
+        self.loop = JarvisLoop(self)
+        self.hooks.tools.append(_loop_tools)
+        #: M90 §18.4: status questions to project agents (``session_ask``).
+        from snowpea_core.jarvis.session_ask import AskBook
+
+        self.asks = AskBook(self)
+        self.hooks.tools.append(_ask_tools)
+        #: M90 §18.5-18.7: the person's decision records (jarvis/answering.py).
+        self.decisions: Any = None
+        self.hooks.tools.append(_answering_tools)
         self.intake: Intake | None = None
         self.running = False
         self.problems: list[str] = []
@@ -266,6 +286,11 @@ class JarvisService:
         # M90 review #11: the setup record is guarded from daemon start on.
         with contextlib.suppress(Exception):
             onboarding_steps.onboarding_of(self)
+        # M90 §18.6: the decision records are guarded from daemon start on.
+        with contextlib.suppress(Exception):
+            from snowpea_core.jarvis import answering
+
+            answering.decisions_of(self)
         from snowpea_core.jarvis import external as external_sessions
 
         external_sessions.attach(self)
@@ -277,6 +302,13 @@ class JarvisService:
         if gateway is not None:
             # Messenger routing and notices (WP7) follow this service.
             gateway.jarvis.attach(self)
+
+    async def agenda_changed(self, item: AgendaItem) -> None:
+        change = item.history[-1]
+        event = JarvisAgendaChangedNotification(
+            id=item.id, operation=change.operation, by=change.by,
+        )
+        await self.core.hub.notify("jarvis.agenda.changed", event.model_dump(mode="json"))
 
     # -- small reads -----------------------------------------------------
     @property
@@ -455,6 +487,16 @@ class JarvisService:
             await briefing.sync(self.core)
         except Exception:  # noqa: BLE001 - a bad briefing setting must not stop Jarvis
             log.warning("could not sync the Jarvis briefing job", exc_info=True)
+        await self.sync_agenda()
+
+    async def sync_agenda(self) -> None:
+        """Keep the agenda's sync jobs, job mirrors and news items in step (M90 §18.11)."""
+        from snowpea_core.jarvis import agenda_fold
+
+        try:
+            await agenda_fold.sync_agenda(self)
+        except Exception:  # noqa: BLE001 - the agenda must not stop Jarvis
+            log.warning("could not sync the Jarvis agenda", exc_info=True)
 
     async def _save_settings(self) -> None:
         core = self.core
@@ -582,9 +624,13 @@ class JarvisService:
             self._tick_task.cancel()
             await asyncio.gather(self._tick_task, return_exceptions=True)
             self._tick_task = None
+        await self.loop.stop()
+        await self.asks.stop()
         if self.intake is not None:
             self.intake.detach()
         self.running = False
+        # M90 §18.11: the sync jobs only exist while Jarvis runs.
+        await self.sync_agenda()
         # M90 §3: open proposals are withdrawn (their cards close; nothing changes).
         desk = getattr(self, "proposals", None)
         if desk is not None:
@@ -690,6 +736,13 @@ class JarvisService:
                 raise
             except Exception:  # noqa: BLE001 - the loop must survive one bad batch
                 log.warning("jarvis intake tick failed", exc_info=True)
+            try:
+                # M90 §18.2: the periodic review, due or early (no model when quiet).
+                await self.loop.tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - one bad review never stops the intake
+                log.warning("jarvis loop tick failed", exc_info=True)
 
     def poke(self) -> None:
         """Re-plan the tick loop (something was queued)."""
@@ -697,7 +750,7 @@ class JarvisService:
 
     # -- waking Jarvis ---------------------------------------------------
     async def deliver_wake(self, text: str, *, listener: Any = None,
-                           who: Any = None) -> bool | None:
+                           who: Any = None, own: bool = False) -> bool | None:
         """Hand ``text`` to Jarvis: a new turn (True), a notice to a running one (False).
 
         ``None`` when there is no live Jarvis session to tell.  Every wake (the
@@ -707,22 +760,76 @@ class JarvisService:
         :class:`_TurnReply`) is subscribed to the new turn (not for a notice);
         the caller unsubscribes it.  ``who`` (security review 8, M-2): whoever
         caused the wake — a scheduled job's creator — which the new turn
-        carries; by default Jarvis's own (:data:`JARVIS_OWN`).
+        carries; by default Jarvis's own (:data:`JARVIS_OWN`).  ``own`` (P4
+        review §8): always a turn of its own (a loop review, whose tokens are
+        counted and capped per turn), never a notice.
+
+        Automatic wakes queued behind a running turn are bounded (P4 review
+        §8): one without a listener waits per taint class; a later one is
+        folded into it instead of queueing another turn.
         """
         session = self.session()
         if session is None:
             return None
         task = getattr(session, "turn_task", None)
-        if task is not None and not task.done():
+        busy = task is not None and not task.done()
+        if busy and not own and not self._own_wake(session, text,
+                                                   asks=listener is not None):
             session.pending_notices.append(text)
             from snowpea_core.session.notices import schedule_persist
 
             schedule_persist(self.core, session)
             return False
-        from snowpea_core.agent import loop as agent_loop
-
+        if busy and listener is None and self._fold_wake(session, text):
+            return True
         if listener is not None:
             self.core.hub.subscribe(listener, session.id)
+        turn_id = self._start_wake(session, text, who=who, queue=busy)
+        if busy and listener is None:
+            # Only an automatic wake nobody listens to may take later ones in.
+            foldable = getattr(self, "_foldable", set())
+            live = {q.turn_id for q in getattr(session, "queued_turns", None) or []}
+            self._foldable = (foldable & live) | {turn_id}
+        if listener is not None:
+            listener.turn_id = turn_id
+        return True
+
+    @staticmethod
+    def _own_wake(session: Any, text: str, *, asks: bool) -> bool:
+        """M90 §18.11.3: this wake must be a turn of its own, not a notice to the
+        running one.  A digest or worker report never joins a turn that may be
+        answering agents, and a wake carrying agent requests never joins a turn
+        that read untrusted content (it could not answer them there)."""
+        from snowpea_core.jarvis import taint
+
+        return taint.text_taints(text) or (asks and taint.tainted(session))
+
+    def _fold_wake(self, session: Any, text: str) -> bool:
+        """Fold ``text`` into an automatic wake of the same taint class still queued."""
+        from dataclasses import replace
+
+        from snowpea_core.jarvis import taint
+
+        tainting = taint.text_taints(text)
+        queued = list(getattr(session, "queued_turns", None) or [])
+        foldable = getattr(self, "_foldable", set())
+        for index in range(len(queued) - 1, -1, -1):
+            waiting = queued[index]
+            if waiting.reason != WAKE_REASON or waiting.turn_id not in foldable:
+                continue
+            if taint.text_taints(waiting.text) != tainting:
+                continue
+            joined = f"{waiting.text}\n\n{text}"
+            session.queued_turns[index] = replace(waiting, text=joined)
+            taint.note_text(session, text, waiting.turn_id)
+            return True
+        return False
+
+    def _start_wake(self, session: Any, text: str, *, who: Any, queue: bool) -> str:
+        """Start (or queue behind the running turn) one wake turn; marks its taint."""
+        from snowpea_core.agent import loop as agent_loop
+        from snowpea_core.jarvis import taint
+
         turn_id = agent_loop.start_turn(
             self.core,
             session,
@@ -733,10 +840,10 @@ class JarvisService:
             origin_kind=WAKE_ORIGIN_KIND,
             show_prompt=True,
             who=who if who is not None else JARVIS_OWN,
+            when_busy="queue" if queue else None,
         )
-        if listener is not None:
-            listener.turn_id = turn_id
-        return True
+        taint.note_text(session, text, turn_id)
+        return turn_id
 
     async def wake_for_reply(self, text: str, *, timeout: float,
                              who: Any = None) -> tuple[bool | None, str]:
@@ -750,22 +857,17 @@ class JarvisService:
         if session is None:
             return None, ""
         task = getattr(session, "turn_task", None)
-        if task is not None and not task.done():
+        busy = task is not None and not task.done()
+        if busy and not self._own_wake(session, text, asks=False):
             session.pending_notices.append(text)
             from snowpea_core.session.notices import schedule_persist
 
             schedule_persist(self.core, session)
             return False, ""
-        from snowpea_core.agent import loop as agent_loop
-
         listener = _TurnReply()
         self.core.hub.subscribe(listener, session.id)
         try:
-            listener.turn_id = agent_loop.start_turn(
-                self.core, session, text, unattended=True, initiator="system",
-                reason=WAKE_REASON, origin_kind=WAKE_ORIGIN_KIND, show_prompt=True,
-                who=who if who is not None else JARVIS_OWN,
-            )
+            listener.turn_id = self._start_wake(session, text, who=who, queue=busy)
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(listener.done.wait(), timeout)
         finally:
@@ -952,6 +1054,16 @@ class JarvisService:
             request_id=request_id,
             person_only=person_only,
         )
+        if not person_only:
+            # M90 §18.5: the never-list on top of the engine (alwaysAsk, browser
+            # sessions, loop breakers) and the person's precedents for risky:staged.
+            from snowpea_core.jarvis import answering
+
+            adjusted = answering.adjust_approval_route(self, request, session, classify,
+                                                       project, result)
+            if adjusted is not result:
+                result = adjusted
+                self.engine.remember_route(request_id, result)
         self._classified[request_id] = (classify, project)
         while len(self._classified) > ROUTED_KEPT:
             self._classified.pop(next(iter(self._classified)))
@@ -963,7 +1075,8 @@ class JarvisService:
         return getattr(queue, "_pending", {}).get(request_id)
 
     async def change_route(
-        self, kind: str, request_id: str, route: str | None, reason: str
+        self, kind: str, request_id: str, route: str | None, reason: str, *,
+        force: bool = False, extra: dict[str, Any] | None = None,
     ) -> bool:
         """Set a waiting request's ``route`` and announce it; False when nothing changed.
 
@@ -974,7 +1087,9 @@ class JarvisService:
         became the person's reaches their chat.
         """
         entry = self._entry(kind, request_id)
-        if entry is None or entry.request.route == route:
+        # ``force`` (M90 request_escalate): announce even when the route stays, so
+        # the person's surfaces get ``extra`` (Jarvis's recommendation).
+        if entry is None or (entry.request.route == route and not force):
             return False
         entry.request = entry.request.model_copy(update={"route": route})
         if route in (None, "person"):
@@ -993,6 +1108,7 @@ class JarvisService:
             "sessionId": session_id,
             "route": route,
             "reason": reason,
+            **(extra or {}),
         }
         method = f"{kind}.route.changed"
         if kind == "approval":
@@ -1157,9 +1273,15 @@ class JarvisService:
             return "person"
         if is_task_worker(session):
             return "person"
+        from snowpea_core.tools.registry import tools_off
+
+        if tools_off(session):
+            # M90 §18.8: Jarvis never answers a question raised inside its own
+            # status turn (one cannot raise any: its tools are off).
+            return "person"
         project = canonical(session.workdir) if session is not None else None
         text, secret = question_text(request)
-        return self.engine.route_question(
+        route = self.engine.route_question(
             getattr(session, "id", None),
             exposed=self.projects.exposed(project),
             budget_exhausted=self.budget_exhausted(),
@@ -1168,6 +1290,10 @@ class JarvisService:
             text=text,
             secret=secret,
         )
+        # M90 §18.5/§18.8: alwaysAsk, Jarvis's own status turn, the loop breakers.
+        from snowpea_core.jarvis import answering
+
+        return answering.adjust_question_route(self, request, session, route)
 
     def forget_request(self, request_id: str) -> None:
         """A request was answered or withdrawn."""
@@ -1181,6 +1307,11 @@ class JarvisService:
         session = session or self.session()
         if session is not None:
             tools.install(self, session)
+
+    def _agenda_exposed(self, project: str | None) -> bool:
+        """An agenda item's project is visible to Jarvis (M90 §5.1a, §18.3): the
+        same rule as every other path Jarvis sees; no project is always visible."""
+        return not project or not self.path_hidden(project)
 
     def path_hidden(self, path: Path | str) -> bool:
         """True when ``path`` lies in a project hidden from Jarvis (M90 §5.1a).
@@ -1814,7 +1945,9 @@ class JarvisService:
             with contextlib.suppress(Exception):
                 await self.core.hub.notify("jarvis.escalation", params)
             sent = True
-        if notify.messenger and importance in MESSENGER_IMPORTANCE:
+        quiet = kind == "loop" and importance != "urgent" and self.loop.quiet_now()
+        if notify.messenger and importance in MESSENGER_IMPORTANCE and not quiet:
+            # M90 §18.2: during quiet hours only urgent loop news reaches a chat.
             await self._run_hooks("escalation", params)
             sent = True
         return params if sent else None
@@ -1881,10 +2014,10 @@ class _TurnReply:
 
 
 def _assistant_tools(service: JarvisService) -> list[Any]:
-    """The briefing and schedule tools (WP8), built when the Jarvis session's tools are."""
-    from snowpea_core.jarvis import assist_tools
+    """The briefing, schedule and agenda tools for the Jarvis session."""
+    from snowpea_core.jarvis import agenda_tools, assist_tools
 
-    return assist_tools.factory(service)
+    return [*assist_tools.factory(service), *agenda_tools.factory(service)]
 
 
 def _proposal_tools(service: JarvisService) -> list[Any]:
@@ -1906,6 +2039,27 @@ def _onboarding_tools(service: JarvisService) -> list[Any]:
     from snowpea_core.jarvis import onboarding
 
     return onboarding.factory(service)
+
+
+def _answering_tools(service: JarvisService) -> list[Any]:
+    """``request_escalate``, ``precedent_list``, ``decision_record_propose`` (M90 §18.5-18.6)."""
+    from snowpea_core.jarvis import answering
+
+    return answering.tools(service)
+
+
+def _loop_tools(service: JarvisService) -> list[Any]:
+    """``loop_report`` (M90 §18.2), built with the session's tools."""
+    from snowpea_core.jarvis import loop
+
+    return loop.tool_factory(service)
+
+
+def _ask_tools(service: JarvisService) -> list[Any]:
+    """``session_ask`` (M90 §18.4), built with the session's tools."""
+    from snowpea_core.jarvis import session_ask
+
+    return session_ask.tool_factory(service)
 
 
 def service_of(core: Core) -> JarvisService:

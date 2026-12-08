@@ -281,6 +281,9 @@ class QueuedTurn:
     #: Who sent the prompt, as it was when it was accepted (``person_gate.
     #: CallerSnapshot``, security review 7 H-1); ``None`` for an in-process start.
     who: Any = None
+    #: M90 §18.4: a Jarvis status turn — no tools are offered or run, and it is
+    #: never folded into a running turn (it waits for its own).
+    no_tools: bool = False
 
 
 @dataclass(frozen=True)
@@ -2001,6 +2004,7 @@ def start_turn(
     origin_kind: str | None = None,
     show_prompt: bool = False,
     who: Any = None,
+    no_tools: bool = False,
 ) -> str:
     """Schedule a turn, or queue it behind the session's active turn.
 
@@ -2009,7 +2013,9 @@ def start_turn(
     system turn's text as ``message.user`` too (see :func:`run_turn`).
     ``who`` is the caller snapshot of the RPC that sent the prompt
     (:func:`note_caller`); a turn the agent queues for itself inherits the
-    running turn's.
+    running turn's.  ``no_tools`` (M90 §18.4, a Jarvis status turn): the turn
+    is offered no tools and runs none, takes none of the person's staged
+    attachments, and is never folded into a running turn.
 
     A user can keep typing while tools or subagents are running.  Those
     follow-ups must not start overlapping provider loops against the same
@@ -2025,11 +2031,14 @@ def start_turn(
         # What the running turn queued for itself runs for whoever started it.
         who = getattr(session, "turn_callers", {}).get(session.current_turn or "")
     note_caller(session, turn_id, who)
+    if no_tools:
+        session.no_tools_turns.add(turn_id)
+        when_busy = "queue"
     queued = QueuedTurn(
         turn_id=turn_id,
         text=text,
         unattended=unattended,
-        attachments=pending.take(session.id),
+        attachments=[] if no_tools else pending.take(session.id),
         model_text=model_text,
         refs=refs,
         expansion=expansion,
@@ -2040,6 +2049,7 @@ def start_turn(
         surface=surface,
         show_prompt=show_prompt,
         who=who,
+        no_tools=no_tools,
     )
     task = session.turn_task
     if task is not None and not task.done():
@@ -2081,6 +2091,8 @@ async def flush_queued_turns(core: Core, session: Session) -> list[str]:
     """
     dropped = list(session.queued_turns)
     session.queued_turns.clear()
+    for queued in dropped:
+        session.no_tools_turns.discard(queued.turn_id)
     for index, queued in enumerate(dropped):
         remaining = len(dropped) - index - 1
         await core.hub.emit_event(
@@ -2102,6 +2114,13 @@ async def _flush_notices(session: Session, core: Core | None = None) -> int:
     if not session.pending_notices:
         return 0
     lines = _bounded_notice_lines(session.pending_notices)
+    if session.current_turn and any("<untrusted" in str(n) for n in session.pending_notices):
+        # M90 §18.11.3: a digest, a worker report or agent output folded into
+        # this turn taints it (jarvis/taint.py reads the server's own fences).
+        from snowpea_core.jarvis import taint
+
+        taint.note_text(session, "\n".join(map(str, session.pending_notices)),
+                        session.current_turn)
     session.pending_notices.clear()
     noticed = getattr(session, "noticed_turns", None)
     if noticed is not None and session.current_turn:
@@ -2257,7 +2276,7 @@ async def _steer_queued_turns(core: Core, session: Session) -> int:
     # A queued command is never folded in: it runs as a turn of its own.
     steered = [
         q for q in session.queued_turns
-        if q.command is None and (q.when_busy or policy) == "steer"
+        if q.command is None and not q.no_tools and (q.when_busy or policy) == "steer"
     ]
     if not steered:
         return injected
@@ -2379,10 +2398,14 @@ async def _drain_turns(core: Core, session: Session, first: QueuedTurn) -> None:
                 ),
                 **({"show_prompt": True} if queued.show_prompt else {}),
             )
+            session.no_tools_turns.discard(queued.turn_id)
             # The queue is *not* re-flushed here.  ``session.interrupt`` already
             # emptied it synchronously, at the instant Stop was pressed; a
             # prompt that arrived after that is new user intent and must still
             # run, not be swallowed by the interrupt that preceded it.
+            if not session.queued_turns and queued.no_tools:
+                # A Jarvis status turn never continues a goal (M90 §18.4).
+                break
             if not session.queued_turns:
                 # An armed goal goes on to its next round (M16 P1.6).
                 from snowpea_core.agent import goal_driver
@@ -2425,11 +2448,35 @@ def _jarvis_turn_hidden(core: Core, session: Session) -> bool:
         return True
 
 
+def _jarvis_wake_over_budget(core: Core, session: Session, queued: QueuedTurn) -> bool:
+    """An automatic Jarvis wake queued before Jarvis's budget ran out (P4 review §8):
+    the allowance is checked again when it would start.  Fails open (a broken
+    budget never drops the person's or Jarvis's work), only for wake turns."""
+    if queued.reason != "jarvis-intake" or queued.initiator != "system":
+        return False
+    service = getattr(core, "jarvis", None)
+    if service is None or getattr(service, "session_id", None) != session.id:
+        return False
+    try:
+        return bool(service.budget_exhausted())
+    except Exception:  # noqa: BLE001 - unknown: let it run
+        return False
+
+
 async def _next_queued(core: Core, session: Session) -> QueuedTurn | None:
     """Pop the next queued turn (announcing it started), dropping Jarvis's turns
-    for a project hidden from Jarvis since they were queued."""
+    for a project hidden from Jarvis since they were queued, and Jarvis's
+    automatic wakes once its budget is spent."""
     while session.queued_turns:
         queued = session.queued_turns.pop(0)
+        if _jarvis_wake_over_budget(core, session, queued):
+            log.info("dropped Jarvis's queued wake %s: its budget is spent", queued.turn_id)
+            await core.hub.emit_event(
+                session.id,
+                events.turn_dequeued(queued.turn_id, "dropped", len(session.queued_turns)),
+            )
+            await core.hub.emit_event(session.id, events.turn_done(queued.turn_id, "interrupted"))
+            continue
         if queued.origin == "jarvis" and _jarvis_turn_hidden(core, session):
             log.info("dropped Jarvis's queued turn %s: the project is hidden from Jarvis now",
                      queued.turn_id)
@@ -2555,6 +2602,7 @@ async def run_turn(
             reason=reason,
             goal_round=goal.rounds if goal is not None else None,
             goal_id=goal.id if goal is not None else None,
+            no_tools=turn_id in session.no_tools_turns,
         ),
     )
     try:
@@ -3842,6 +3890,16 @@ async def _run_one_call(
     call ended it (a denial).
     """
     hub = core.hub
+    from snowpea_core.tools.registry import tools_off
+
+    if tools_off(session):
+        # A Jarvis status turn (M90 §18.4): it answers, it never acts.
+        await hub.emit_event(session.id, events.tool_call(call.id, call.name, call.arguments))
+        await _fail_call(
+            core, session, call,
+            "tools are off for this status question; answer from what you know",
+        )
+        return None
     tool: Tool | None = core.tools.get(call.name, session)
     if tool is None and call.name.startswith(mcp_client.TOOL_PREFIX):
         # The server may have gained this tool since it was listed: list it
@@ -4185,6 +4243,12 @@ async def _run_started_call(
     if call.name == "shell" and repeated is None and not was_interrupted:
         # A heredoc, tee or sed -i is an edit like patch: diagnostics, verify gate.
         result = await shell_writes.annotate(ctx, dict(call.arguments), result, shell_started)
+    if getattr(session, "role", None) == "jarvis":
+        # M90 §18.11.3: web results, and any fenced digest Jarvis reads back
+        # (a report in its folder), taint the rest of this turn.
+        from snowpea_core.jarvis import taint
+
+        taint.after_call(session, turn_id, call.name, result)
     if repeated is None:
         try:
             if result.ok and result.path:
