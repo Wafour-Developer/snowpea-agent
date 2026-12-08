@@ -474,6 +474,8 @@ def scrub(answer: Any) -> dict[str, Any]:
 def refusal_code(answer: dict[str, Any], known: frozenset[str]) -> str:
     """The host's refusal code when it is one the browser names, else ``fill_failed``."""
     code = answer.get("refused") or answer.get("code")
+    if not code and answer.get("submitted") is False and "submit_failed" in known:
+        return "submit_failed"  # the browser's plain submitted: false
     return code if isinstance(code, str) and code in known else "fill_failed"
 
 
