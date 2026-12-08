@@ -60,6 +60,11 @@ CLIENT_NAME = "Snowpea"
 #: What the MCP spec says goes with a metadata request.
 PROTOCOL_HEADER = "MCP-Protocol-Version"
 PROTOCOL_VALUE = "2025-06-18"
+#: The loopback redirect ``mcp.authorize`` listens on when the host names none:
+#: ``http://<host>:<free port><path>``.  One home for the daemon and the Jarvis
+#: Google guide, which tells the person which redirect their OAuth client sees.
+LOOPBACK_REDIRECT_HOST = "127.0.0.1"
+LOOPBACK_CALLBACK_PATH = "/callback"
 
 
 class OAuthError(RuntimeError):

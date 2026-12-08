@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from snowpea_core.jarvis import briefing_proposals, proposals
+from snowpea_core.jarvis import briefing_proposals, connect, proposals
 from snowpea_core.jarvis import tools as jt
 from snowpea_core.jarvis.proposals import Draft, ProposalKindSpec, ProposalRefused, Rendered
 from snowpea_core.server.protocol import ProposalOption
@@ -227,6 +227,7 @@ def factory(service: JarvisService) -> list[Tool]:
     del service
     return [
         *briefing_proposals.tools(),
+        *connect.tools(),
         jt._tool(
             "notify_propose",
             "Propose how you keep the person informed: switches proactive.finished, "

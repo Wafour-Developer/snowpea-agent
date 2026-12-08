@@ -189,6 +189,24 @@ async def ask_user(
         **({"private": True} if private else {}),
     )
 
+    removed: tuple[str, ...] = ()
+    if getattr(ctx.session, "role", None) == "jarvis":
+        # M90 §4.1: a client ID or secret typed into an answer never reaches the model.
+        import dataclasses
+
+        from snowpea_core.jarvis import secret_scrub
+
+        cleaned = []
+        for answer in answers:
+            clean = secret_scrub.scrub(answer.text)
+            if clean.found:
+                removed = tuple(dict.fromkeys((*removed, *clean.found)))
+                answer = dataclasses.replace(answer, text=clean.text)
+            cleaned.append(answer)
+        answers = cleaned
+        if removed:
+            secret_scrub.record(ctx.core, removed)
+
     payload: list[dict[str, Any]] = []
     by_question: dict[str, list[str]] = {}
     for question, answer in zip(questions, answers, strict=False):
@@ -211,6 +229,10 @@ async def ask_user(
 
     first = answers[0]
     output = "\n".join(_describe(q, a) for q, a in zip(questions, answers, strict=False))
+    if removed:
+        from snowpea_core.jarvis import secret_scrub
+
+        output += "\n\n" + secret_scrub.model_note(removed)
     if all(answer.timed_out for answer in answers):
         output += (
             "\n\nThe user has not answered yet; this is not a refusal. Do not decide "

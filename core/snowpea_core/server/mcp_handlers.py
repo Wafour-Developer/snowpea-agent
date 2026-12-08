@@ -1197,7 +1197,8 @@ async def mcp_authorize_handler(
         redirect_uri = check_redirect_uri(params.redirectUri)
     else:
         listener = OAuthCallbackServer(
-            state, path="/callback", redirect_host="127.0.0.1", vendor=name
+            state, path=mcp_oauth.LOOPBACK_CALLBACK_PATH,
+            redirect_host=mcp_oauth.LOOPBACK_REDIRECT_HOST, vendor=name,
         )
         await listener.start()
         redirect_uri = listener.redirect_uri

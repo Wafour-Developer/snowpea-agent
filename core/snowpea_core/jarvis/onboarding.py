@@ -420,15 +420,9 @@ async def _messenger_bound(service: Any) -> bool:
 
 
 async def _google_signed_in(service: Any) -> bool:
-    from snowpea_core.jarvis import presets
+    from snowpea_core.jarvis import connect
 
-    if "google" not in presets.load_book(service.core):
-        return False
-    result = await presets.check(service.core, "google")
-    rows = list(result.servers or [])
-    return bool(result.applied and rows and all(
-        row.authenticated is True or (row.authenticated is None and row.connected)
-        for row in rows))
+    return await connect.signed_in(service.core, "google")
 
 
 async def _briefing_on(service: Any) -> bool:

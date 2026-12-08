@@ -628,6 +628,14 @@ def prepare_prompt(
         model_text = f"{typed}\n\n{inline_refs}" if typed else inline_refs
     else:
         model_text = typed
+    if getattr(session, "role", None) == "jarvis":
+        # M90 §4.1: a client ID or secret pasted into Jarvis's chat (any surface, a
+        # messenger too) never reaches the model or the transcript.
+        from snowpea_core.jarvis import secret_scrub
+
+        typed, model_text, removed = secret_scrub.scrub_prompt(typed, model_text)
+        if removed:
+            secret_scrub.record(core, removed)
     return PreparedPrompt(text=typed, model_text=model_text, refs=refs)
 
 

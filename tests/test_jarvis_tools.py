@@ -152,6 +152,8 @@ async def test_tools_exist_only_on_the_jarvis_session(tmp_path: Path) -> None:
             "schedule_run",
             # M90 §3.2: proposals (hooks.tools)
             "briefing_propose",
+            "connect_propose",
+            "connect_status",
             "notify_propose",
             "proposal_list",
             # M90 §2: setup (hooks.tools); ask_user gains 'private' on Jarvis's session
