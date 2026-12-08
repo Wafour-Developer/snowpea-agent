@@ -162,6 +162,15 @@ You can edit `settings.json` by hand, and most of it is picked up as before. Wha
 
 At start snowpea takes `settings.json` as it is — unless it is not a regular file of yours (a link to your own file is followed, see above) or not valid. Then the affected sections use their defaults (all of them when the file cannot be read at all): for `security` that means the default security lists with unknown code asking, for `web` remote access stays off. The Security screen and `snowpea daemon status` say so, and the file as it was is kept as `settings.json.invalid`. While the whole file cannot be read, snowpea does not write over it: a change of a setting is refused with "… could not be read, so snowpea runs on defaults and does not write over it" until you fix the file and restart snowpea or reload its settings. When only some sections are invalid, the rest is used and saved as usual; setting an invalid section replaces it.
 
+## Jarvis, saved logins and outside content (beta)
+
+Jarvis mode adds rules on top of the lists. The full rules are in [Jarvis mode](jarvis.md); the ones that matter most here:
+
+- **Secrets stay out of models.** A saved login's password is typed into the secure form, never a chat, and no model, setting or tool returns it. A one-time code is typed by you and used once. See [Saved logins](jarvis.md#saved-logins-beta).
+- **Logins fill only on their own sites.** Exact `https` addresses only, into the password field of that site, and never after a redirect to another site.
+- **Outside content grants nothing.** After Jarvis reads mail, news, web pages, connected-service results or another agent's output in a turn, that turn cannot approve or answer agents, change a delegation, create a standing order, or record a decision. See [After Jarvis reads outside content](jarvis.md#after-jarvis-reads-outside-content-beta).
+- **Only you decide what Jarvis may remember.** Decision records and standing orders need your own confirmation, and payments are never done by Jarvis.
+
 ## Lines snowpea cannot check
 
 When snowpea cannot tell before a line runs what it will touch (a program named by a variable, a script it cannot read, a write whose target is computed), it puts the line to you, marked "snowpea cannot tell what this will touch before it runs, so it asks you", with each part it could not check listed (the command, and the script file and line when the cause is inside a script); Jarvis does not decide it. A script run with literal arguments, or one that gives a variable a single literal value (`OUT=${1:-/tmp/shot.png}`, `ADB=/opt/sdk/adb`), is read with those values and checked like any other line. It is not refused — you decide. With the default `security.unknownCode: "auto"` (below) such a line runs without a question in a session in auto mode. A line that acts on snowpea's own controls always asks.
