@@ -16,6 +16,7 @@ export type ErrorCode =
   | "approval_timeout"
   | "auth_expired"
   | "context_window_too_small"
+  | "daemon_shutting_down"
   | "empty_response"
   | "exists"
   | "external_unavailable"
@@ -68,6 +69,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "approval_timeout",
   "auth_expired",
   "context_window_too_small",
+  "daemon_shutting_down",
   "empty_response",
   "exists",
   "external_unavailable",

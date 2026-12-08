@@ -125,6 +125,11 @@ FEEDBACK_UNREACHABLE = "feedback_unreachable"
 #: file's SHA-256 now); nothing was written.  ``details {sha256}`` is the
 #: current one: read again (``guidelines.get``), show both, let the person pick.
 GUIDELINES_STALE = "guidelines_stale"
+#: The daemon is stopping (an update, a restart, ``daemon.stop``) and takes no
+#: more requests: retry once a daemon answers again (``system.hello`` on the
+#: new advert).  Nothing was done.  Field fix 2026-12-08: such a request used
+#: to reach a closed store and come back ``internal``.
+DAEMON_SHUTTING_DOWN = "daemon_shutting_down"
 
 #: ``error.data.details.reason`` values a client may switch on (1.55.0
 #: enumerates them): reason -> (the code it rides on, what it means).
@@ -287,6 +292,7 @@ ERROR_CODES: tuple[str, ...] = (
     FEEDBACK_BUSY,
     FEEDBACK_UNREACHABLE,
     GUIDELINES_STALE,
+    DAEMON_SHUTTING_DOWN,
 )
 
 # JSON-RPC 2.0 reserved codes.

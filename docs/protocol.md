@@ -7588,6 +7588,7 @@ The numeric `error.code`: `-32601` means only that the **method** does not exist
 | `approval_timeout` | No approval arrived before `approvals.timeoutSec` elapsed. |
 | `auth_expired` |  |
 | `context_window_too_small` | `error` event (1.55.0), the turn ends with reason error: the model's context window cannot hold the system prompt and tool definitions. details {windowTokens, neededTokens}. |
+| `daemon_shutting_down` |  |
 | `empty_response` |  |
 | `exists` |  |
 | `external_unavailable` | The external CLI is missing, disabled or an unsupported version (1.53.0). |

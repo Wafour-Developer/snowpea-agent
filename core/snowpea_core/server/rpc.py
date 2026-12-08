@@ -198,6 +198,15 @@ class RpcConnection:
         self._tasks.clear()
 
 
+def _shutting_down() -> RpcError:
+    """``daemon_shutting_down``: refused, nothing done, retry on the next daemon."""
+    return RpcError(
+        errors.DAEMON_SHUTTING_DOWN,
+        "the daemon is shutting down; reconnect and try again",
+        {"retryable": True},
+    )
+
+
 class RpcDispatcher:
     """Routes incoming frames to registered handlers."""
 
@@ -280,7 +289,13 @@ class RpcDispatcher:
         except Exception as exc:  # noqa: BLE001 - handlers must not kill the loop
             from snowpea_core.server.person_gate import connection_kind
 
-            if connection_kind(conn) == "person":
+            if getattr(self.core, "stopping", False):
+                # Field fix 2026-12-08: a request caught by the stop (job.list
+                # on a closed store during an update) is a retryable refusal,
+                # not an internal error.
+                log.info("%s failed while the daemon stops: %s", method, exc)
+                err = _shutting_down()
+            elif connection_kind(conn) == "person":
                 log.exception("handler for %s failed", method)
                 err = RpcError(errors.INTERNAL, f"{type(exc).__name__}: {exc}")
             else:
@@ -303,6 +318,9 @@ class RpcDispatcher:
         method = message.get("method")
         if not isinstance(method, str):
             raise RpcError(errors.INVALID_PARAMS, "method must be a string")
+        if getattr(self.core, "stopping", False):
+            # Nothing new starts once the stop began: the stores close next.
+            raise _shutting_down()
         if not conn.authenticated and method not in PUBLIC_METHODS:
             raise RpcError(errors.UNAUTHORIZED, f"{method} requires system.hello first")
         handler = self._handlers.get(method)
