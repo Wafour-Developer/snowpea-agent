@@ -624,16 +624,22 @@ class McpServer:
         url = config.url or ""
         headers = dict(config.headers) or None
         auth = self._bearer(config)
+        # An http:// endpoint the server moved to https:// on the same host is
+        # followed once, then reached over https directly (field fix 2026-12-08).
+        from snowpea_core.tools.mcp_https import client_factory
+
+        factory = client_factory(self.config.name)
         if config.transport == "sse":
             from mcp.client.sse import sse_client
 
-            async with sse_client(url, headers=headers, auth=auth) as streams:
+            async with sse_client(
+                url, headers=headers, auth=auth, httpx_client_factory=factory
+            ) as streams:
                 yield streams[0], streams[1]
             return
         from mcp.client.streamable_http import streamable_http_client
-        from mcp.shared._httpx_utils import create_mcp_http_client
 
-        async with create_mcp_http_client(headers=headers, auth=auth) as http_client:
+        async with factory(headers=headers, auth=auth) as http_client:
             async with streamable_http_client(url, http_client=http_client) as streams:
                 yield streams[0], streams[1]
 
