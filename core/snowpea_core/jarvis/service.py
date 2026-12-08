@@ -1377,7 +1377,30 @@ class JarvisService:
         key = target_key(None, ref)
         if project is None:
             project = self._external_project(ref)
-        return self.standing(key, project=project)
+        on, lock = self.standing(key, project=project)
+        if lock is None and self._external_hidden(ref):
+            # P2 review #2: judged from the session's real folder now, not from the
+            # project cached when it was opened (a hidden child registered since).
+            return on, "project_hidden"
+        return on, lock
+
+    def _external_hidden(self, ref: Any) -> bool:
+        """The external session's resolved folder lies in a project hidden from Jarvis."""
+        manager = getattr(self.core, "external", None)
+        records = getattr(manager, "_records", None) or {}
+        cli = ref.get("cli") if isinstance(ref, dict) else getattr(ref, "cli", None)
+        ext_id = ref.get("id") if isinstance(ref, dict) else getattr(ref, "id", None)
+        record = records.get((cli, ext_id))
+        if record is None:
+            return False
+        cwd = getattr(record, "real_cwd", None) or getattr(getattr(record, "info", None),
+                                                          "cwd", None)
+        if not cwd:
+            return False
+        try:
+            return bool(self.path_hidden(cwd))
+        except Exception:  # noqa: BLE001 - fail closed
+            return True
 
     def standing_of(self, session: Any, *, external: Any = None) -> tuple[bool, str | None]:
         """``(switch, lock)`` of a live session, or an external session's proxy."""

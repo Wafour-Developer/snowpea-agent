@@ -249,7 +249,13 @@ async def _mirror_exposure(conn: Any, core: Any, workdir: str, patch: dict[str, 
     """M90 §5.1a compat: an older client's project Jarvis switch (``settings.set``
     of the project's ``jarvis.expose`` by a LOCAL person) is the person's choice,
     so it is recorded in ``exposure.json`` too — the file alone can only hide.
-    Anyone else's write never exposes a project."""
+    Anyone else's write never exposes a project.
+
+    P2 review #8: only an explicit toggle (a patch that is exactly
+    ``{jarvis: {expose: true}}``) exposes; a client that sends the whole document
+    back to change something else (with the file's default ``expose: true``)
+    consents to nothing.  Hiding is always taken.  A failed record is an error.
+    """
     from snowpea_core.server.person_gate import connection_kind
 
     section = patch.get("jarvis") if isinstance(patch, dict) else None
@@ -257,6 +263,8 @@ async def _mirror_exposure(conn: Any, core: Any, workdir: str, patch: dict[str, 
     if not isinstance(value, bool) or connection_kind(conn) != "person":
         return
     if getattr(conn, "remote_login", False):
+        return
+    if value and (set(patch) != {"jarvis"} or set(section) != {"expose"}):
         return
     try:
         from snowpea_core.jarvis import exposure
@@ -271,8 +279,11 @@ async def _mirror_exposure(conn: Any, core: Any, workdir: str, patch: dict[str, 
             return
         await exposure.set_exposed(service, {root: value}, by="person",
                                    who=str(getattr(conn, "client_kind", None) or "person"))
-    except Exception:  # noqa: BLE001 - the settings are saved; exposure stays as it was
+    except Exception as exc:  # noqa: BLE001 - the settings are saved; exposure is not
         log.warning("could not record the exposure of %s", workdir, exc_info=True)
+        raise RpcError(errors.INTERNAL,
+                       "the project settings were saved, but Jarvis's project exposure could "
+                       "not be recorded; use the Jarvis switch again") from exc
 
 
 def _invalid(conn: Any, exc: ValidationError) -> RpcError:

@@ -1771,6 +1771,22 @@ def build_tools(service: JarvisService) -> list[Tool]:
     return tools
 
 
+def hidden_for_jarvis(core: Any, session: Any, path: str | os.PathLike[str]) -> bool:
+    """``path`` lies in a project hidden from Jarvis and ``session`` is Jarvis's
+    (or below it): what prompt references and path attachments check (P2 review #1).
+    Fails closed for Jarvis's family."""
+    service = getattr(core, "jarvis", None)
+    try:
+        if service is None or not service.in_jarvis_family(session):
+            return False
+    except Exception:  # noqa: BLE001 - not Jarvis's: the ordinary rules apply
+        return False
+    try:
+        return bool(service.path_hidden(path))
+    except Exception:  # noqa: BLE001 - fail closed
+        return True
+
+
 def _secret_listing(service: JarvisService, path: Path) -> bool:
     """``path`` (resolved) is a credential or lies in ``$SNOWPEA_HOME`` (or is the
     file a linked ``settings.json`` points at: security review 9, F2)."""
@@ -1828,7 +1844,9 @@ def _filtered_reader(service: JarvisService, name: str) -> Tool | None:
                         resolved = Path(os.path.realpath(anchor))
                     except (OSError, ValueError):
                         continue
-                    if _secret_listing(service, resolved):
+                    if _secret_listing(service, resolved) or service.path_hidden(resolved):
+                        # P2 review #1: a recursive read of an exposed parent never
+                        # names or quotes a file of a hidden project below it.
                         hidden = True
                         break
                 if hidden:
@@ -1840,8 +1858,9 @@ def _filtered_reader(service: JarvisService, name: str) -> Tool | None:
         if not withheld:
             return result
         kept.append(
-            f"[{withheld} line(s) from secret files or snowpea's own files withheld: "
-            "Jarvis never reads keys, credentials or snowpea's configuration]"
+            f"[{withheld} line(s) from secret files, snowpea's own files or projects hidden "
+            "from Jarvis withheld: Jarvis never reads keys, credentials, snowpea's "
+            "configuration or a project the person has not exposed]"
         )
         return dataclasses.replace(result, output="\n".join(kept))
 

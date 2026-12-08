@@ -52,6 +52,7 @@ from snowpea_core.jarvis.proposals import Draft, ProposalKindSpec, ProposalRefus
 from snowpea_core.security.tamper import FileGuard
 from snowpea_core.server.protocol import ProposalOption
 from snowpea_core.session.workspaces import canonical
+from snowpea_core.util import pathcase
 from snowpea_core.util.atomic import write_atomic
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -146,7 +147,16 @@ class ExposureStore:
             return parsed
 
     def entry(self, root: str) -> dict[str, Any] | None:
-        return self.records().get(root)
+        records = self.records()
+        found = records.get(root)
+        if found is not None or not pathcase.FOLD:
+            return found
+        # P2 review #6: on a case-insensitive volume a case variant is the same root.
+        key = pathcase.fold_text(root)
+        for other, entry in records.items():
+            if pathcase.fold_text(other) == key:
+                return entry
+        return None
 
     def migrated(self) -> dict[str, Any] | None:
         """The migration marker's content; ``None`` before the migration ran."""
@@ -288,17 +298,30 @@ def hidden_by(store: ExposureStore, root: str, known: Iterable[str]) -> str | No
 
 
 def hiding_parent(store: ExposureStore, root: str, known: Iterable[str]) -> str | None:
-    """The outermost registered project above ``root`` that is hidden, if any."""
+    """The outermost project above ``root`` that hides it, if any.
+
+    A registered project above it that is hidden, or (P2 review #6) any folder
+    above it whose own ``.snowpea/settings.json`` says ``jarvis.expose: false``,
+    registered or not — the same rule the file reads use.  Names compare
+    without case on a case-insensitive volume.
+    """
     try:
-        target = Path(root)
+        target = pathcase.path_key(Path(root))
     except (TypeError, ValueError):
         return None
+    parents = set(target.parents)
     for other in sorted(set(known), key=len):
         base = Path(other)
-        if base == target or base not in target.parents or _wide(base):
+        key = pathcase.path_key(base)
+        if key == target or key not in parents or _wide(base):
             continue
         if not own_exposed(store, other):
             return other
+    for base in reversed(Path(root).parents):
+        if _wide(base):
+            continue
+        if ProjectSettings.path_for(base).exists() and not file_allows(str(base)):
+            return str(base)
     return None
 
 
@@ -345,11 +368,13 @@ async def set_exposed(service: JarvisService, roots: dict[str, bool], *, by: str
     ``by`` is ``"person"`` or ``"migration"``; ``who`` names the surface for
     the ledger.  Callers have checked that a person asked for it.
     """
+    book = service.projects
+    # P2 review #6: a folder that may never be a project is never exposed.
+    roots = {root: value for root, value in roots.items() if not value or book.eligible(root)}
     if not roots:
         return
     store = store_for(service.core)
     store.set(roots, by=by)
-    book = service.projects
     for root, exposed in roots.items():
         # The ledger names the project, never its path (§14: no hidden path there).
         with contextlib.suppress(Exception):
@@ -394,8 +419,11 @@ async def migration_roots(service: JarvisService) -> list[str]:
     store = getattr(service.core, "store", None)
     extra: list[str] = []
     if store is not None:
-        with contextlib.suppress(Exception):
-            extra = [canonical(w) for w in store.session_workdirs(limit=2000)]
+        # P2 review #7: every stored workdir, not the newest 2000; an error here
+        # fails the migration (retried at the next start), never half-completes it.
+        lister = getattr(store, "all_session_workdirs", None)
+        if lister is not None:
+            extra = [canonical(w) for w in lister()]
     from snowpea_core.jarvis.service import jarvis_folder_problem
 
     home = getattr(getattr(service.core, "paths", None), "home", None)
@@ -419,7 +447,10 @@ async def migrate(service: JarvisService) -> bool:
     roots = await migration_roots(service)
     shown: dict[str, bool] = {}
     if used_before:
-        shown = {root: True for root in roots if legacy_visible(root, roots)}
+        # P2 review #7: a retry (the marker write failed last time) never overwrites
+        # what is recorded — the person may have hidden a project since.
+        shown = {root: True for root in roots
+                 if store.entry(root) is None and legacy_visible(root, roots)}
         store.set(shown, by="migration")
     store.mark_migrated({"migrated": _now_iso(), "usedBefore": used_before,
                          "exposed": len(shown), "roots": sorted(roots)})
@@ -641,8 +672,28 @@ def _in_place(service: JarvisService, change: dict[str, Any],
     return True
 
 
+def _public(change: dict[str, Any]) -> dict[str, Any]:
+    """The approval's generic arguments (approval log, timeline): no path, no times
+    (P2 review #9).  The card itself carries the rows for the person."""
+    rows = list(change.get("rows") or [])
+    return {"hide": bool(change.get("hide")), "count": len(rows),
+            "projectIds": [root_id(str(row.get("root") or "")) for row in rows]}
+
+
+def _narrow(change: dict[str, Any], choices: list[int] | None
+            ) -> tuple[dict[str, Any], list[int] | None]:
+    """The confirmation record keeps only the picked rows, and only what
+    :func:`_in_place` needs (P2 review #9: no unchecked project's path)."""
+    rows = list(change.get("rows") or [])
+    picked = [rows[i] for i in (choices if choices is not None else range(len(rows)))
+              if 0 <= i < len(rows)]
+    kept = [{"root": row.get("root"), "name": row.get("name")} for row in picked]
+    return {"hide": bool(change.get("hide")), "rows": kept}, list(range(len(kept)))
+
+
 EXPOSE_KIND = proposals.register(ProposalKindSpec(
-    name=KIND, prepare=_prepare, render=_render, apply=_apply, reconcile=_in_place))
+    name=KIND, prepare=_prepare, render=_render, apply=_apply, reconcile=_in_place,
+    public=_public, narrow=_narrow))
 
 
 # ---------------------------------------------------------------------------

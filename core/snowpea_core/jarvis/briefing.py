@@ -34,6 +34,7 @@ import os
 import subprocess
 import uuid
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
@@ -41,6 +42,7 @@ from croniter import croniter
 
 from snowpea_core.jarvis import presets, tasks
 from snowpea_core.jarvis import tools as jarvis_tools
+from snowpea_core.jarvis.exposure import root_id
 from snowpea_core.jarvis.service import JarvisError, service_of
 from snowpea_core.scheduler.jobs import Job, JobStatus, iso
 from snowpea_core.scheduler.nl_parse import parse_spec
@@ -566,9 +568,26 @@ def _waiting_text(service: Any, project: str | None = None) -> str:
     lines.extend(
         f"- {item.get('summary')}"
         for item in items
-        if project is None or item.get("project") == project
+        if (project is None or item.get("project") == project) and _escalation_seen(service, item)
     )
     return "\n".join(lines) or "Nothing is waiting for you."
+
+
+def _escalation_seen(service: Any, item: dict[str, Any]) -> bool:
+    """A saved notice Jarvis may read now (P2 review #5): not about a project or a
+    session hidden from it since it was saved.  Fails closed."""
+    try:
+        project = item.get("project")
+        if project and not service.projects.exposed(str(project)):
+            return False
+        session_id = item.get("sessionId")
+        if session_id and not str(session_id).startswith("ext:"):
+            live = service.core.sessions.get(str(session_id))
+            if live is not None and service.path_hidden(live.workdir):
+                return False
+        return True
+    except Exception:  # noqa: BLE001 - fail closed
+        return False
 
 
 def _todos_text(service: Any, project: str | None = None) -> str:
@@ -632,12 +651,23 @@ def _since(service: Any, job: Job) -> datetime:
     return max(last, earliest)
 
 
-def _git_log(root: str, since: datetime) -> list[str]:
-    """``<hash> <subject>`` of the commits since ``since`` (read-only, no pager, no hooks)."""
+def _git_log(root: str, since: datetime, hidden: list[str] | None = None) -> list[str]:
+    """``<hash> <subject>`` of the commits since ``since`` (read-only, no pager, no hooks).
+
+    P2 review #4: only commits that touch the project's own folder (``-- .`` from
+    ``root``, even when git finds the repository above it), and none that touch
+    only a hidden project below it (``hidden``: their paths, excluded).
+    """
+    excludes = []
+    for path in hidden or ():
+        rel = os.path.relpath(path, root)
+        if rel.startswith("..") or os.path.isabs(rel):
+            continue
+        excludes.append(f":(exclude,literal){rel}")
     argv = [
         "git", "--no-pager", "-c", "log.showSignature=false", "-c", "core.pager=cat",
         "-C", root, "log", f"--since={since.isoformat()}", "--no-color", "--no-decorate",
-        f"--max-count={CHANGES_COMMITS}", "--pretty=format:%h %s",
+        f"--max-count={CHANGES_COMMITS}", "--pretty=format:%h %s", "--", ".", *excludes,
     ]
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["GIT_TERMINAL_PROMPT"] = "0"
@@ -675,7 +705,10 @@ async def _changes_text(service: Any, root: str, since: datetime) -> str:
             if path not in seen and len(seen) < CHANGES_FILES:
                 seen.add(path)
                 lines.append(f"- file {path} ({digest.title or 'untitled'})")
-    commits = await asyncio.to_thread(_git_log, root, since)
+    below = [other for other in service.projects.known_roots()
+             if other != root and Path(root) in Path(other).parents
+             and not service.projects.exposed(other)]
+    commits = await asyncio.to_thread(_git_log, root, since, below)
     lines.extend(f"- commit {line}" for line in commits)
     when = since.strftime("%Y-%m-%d %H:%M")
     return "\n".join(lines) or f"No file or commit changed since {when}."
@@ -709,7 +742,9 @@ def _skip_hidden(service: Any, root: str, name: str) -> None:
     """A hidden project's briefing is not made: one ledger line, the entry stays."""
     with contextlib.suppress(Exception):
         service.engine.ledger.append({
-            "type": "access", "sessionId": None, "project": root, "action": "briefing_skipped",
+            # P2 review #9: the project's id, never its path (it is hidden now).
+            "type": "access", "sessionId": None, "projectId": root_id(root),
+            "action": "briefing_skipped",
             "summary": f"briefing of {name} skipped: the project is hidden from Jarvis",
         })
 
@@ -737,6 +772,7 @@ async def run(
             blocks.append((f"{want} digest", await _digest(core, service, job, want, context)))
     # The projects whose briefing is part of this one (``schedule: null``): one block each.
     merged_words: list[str] = []
+    merged_roots: list[str] = []
     since = _since(service, job)
     number = 0
     for entry in project_entries(core):
@@ -746,15 +782,21 @@ async def run(
         if not service.projects.exposed(entry.project):
             _skip_hidden(service, entry.project, name)
             continue
+        tag = f"project {number + 1}"
+        gathered = await _project_blocks(service, entry.project, entry.sections, since, tag)
+        if not service.projects.exposed(entry.project):
+            # P2 review #5: hidden while its facts were gathered: dropped.
+            _skip_hidden(service, entry.project, name)
+            continue
         number += 1
-        tag = f"project {number}"
-        blocks.extend(
-            await _project_blocks(service, entry.project, entry.sections, since, tag))
+        merged_roots.append(entry.project)
+        blocks.extend(gathered)
         if entry.instructions.strip():
             merged_words.append(f"{tag}: {entry.instructions.strip()!r}")
     return await _deliver(core, service, job, blocks, name="briefing", words=settings.instructions,
                           project_words=merged_words, summary="Your briefing is ready",
-                          merged=any(label.startswith("project ") for label, _ in blocks))
+                          merged=any(label.startswith("project ") for label, _ in blocks),
+                          roots=merged_roots)
 
 
 async def run_project(
@@ -769,10 +811,14 @@ async def run_project(
         _skip_hidden(service, root, name)
         return ("ok", f"briefing of {name}: skipped, the project is hidden from Jarvis", None)
     blocks = await _project_blocks(service, root, entry.sections, _since(service, job))
+    if not service.projects.exposed(root):
+        # P2 review #5: hidden while its facts were gathered: nothing saved or sent.
+        _skip_hidden(service, root, name)
+        return ("ok", f"briefing of {name}: skipped, the project is hidden from Jarvis", None)
     return await _deliver(
         core, service, job, blocks, name=f"briefing {name}", words=entry.instructions,
         project=name, report_name=f"briefing-{_report_slug(name, root)}",
-        summary=f"Your briefing for {name} is ready",
+        summary=f"Your briefing for {name} is ready", roots=[root],
     )
 
 
@@ -796,6 +842,7 @@ async def _deliver(
     project_words: list[str] | None = None,
     report_name: str = "briefing",
     merged: bool = False,
+    roots: list[str] | None = None,
 ) -> tuple[JobStatus, str, str | None]:
     facts = "\n\n".join(
         f"## {label}\n{jarvis_tools.fence('briefing ' + label, tasks._clip(text, 6000))}"
@@ -828,7 +875,13 @@ async def _deliver(
         with contextlib.suppress(OSError):
             path = jarvis_tools.jail(service.folder(), report)
             jarvis_tools._write_text(path, f"\n\n## briefing\n{reply}\n", append=True)
-    sent = await _to_messenger(core, service, reply or _plain_facts(blocks), report, project)
+    if any(not service.projects.exposed(r) for r in roots or ()):
+        # P2 review #5: a project hidden while Jarvis wrote the briefing: it is not
+        # forwarded to a chat (the report stays the person's, in Jarvis's folder).
+        sent = False
+    else:
+        sent = await _to_messenger(core, service, reply or _plain_facts(blocks), report,
+                                   project)
     with contextlib.suppress(Exception):
         await service.escalate(
             reason="jarvis",

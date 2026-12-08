@@ -792,6 +792,15 @@ class Store:
             return []
         return [str(row["workdir"]) for row in rows if row["workdir"]]
 
+    def all_session_workdirs(self) -> list[str]:
+        """Every distinct workdir of a stored session (M90 §5.1b migration: all of them).
+
+        Raises on a store error, so a migration never marks itself complete
+        after a partial listing.
+        """
+        rows = self._query("SELECT DISTINCT workdir FROM sessions", ())
+        return [str(row["workdir"]) for row in rows if row["workdir"]]
+
     def workdir_times(self, *, limit: int = 500) -> dict[str, str]:
         """``workdir -> newest session start`` (M90 §5: a project card's last activity)."""
         try:

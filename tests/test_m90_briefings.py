@@ -276,7 +276,10 @@ async def test_a_hidden_project_is_skipped_with_a_ledger_line_and_the_entry_stay
     assert rig.wakes == [] and not list((rig.service.folder() / "reports").glob("*"))
     skipped = [r for r in rig.service.engine.ledger.entries(("access",))
                if r.get("action") == "briefing_skipped"]
-    assert skipped and skipped[0]["project"] == alpha
+    # P2 review #9: the project id, never the hidden path.
+    from snowpea_core.jarvis.exposure import root_id
+
+    assert skipped and skipped[0]["projectId"] == root_id(alpha) and "project" not in skipped[0]
     kept = await briefing.get(rig.core)
     assert kept.projects[0].exposed is False and kept.projects[0].jobId == job.id
     # Re-exposed, it runs again.

@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
 import re
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -267,6 +268,11 @@ async def target(service: JarvisService, key: str) -> tuple[Any, dict[str, Any]]
         raise unknown from exc
     project = row.get("project")
     if not project or not service.projects.exposed(project):
+        raise unknown
+    # P2 review #2: the row's cached project may be an exposed parent of a hidden
+    # child registered since; the session's real folder decides.
+    cwd = row.get("cwd")
+    if cwd and service.path_hidden(os.path.realpath(str(cwd))):
         raise unknown
     if not service._visible(*service.standing_of_external(
             {"cli": parsed[0], "id": parsed[1]}, project)):

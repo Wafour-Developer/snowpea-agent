@@ -2353,14 +2353,11 @@ async def _drain_turns(core: Core, session: Session, first: QueuedTurn) -> None:
                     actor=item.actor, caller=item.caller,
                     **({"who": item.who} if item.who is not None else {}),
                 )
-                if not session.queued_turns:
+                next_turn = await _next_queued(core, session)
+                if next_turn is None:
                     break
-                queued = session.queued_turns.pop(0)
+                queued = next_turn
                 waited = True
-                await core.hub.emit_event(
-                    session.id,
-                    events.turn_dequeued(queued.turn_id, "started", len(session.queued_turns)),
-                )
                 continue
             await run_turn(
                 core,
@@ -2407,14 +2404,46 @@ async def _drain_turns(core: Core, session: Session, first: QueuedTurn) -> None:
                 )
                 waited = True
                 continue
-            queued = session.queued_turns.pop(0)
+            next_turn = await _next_queued(core, session)
+            if next_turn is None:
+                break
+            queued = next_turn
             waited = True
-            await core.hub.emit_event(
-                session.id,
-                events.turn_dequeued(queued.turn_id, "started", len(session.queued_turns)),
-            )
     finally:
         session.current_turn = None
+
+
+def _jarvis_turn_hidden(core: Core, session: Session) -> bool:
+    """The session's folder is hidden from Jarvis now (P2 review #5): a turn Jarvis
+    queued before the person hid the project never starts after.  Fails closed."""
+    service = getattr(core, "jarvis", None)
+    if service is None:
+        return False
+    try:
+        return bool(service.path_hidden(session.workdir))
+    except Exception:  # noqa: BLE001 - fail closed
+        return True
+
+
+async def _next_queued(core: Core, session: Session) -> QueuedTurn | None:
+    """Pop the next queued turn (announcing it started), dropping Jarvis's turns
+    for a project hidden from Jarvis since they were queued."""
+    while session.queued_turns:
+        queued = session.queued_turns.pop(0)
+        if queued.origin == "jarvis" and _jarvis_turn_hidden(core, session):
+            log.info("dropped Jarvis's queued turn %s: the project is hidden from Jarvis now",
+                     queued.turn_id)
+            await core.hub.emit_event(
+                session.id,
+                events.turn_dequeued(queued.turn_id, "dropped", len(session.queued_turns)),
+            )
+            continue
+        await core.hub.emit_event(
+            session.id,
+            events.turn_dequeued(queued.turn_id, "started", len(session.queued_turns)),
+        )
+        return queued
+    return None
 
 
 #: The session FIFO runner, for the command registry (1.55.0).

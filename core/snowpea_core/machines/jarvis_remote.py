@@ -340,6 +340,10 @@ class JarvisRemoteCache:
     def external_any(self, qualified_id: str) -> RemoteExternalSessionRow | None:
         return self._externals.get(qualified_id)
 
+    def drop_external(self, qualified_id: str) -> None:
+        """Forget one external row (a refresh failed: P2 review #2)."""
+        self._externals.pop(qualified_id, None)
+
     def prune_externals(self, machine_id: str, keep: set[str]) -> None:
         for key in [
             k for k, r in self._externals.items()
@@ -594,6 +598,8 @@ class RemoteJarvisRelay:
             )
         except Exception:  # noqa: BLE001
             ext_listed = None
+            # P2 review #2: a failed listing never keeps a cached allow.
+            self.cache.prune_externals(self.machine_id, set())
         if ext_listed is not None:
             keep_ext: set[str] = set()
             for item in ext_listed.get("sessions") or []:
@@ -626,6 +632,10 @@ class RemoteJarvisRelay:
             await self._handle_external_state(core, params)
         elif method == "external.event":
             await self._handle_external_event(core, params)
+        elif method == "jarvis.project.changed":
+            # P2 review #2: a project exposed or hidden there re-lists what Jarvis
+            # may see from that machine at once (rows of a hidden one are pruned).
+            await self.refresh(core)
 
     async def _handle_terminal(self, core: Any, method: str, params: dict[str, Any]) -> None:
         intake = self._intake(core)
@@ -893,6 +903,7 @@ _RELAYED = frozenset({
     "jarvis.session.changed",
     "external.state",
     "external.event",
+    "jarvis.project.changed",
 })
 
 

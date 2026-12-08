@@ -1041,6 +1041,14 @@ def _accept_attachments(
                 label = f"[{entry.name}]\n" if entry.name else ""
                 inline.append(f"{label}{entry.text}")
             continue
+        if entry.path and not entry.data:
+            from snowpea_core.jarvis.tools import hidden_for_jarvis
+
+            if hidden_for_jarvis(core, core.sessions.get(session_id), entry.path):
+                # P2 review #1: a file of a project hidden from Jarvis is never attached
+                # to Jarvis's session by path.
+                raise RpcError(errors.INVALID_PARAMS,
+                               "that file is in a project hidden from Jarvis")
         try:
             name = entry.name or (Path(entry.path).name if entry.path else "attachment")
             built = FileAttachment.from_payload(

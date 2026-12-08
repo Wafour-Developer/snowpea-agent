@@ -509,6 +509,13 @@ def resolve_prompt_refs(
             refs_meta.append(_ref_entry(resolved, workdir, kind="refused", raw=raw))
             seen_paths.add(key)
             return
+        from snowpea_core.jarvis.tools import hidden_for_jarvis
+
+        if hidden_for_jarvis(core, session, resolved):
+            # P2 review #1: Jarvis never inlines a file of a project hidden from it.
+            refs_meta.append(_ref_entry(resolved, workdir, kind="refused", raw=raw))
+            seen_paths.add(key)
+            return
         seen_paths.add(key)
         display = _display_path(resolved, workdir)
         try:

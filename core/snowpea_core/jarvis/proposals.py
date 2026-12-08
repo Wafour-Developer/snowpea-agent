@@ -156,6 +156,13 @@ class ProposalKindSpec:
     #: ``reconcile(service, change, choices) -> bool``: at start, for a proposal
     #: whose apply an earlier daemon never finished, is the change in place?
     reconcile: Callable[[Any, dict[str, Any], list[int] | None], bool] | None = None
+    #: ``public(change) -> dict``: what the approval's generic arguments show (the
+    #: approval log and timeline keep them); the whole change when left out.
+    public: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    #: ``narrow(change, choices) -> (change, choices)``: what the confirmation
+    #: record keeps for :attr:`reconcile` (only the picked rows, say).
+    narrow: Callable[[dict[str, Any], list[int] | None],
+                     tuple[dict[str, Any], list[int] | None]] | None = None
 
 
 #: Every kind the server knows, by name.
@@ -411,7 +418,7 @@ class ProposalDesk:
             with contextlib.suppress(Exception):
                 self.service.engine.ledger.append({
                     "type": "proposal", "proposalId": final.id, "kind": final.kind,
-                    "target": final.target, "state": state, "by": final.by,
+                    "target": ledger_target(final.target), "state": state, "by": final.by,
                     "proactive": final.proactive, "reconciled": True,
                     **({"error": error} if error else {}),
                 })
@@ -517,8 +524,10 @@ class ProposalDesk:
                     shown: ApprovalProposal) -> None:
         record = live.record
         remaining = (parse_iso(record.expiresAt) or self._now()) - self._now()
-        args = {"kind": record.kind, "proposalId": record.id, "target": record.target,
-                "change": live.change()}
+        change = live.change()
+        args = {"kind": record.kind, "proposalId": record.id,
+                "target": ledger_target(record.target),
+                "change": spec.public(change) if spec.public is not None else change}
         try:
             decision = await self.service.core.approvals.request(
                 session,
@@ -550,9 +559,12 @@ class ProposalDesk:
         if decision.allowed and caller is not None:
             # Durable intent first (review #9): a daemon that stops mid-apply
             # leaves a record that the next start reconciles, not "cancelled".
+            kept, kept_choices = live.change(), decision.choices
+            if spec.narrow is not None:
+                kept, kept_choices = spec.narrow(kept, kept_choices)
             try:
                 self.book.put_intent(live.record, {
-                    "change": live.change(), "choices": decision.choices,
+                    "change": kept, "choices": kept_choices,
                     "action": decision.action, "by": by})
             except OSError as exc:
                 await self._settle(live, spec, "failed", by=by,
@@ -605,7 +617,7 @@ class ProposalDesk:
         with contextlib.suppress(Exception):
             self.service.engine.ledger.append({
                 "type": "proposal", "proposalId": record.id, "kind": record.kind,
-                "target": record.target, "state": state, "by": by,
+                "target": ledger_target(record.target), "state": state, "by": by,
                 "proactive": record.proactive,
                 **({"choices": choices} if state == "confirmed" and choices else {}),
                 **({"action": action} if action else {}),
@@ -661,6 +673,18 @@ class ProposalDesk:
         if state is not None:
             rows = [r for r in rows if r.state == state]
         return rows[: max(1, int(limit))]
+
+
+def ledger_target(target: str) -> str:
+    """A proposal target as the ledger and approval arguments keep it: a path becomes
+    ``project:<id>`` (P2 review #9: no project path where Jarvis reads)."""
+    text = str(target or "")
+    if os.path.isabs(text):
+        import hashlib
+
+        return "project:" + hashlib.sha256(
+            text.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+    return text
 
 
 def _by(decision: Any, caller: Any) -> str:

@@ -58,6 +58,8 @@ class ProjectBook:
         self._titles: dict[str, str] = {}
         #: ``(jarvis.folder setting, its canonical path)``.
         self._folder: tuple[str | None, str | None] = (None, None)
+        #: root -> may be a project (P2 review #6).
+        self._eligible: dict[str, bool] = {}
         self._load()
 
     # -- storage -------------------------------------------------------
@@ -195,7 +197,27 @@ class ProjectBook:
                 continue
             with contextlib.suppress(Exception):
                 found.add(canonical(session.workdir))
-        return sorted(found - self._excluded())
+        # P2 review #6: one eligibility rule for every caller — a root that is, holds
+        # or lies in $SNOWPEA_HOME or a credential folder (or is / or the home) is
+        # never a project here either, so no card or read root can name it.
+        return sorted(root for root in found - self._excluded() if self.eligible(root))
+
+    def eligible(self, root: str) -> bool:
+        """``root`` may be a project Jarvis is shown (``jarvis_folder_problem``, cached)."""
+        cached = self._eligible.get(root)
+        if cached is not None:
+            return cached
+        from snowpea_core.jarvis.service import jarvis_folder_problem
+
+        home = getattr(getattr(self.core, "paths", None), "home", None)
+        try:
+            value = jarvis_folder_problem(root, home) is None
+        except Exception:  # noqa: BLE001 - fail closed
+            value = False
+        if len(self._eligible) > 4096:
+            self._eligible.clear()
+        self._eligible[root] = value
+        return value
 
     # -- names ---------------------------------------------------------
     def name_of(self, root: str) -> str:

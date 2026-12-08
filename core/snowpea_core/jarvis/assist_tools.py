@@ -56,6 +56,10 @@ def _jarvis_jobs(jobs: list[Job]) -> list[Job]:
 def _line(service: JarvisService, job: Job) -> str:
     data = job.target_data or {}
     kind = str(data.get("kind") or "task")
+    if _job_hidden(service, job):
+        # P2 review #5: a job kept for a project hidden since shows nothing of it.
+        state = "" if job.enabled else " (paused)"
+        return f"{job.id} {kind}{state}: (in a project hidden from you; nothing shown)"
     where = ""
     if kind == "task" and job.workdir:
         where = (
@@ -70,6 +74,18 @@ def _line(service: JarvisService, job: Job) -> str:
         f"{job.id} {kind}{state}: {job.title or job.task[:60]!r} - {job.spec}{zone}{where}; "
         f"next {iso(job.next_run) or '-'}{last}"
     )
+
+
+def _job_hidden(service: JarvisService, job: Job) -> bool:
+    """The job works in, or briefs, a project hidden from Jarvis now.  Fails closed."""
+    data = job.target_data or {}
+    try:
+        if job.workdir and service.path_hidden(job.workdir):
+            return True
+        project = data.get("project")
+        return bool(project) and not service.projects.exposed(str(project))
+    except Exception:  # noqa: BLE001 - fail closed
+        return True
 
 
 async def _find(ctx: ToolContext, job_id: str) -> Job:

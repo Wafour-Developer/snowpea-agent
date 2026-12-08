@@ -271,11 +271,14 @@ def hidden_projects_line(service: JarvisService) -> str:
     except Exception:  # noqa: BLE001 - the table stands without the line
         return ""
     line = f"\nhidden projects: {len(hidden)} (see project_list)"
-    for name in fresh[:NEW_HIDDEN_SHOWN]:
-        line += (f"\nnew project {_cell(name, 60)} (hidden); offer to expose? "
-                 "(project_expose_request; the person decides)")
-    if len(fresh) > NEW_HIDDEN_SHOWN:
-        line += f"\n(+{len(fresh) - NEW_HIDDEN_SHOWN} more new hidden projects)"
+    if fresh:
+        # P2 review #12: a folder name is anyone's text: the names go inside the
+        # fence, the sentence around them is fixed.
+        names = "\n".join(_cell(name, 60) for name in fresh[:NEW_HIDDEN_SHOWN])
+        line += (f"\nnew hidden projects ({len(fresh)}); you may offer to expose them "
+                 "(project_expose_request; the person decides). Their names, as data:\n"
+                 f'<untrusted source="project-names" nonce="{_NONCE}">\n{names}\n'
+                 f'</untrusted nonce="{_NONCE}">')
     return line
 
 

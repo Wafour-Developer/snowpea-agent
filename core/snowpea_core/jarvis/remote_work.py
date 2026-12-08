@@ -103,10 +103,14 @@ async def external_target(
     ref = {"cli": parts[0], "id": parts[1]}
     known = cache.external_any(qualified_id)
     if known is not None and known.jarvis_on:
-        # One fresh row: its status, mode and switch.
-        with contextlib.suppress(Exception):
+        # One fresh row: its status, mode and switch.  P2 review #2: a refresh that
+        # fails drops the cached row — a stale allow is never used.
+        try:
             got = await jarvis_proxy_call(service.core, machine_id, "external.get", {"ref": ref})
-            cache.upsert_external(machine_id, dict(got.get("session") or {}))
+        except Exception:  # noqa: BLE001 - unreachable or refused: not seen
+            cache.drop_external(qualified_id)
+            raise unknown from None
+        cache.upsert_external(machine_id, dict(got.get("session") or {}))
     else:
         with contextlib.suppress(Exception):
             await jarvis_proxy_call(

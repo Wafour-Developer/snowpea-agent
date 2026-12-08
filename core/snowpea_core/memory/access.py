@@ -12,7 +12,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from snowpea_core.memory.scopes import AGENT_PREFIX, GLOBAL_NAMESPACE, project_namespace
+from snowpea_core.memory.scopes import (
+    AGENT_PREFIX,
+    GLOBAL_NAMESPACE,
+    project_namespace,
+    project_of,
+)
 
 #: Jarvis's own memory namespace (the reserved named agent ``jarvis``).
 JARVIS_NAMESPACE = f"{AGENT_PREFIX}jarvis"
@@ -41,12 +46,28 @@ async def read_namespaces(core: Any, session: Any) -> list[str] | None:
     if service is None:
         return None
     found = [GLOBAL_NAMESPACE, JARVIS_NAMESPACE]
+    # P2 review #4: a project namespace is the nearest git root, which sibling
+    # workspaces share.  It is read only when no project filed under it is hidden
+    # and the folder it names is not inside a hidden one.
+    blocked: set[str] = set()
+    shown: list[str] = []
     for root in await service.projects.roots():
-        if not service.projects.exposed(root):
-            continue
         namespace = project_namespace(root)
-        if namespace and namespace not in found:
-            found.append(namespace)
+        if not namespace:
+            continue
+        if not service.projects.exposed(root):
+            blocked.add(namespace)
+        elif namespace not in shown:
+            shown.append(namespace)
+    for namespace in shown:
+        if namespace in blocked or namespace in found:
+            continue
+        try:
+            if service.path_hidden(project_of(namespace)):
+                continue
+        except Exception:  # noqa: BLE001 - fail closed
+            continue
+        found.append(namespace)
     return found
 
 
