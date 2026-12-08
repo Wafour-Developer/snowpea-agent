@@ -5663,6 +5663,13 @@ def _call_paths(args: Mapping[str, Any]) -> list[str]:
 def classify(request: ClassifyRequest) -> Verdict:
     """Classify one approval request.  Pure; never raises."""
     try:
+        from snowpea_core.guidelines import request_touches
+
+        if request_touches(request.tool, dict(request.args or {}), workdir=request.workdir,
+                           home=request.home):
+            # M90 §17.4: the person's global guidelines are the person's alone —
+            # never Jarvis's, never the engine's, whatever was delegated.
+            return Verdict("never", (), ("guidelines:global",))
         return _Judge(request).run()
     except Exception:  # noqa: BLE001 - a bug here must fail closed, not open
         import logging

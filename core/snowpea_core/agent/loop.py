@@ -3857,9 +3857,11 @@ async def _run_one_call(
 
     verdict = policy.decide(mode, tag, tool, call.arguments, session,
                             checks_off=not enforce.enabled(getattr(core, "settings", None)))
-    if verdict == "allow" and tag == "config" and guidelines.touches(
-            tool, tag, call.arguments, session, core):
-        # A command naming the global guidelines asks, checks off as well (§17.4).
+    # A command naming the global guidelines asks, checks off as well (§17.4),
+    # and only the person answers it: never Jarvis, a grant or a rule.
+    on_guidelines = tag == "config" and guidelines.touches(
+        tool, tag, call.arguments, session, core)
+    if verdict == "allow" and on_guidelines:
         verdict = "ask"
     guarded = _guarded_call(core, session, tool, tag)
     if guarded and verdict != "deny":
@@ -3929,14 +3931,17 @@ async def _run_one_call(
                 tool,
                 GUARD_NOTE if guarded
                 else REFUSED_AGAIN_NOTE.format(path=refused_path) if refused_path
+                else guidelines.ASK_NOTE if on_guidelines
                 else policy.note(tag),
             ),
             cacheable=(
                 tag not in UNPROMOTABLE and not guarded and not unchecked and not refused_path
+                and not on_guidelines
             ),
             guard=AGENT_SWITCH_GUARD if guarded else None,
             tags=(tag,),
             host_tool=on_host,
+            person_only=on_guidelines,
         )
         if session.interrupt.is_set():
             view_image.flush_tool_image_messages(core, session, append=False)

@@ -1051,8 +1051,11 @@ class ApprovalQueue:
             except Exception:  # noqa: BLE001 - a broken router leaves it to the person
                 log.warning("approval router failed for %s", request.requestId, exc_info=True)
                 route = "person"
-            if (unchecked or blocked_ask) and route is not None:
-                route = "person"  # never Jarvis, never auto
+            if (person_only or unchecked or blocked_ask) and route is not None:
+                # Never Jarvis, never auto: a person-only request (a block, what
+                # could not be checked, a command naming the global guidelines)
+                # is the person's whatever a router says.
+                route = "person"
             if route is not None:
                 request = request.model_copy(update={"route": route})
         loop = asyncio.get_running_loop()

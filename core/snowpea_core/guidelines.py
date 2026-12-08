@@ -51,6 +51,10 @@ DEFAULT_MAX_CHARS = 10_000
 #: What an agent is told when a file tool aims at the file.
 REFUSAL = "the global guidelines are edited by the person in Settings"
 
+#: The note on the person-only card for a command naming the file.
+ASK_NOTE = ("names your global guidelines ($SNOWPEA_HOME/AGENTS.md); only you can answer "
+            "this, never Jarvis or a saved rule")
+
 #: A project file whose text is the global text, in the prompt.
 SAME_MARKER = "(same as the global guidelines)"
 
@@ -336,6 +340,20 @@ def touches(tool: Any, tag: str, args: dict[str, Any] | None, session: Any = Non
     if refusal(tool, args, session, core) is not None:
         return True
     return tag in ("exec", "config") and call_names_it(args, session, core)
+
+
+def request_touches(tool_name: str, args: dict[str, Any] | None, *, workdir: Any = None,
+                    home: Any = None) -> bool:
+    """For the delegation engine, which sees a tool's name and arguments only:
+    the request writes the global guidelines with a file tool or names them in
+    a command.  Such a request is ``never`` delegable (M90 §17.4)."""
+    from types import SimpleNamespace
+
+    session = SimpleNamespace(workdir=workdir)
+    tool = SimpleNamespace(name=str(tool_name or ""), permission_for=None)
+    if refusal(tool, args, session, home) is not None:
+        return True
+    return call_names_it(args, session, home)
 
 
 # -- what the daemon remembers ------------------------------------------------
