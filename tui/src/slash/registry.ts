@@ -14,6 +14,7 @@ import { TRUST_REQUIRES_SUMMARY } from "../state/trust.js";
 import { FEEDBACK_COMMAND } from "../state/feedback.js";
 import { PROVIDERS_COMMAND } from "../state/providers.js";
 import { GUIDELINES_SUMMARY } from "./guidelines.js";
+import { BROWSER_SUMMARY } from "./browser.js";
 
 const SURFACE_COMMANDS: CommandInfo[] = [
   {
@@ -83,6 +84,8 @@ const SURFACE_COMMANDS: CommandInfo[] = [
     source: "tui",
   },
   { name: "guidelines", summary: GUIDELINES_SUMMARY, source: "tui" },
+  // M90 §16: only offered by a daemon with the browser module (hidden otherwise).
+  { name: "browser", summary: BROWSER_SUMMARY, source: "tui" },
   FEEDBACK_COMMAND,
   PROVIDERS_COMMAND,
 ];

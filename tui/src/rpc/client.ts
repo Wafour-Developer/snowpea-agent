@@ -153,6 +153,8 @@ export interface TuiClientListeners {
   onProjectTrustChanged?: (params: unknown) => void;
   /** `$SNOWPEA_HOME/AGENTS.md` changed (capability `globalGuidelines`, M90 §17). */
   onGuidelinesChanged?: (params: unknown) => void;
+  /** The browser module's install job moved on (capability `browserModule`, M90 §16). */
+  onBrowserModuleProgress?: (params: unknown) => void;
 }
 
 export class TuiClient {
@@ -240,6 +242,7 @@ export class TuiClient {
     untypedOn("security.blocked", (params) => this.listeners.onSecurityBlocked?.(params));
     untypedOn("project.trust.changed", (params) => this.listeners.onProjectTrustChanged?.(params));
     untypedOn("guidelines.changed", (params) => this.listeners.onGuidelinesChanged?.(params));
+    untypedOn("browser.module.progress", (params) => this.listeners.onBrowserModuleProgress?.(params));
     untypedOn("sessions.changed", (params) => this.listeners.onSessionsChanged?.(params));
     untypedOn("settings.changed", (params: any) => {
       void this.loadUiLanguage();
