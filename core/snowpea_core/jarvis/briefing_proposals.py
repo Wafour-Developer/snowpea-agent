@@ -242,24 +242,34 @@ async def _apply(service: JarvisService, change: dict[str, Any], _choices: list[
 
 
 def _in_place(service: JarvisService, change: dict[str, Any], _choices: list[int] | None) -> bool:
-    """After a restart in mid-apply: does the saved setting already hold this change?"""
+    """After a restart in mid-apply: do the saved setting AND the scheduler job hold the change?"""
     core = service.core
+    jobs = briefing.jobs_now(core)
+    if jobs is None:
+        return False
+    root = str(change.get("project") or "")
     if change.get("scope") == "project":
-        entry = briefing.project_entry(core, str(change.get("project") or ""))
+        entry = briefing.project_entry(core, root)
         if entry is None:
             return False
         state: Any = entry
         schedule_now = entry.schedule or ""
+        mine = [j for j in jobs if (j.target_data or {}).get("project") == root]
     else:
         state = core.settings.jarvis.briefing
         schedule_now = state.schedule
+        mine = [j for j in jobs if not (j.target_data or {}).get("project")]
     if bool(state.enabled) != bool(change.get("enabled", True)):
         return False
     if not change.get("enabled", True):
-        return True
+        return not mine
     wanted = {"schedule": schedule_now, "sections": list(state.sections),
               "timezone": state.timezone or "", "instructions": state.instructions}
-    return all(wanted[k] == change[k] for k in wanted if k in change)
+    if not all(wanted[k] == change[k] for k in wanted if k in change):
+        return False
+    if change.get("scope") == "project" and not schedule_now:
+        return not mine  # merged into the global briefing: no job of its own
+    return len(mine) == 1 and mine[0].enabled and mine[0].spec == schedule_now
 
 
 KIND = proposals.register(ProposalKindSpec(

@@ -32,6 +32,7 @@ import contextlib
 import hashlib
 import os
 import subprocess
+import uuid
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
@@ -60,6 +61,9 @@ CHANGES_DEFAULT_HOURS = 24
 #: Files and commits listed per project in one briefing.
 CHANGES_FILES = 30
 CHANGES_COMMITS = 30
+#: Git output kept (bytes) and the longest commit line (characters).
+GIT_MAX_BYTES = 64_000
+GIT_LINE_CHARS = 200
 
 DAYS: dict[str, int] = {
     "sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6,
@@ -197,6 +201,22 @@ def project_entry(core: Core, root: str) -> JarvisProjectBriefingSettings | None
 
 def _project_name(service: Any, root: str) -> str:
     return " ".join(str(service.projects.name_of(root)).split())[:80] or root
+
+
+def jobs_now(core: Core) -> list[Job] | None:
+    """The briefing jobs as stored now (a plain read for the start-up reconcile), or ``None``."""
+    store = getattr(getattr(core, "scheduler", None), "store", None)
+    if store is None:
+        return None
+    try:
+        rows = store._query("SELECT * FROM jobs")
+    except Exception:  # noqa: BLE001 - unknown is "not known to be in place"
+        return None
+    return [
+        job for job in (Job.from_row(row) for row in rows)
+        if job.target == "jarvis-task" and (job.target_data or {}).get("kind") == "briefing"
+        and job.state != "cancelled"
+    ]
 
 
 async def get(core: Core) -> JarvisBriefing:
@@ -375,6 +395,7 @@ async def set_briefing(
             raise JarvisError("invalid_params", "sections must not be empty")
     if instructions is not None and len(instructions) > 4000:
         raise JarvisError("invalid_params", "instructions are at most 4000 characters")
+    before = settings.model_copy(deep=True)
     if new_schedule is not None:
         settings.schedule = new_schedule
     if timezone is not None:
@@ -386,7 +407,11 @@ async def set_briefing(
     if enabled is not None:
         settings.enabled = bool(enabled)
     service = service_of(core)
-    await service._save_settings()
+    try:
+        await service._save_settings()
+    except JarvisError:
+        core.settings.jarvis.briefing = before  # memory must not keep what the disk refused
+        raise
     try:
         await sync(core, who)
     except ValueError as exc:
@@ -441,6 +466,9 @@ async def _set_project(
     root = await resolve_project(core, project)
     settings = core.settings.jarvis.briefings
     entry = project_entry(core, root)
+    if entry is None and not remove and enabled is False:
+        return await get(core)  # turning off what does not exist changes nothing
+    before = settings.model_copy(deep=True)
     if remove:
         settings.projects = [e for e in settings.projects if e.project != root]
     else:
@@ -474,7 +502,11 @@ async def _set_project(
         if enabled is not None:
             entry.enabled = bool(enabled)
     service = service_of(core)
-    await service._save_settings()
+    try:
+        await service._save_settings()
+    except JarvisError:
+        core.settings.jarvis.briefings = before
+        raise
     try:
         await sync(core, who)
     except ValueError as exc:
@@ -611,14 +643,15 @@ def _git_log(root: str, since: datetime) -> list[str]:
     env["GIT_TERMINAL_PROMPT"] = "0"
     try:
         done = subprocess.run(  # noqa: S603 - fixed argv, root is a canonical project folder
-            argv, capture_output=True, text=True, timeout=8, env=env, stdin=subprocess.DEVNULL,
+            argv, capture_output=True, timeout=8, env=env, stdin=subprocess.DEVNULL,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return []
     if done.returncode != 0:
         return []
-    return [line for line in done.stdout.splitlines() if line.strip()]
+    text = done.stdout[:GIT_MAX_BYTES].decode("utf-8", errors="replace")
+    return [line[:GIT_LINE_CHARS] for line in text.splitlines() if line.strip()]
 
 
 async def _changes_text(service: Any, root: str, since: datetime) -> str:
@@ -649,20 +682,26 @@ async def _changes_text(service: Any, root: str, since: datetime) -> str:
 
 
 async def _project_blocks(
-    service: Any, root: str, sections: list[str], since: datetime
+    service: Any, root: str, sections: list[str], since: datetime, tag: str | None = None
 ) -> list[tuple[str, str]]:
-    blocks: list[tuple[str, str]] = []
+    """A project's blocks.  Headings are fixed words (``tag`` is ``project N``); the
+    project's name is data, so it sits inside the fenced first block, never in a heading."""
+    def label(text: str) -> str:
+        return f"{tag}: {text}" if tag else text
+
+    blocks: list[tuple[str, str]] = [
+        (tag or "project", f"Project name: {_project_name(service, root)}")]
     for section in PROJECT_SECTIONS:
         if section not in sections:
             continue
         if section == "sessions":
-            blocks.append(("sessions", _sessions_text(service, root)))
+            blocks.append((label("sessions"), _sessions_text(service, root)))
         elif section == "waiting":
-            blocks.append(("waiting for the person", _waiting_text(service, root)))
+            blocks.append((label("waiting for the person"), _waiting_text(service, root)))
         elif section == "changes":
-            blocks.append(("changes", await _changes_text(service, root, since)))
+            blocks.append((label("changes"), await _changes_text(service, root, since)))
         else:
-            blocks.append(("to-dos", _todos_text(service, root)))
+            blocks.append((label("to-dos"), _todos_text(service, root)))
     return blocks
 
 
@@ -683,6 +722,8 @@ async def run(
     if root:
         return await run_project(core, service, job, str(root))
     settings = core.settings.jarvis.briefing
+    if not settings.enabled:  # a stale job that outlived "off" sends nothing
+        return ("ok", "briefing is off; nothing sent", None)
     wanted = [s for s in SECTIONS if s in settings.sections]
     blocks: list[tuple[str, str]] = []
     if "sessions" in wanted:
@@ -697,6 +738,7 @@ async def run(
     # The projects whose briefing is part of this one (``schedule: null``): one block each.
     merged_words: list[str] = []
     since = _since(service, job)
+    number = 0
     for entry in project_entries(core):
         if not entry.enabled or entry.schedule is not None:
             continue
@@ -704,10 +746,12 @@ async def run(
         if not service.projects.exposed(entry.project):
             _skip_hidden(service, entry.project, name)
             continue
-        for label, text in await _project_blocks(service, entry.project, entry.sections, since):
-            blocks.append((f"project {name}: {label}", text))
+        number += 1
+        tag = f"project {number}"
+        blocks.extend(
+            await _project_blocks(service, entry.project, entry.sections, since, tag))
         if entry.instructions.strip():
-            merged_words.append(f"{name}: {entry.instructions.strip()!r}")
+            merged_words.append(f"{tag}: {entry.instructions.strip()!r}")
     return await _deliver(core, service, job, blocks, name="briefing", words=settings.instructions,
                           project_words=merged_words, summary="Your briefing is ready",
                           merged=any(label.startswith("project ") for label, _ in blocks))
@@ -733,10 +777,10 @@ async def run_project(
 
 
 def _report_slug(name: str, root: str) -> str:
-    slug = tasks._slug(name)
-    if slug == "task":  # nothing ASCII in the name: a short stable id of the folder
-        return "p-" + hashlib.sha1(root.encode()).hexdigest()[:6]
-    return slug
+    """``<name part>-<folder id>``: two projects with one name never share a report."""
+    slug = tasks._slug(name)[:12].strip("-")
+    ident = hashlib.sha1(root.encode()).hexdigest()[:6]
+    return f"{slug}-{ident}" if slug and slug != "task" else f"p-{ident}"
 
 
 async def _deliver(
@@ -757,20 +801,23 @@ async def _deliver(
         f"## {label}\n{jarvis_tools.fence('briefing ' + label, tasks._clip(text, 6000))}"
         for label, text in blocks
     )
-    day = service.clock.now().astimezone().strftime("%Y-%m-%d")
-    report = tasks.save_report(service, f"{report_name}-{day}", "briefing facts", facts,
-                               fence=False)
+    # The saved name ends in the minute; a firing id keeps two firings of the same minute
+    # apart.  tasks._slug cuts at 40 characters, so the parts here stay short.
+    report = tasks.save_report(service, f"{report_name}-{uuid.uuid4().hex[:6]}",
+                               "briefing facts", facts, fence=False)
     head = BRIEFING_HEAD.format(when=service.now_iso(), report=report)
     if project:
-        head += f" This briefing is about one project, {project!r}: cover only it."
+        head += (" This briefing is about one project (its name is in the first block): "
+                 "cover only it.")
     if merged:
-        head += (" Blocks named 'project <name>: ...' belong to that project: give each project "
-                 "its own '## <name>' part.")
+        head += (" Blocks named 'project N' or 'project N: ...' belong to project N, whose name "
+                 "is the first line of its 'project N' block: give each project its own "
+                 "'## <name>' part.")
     instructions = words.strip()
     if instructions:
         head += f"\nThe person's words for this briefing: {instructions!r}"
     for line in project_words or []:
-        head += f"\nThe person's words for project {line}"
+        head += f"\nThe person's words for {line}"
     from snowpea_core.jarvis.service import job_cause
 
     # Security review 8, M-2: the wake carries the briefing job's creator.
