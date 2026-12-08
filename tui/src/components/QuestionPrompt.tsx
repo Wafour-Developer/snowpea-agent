@@ -28,6 +28,8 @@
 import React, { useMemo, useState } from "react";
 import { Box, Text, useInput } from "ink";
 
+import { recommendationLines } from "../slash/decisions.js";
+
 import { mouseReports } from "../input/mouse.js";
 
 import { currentAccent } from "../layout/palette.js";
@@ -271,6 +273,12 @@ export function QuestionPrompt({
       {label ? (
         <Text dimColor wrap="truncate-end">{`from ${label}`}</Text>
       ) : null}
+      {recommendationLines((request as { jarvisRecommendation?: unknown }).jarvisRecommendation).map((line, index) => (
+        <Text key={`${request.requestId}-r${index}`} color="cyan" wrap="wrap">
+          {index === 0 ? "  ◆ " : "    "}
+          {line}
+        </Text>
+      ))}
       {questions.length > 1 ? (
         <Box>
           {questions.map((question, index) => {

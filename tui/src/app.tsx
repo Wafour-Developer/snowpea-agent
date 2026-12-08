@@ -60,6 +60,8 @@ import { agendaLoopSubCommands, parseAgendaCommand, parseLoopCommand } from "./s
 import { runAgendaCommand, runLoopCommand } from "./hooks/agendaLoop.js";
 import { decisionsSubCommands, parseDecisionsCommand } from "./slash/decisions.js";
 import { runDecisionsCommand } from "./hooks/decisions.js";
+import { RememberStep } from "./components/RememberStep.js";
+import { rememberOffered, type Remember } from "./slash/remember.js";
 import { WebScreen } from "./components/WebScreen.js";
 import { useWebScreen, type WebScreenHook } from "./hooks/useWebScreen.js";
 import { webRemoteSupported } from "./state/web-remote.js";
@@ -711,6 +713,8 @@ export function App({
     question: string;
     answer: (yes: boolean) => void;
   } | null>(null);
+  /** "Remember this answer" (M90 §18.5): the step waiting between the person's choice and its sending. */
+  const [rememberAsk, setRememberAsk] = useState<{ done: (remember: Remember | null) => void } | null>(null);
   /** `/jarvis decisions revoke`: the question waiting for the person's answer. */
   const [decisionAsk, setDecisionAsk] = useState<{
     question: string;
@@ -3283,21 +3287,42 @@ export function App({
 
   const decideApproval = useCallback(
     (answer: ApprovalAnswer, reason?: string) => {
-      if (answer.switchToAuto) {
-        if (state.mode === "plan") planThenAuto();
-        else changeMode("auto");
+      const entry = state.pendingApproval;
+      const finish = (remember: Remember | null): void => {
+        if (answer.switchToAuto) {
+          if (state.mode === "plan") planThenAuto();
+          else changeMode("auto");
+        }
+        const requestId = entry?.requestId;
+        const resolve = requestId ? approvalResolvers.current.get(requestId) : undefined;
+        if (requestId) approvalResolvers.current.delete(requestId);
+        if (requestId) dispatch({ type: "approval/resolved", requestId });
+        // `reason` is only ever set by "No, with reason"; the daemon quotes it
+        // back to the model as the tool's refusal (M15b §1).
+        const { decision, scope } = answer;
+        if (requestId) rememberChosenScope(requestId, decision, scope);
+        if (requestId && remember) {
+          // The interactive reply cannot carry `remember`: answer through approval.respond, like a proposal's press.
+          void client
+            .respondApproval(requestId, decision, scope, reason, undefined, remember)
+            .catch((error: unknown) => dispatch({ type: "error", message: rpcErrorText(error) }));
+          return;
+        }
+        resolve?.(reason ? { decision, scope, reason } : { decision, scope });
+      };
+      // M90 §18.5: offer "remember this answer" before the answer goes out.
+      if (entry && rememberOffered({ capabilities: client.serverCapabilities?.() ?? [], personOnly: entry.personOnly === true, guard: (entry as { guard?: string | null }).guard ?? null })) {
+        setRememberAsk({
+          done: (remember) => {
+            setRememberAsk(null);
+            finish(remember);
+          },
+        });
+        return;
       }
-      const requestId = state.pendingApproval?.requestId;
-      const resolve = requestId ? approvalResolvers.current.get(requestId) : undefined;
-      if (requestId) approvalResolvers.current.delete(requestId);
-      if (requestId) dispatch({ type: "approval/resolved", requestId });
-      // `reason` is only ever set by "No, with reason"; the daemon quotes it
-      // back to the model as the tool's refusal (M15b §1).
-      const { decision, scope } = answer;
-      if (requestId) rememberChosenScope(requestId, decision, scope);
-      resolve?.(reason ? { decision, scope, reason } : { decision, scope });
+      finish(null);
     },
-    [changeMode, planThenAuto, state.mode, state.pendingApproval],
+    [changeMode, client, planThenAuto, state.mode, state.pendingApproval],
   );
 
   /**
@@ -3333,13 +3358,41 @@ export function App({
 
   const answerQuestion = useCallback(
     (answers: QuestionAnswerItem[]) => {
-      const requestId = state.pendingQuestion?.requestId;
-      const resolve = requestId ? questionResolvers.current.get(requestId) : undefined;
-      if (requestId) questionResolvers.current.delete(requestId);
-      if (requestId) dispatch({ type: "question/resolved", requestId });
-      resolve?.({ answers });
+      const entry = state.pendingQuestion;
+      const finish = (remember: Remember | null): void => {
+        const requestId = entry?.requestId;
+        const resolve = requestId ? questionResolvers.current.get(requestId) : undefined;
+        if (requestId) questionResolvers.current.delete(requestId);
+        if (requestId) dispatch({ type: "question/resolved", requestId });
+        if (requestId && remember) {
+          // The interactive reply cannot carry `remember`: answer through question.respond.
+          void client.respondQuestion(requestId, answers, remember).catch((error: unknown) => dispatch({ type: "error", message: rpcErrorText(error) }));
+          return;
+        }
+        resolve?.({ answers });
+      };
+      // M90 §18.5: not for a person-only batch, a secret answer or a declined (empty) one.
+      const q = entry as { personOnly?: boolean; neverDelegable?: boolean; kind?: string | null; questions?: Array<{ secret?: boolean }> } | null;
+      if (
+        entry &&
+        rememberOffered({
+          capabilities: client.serverCapabilities?.() ?? [],
+          personOnly: q?.personOnly === true || q?.neverDelegable === true || q?.kind === "mode",
+          secret: (q?.questions ?? []).some((question) => question.secret === true),
+          empty: answers.length === 0,
+        })
+      ) {
+        setRememberAsk({
+          done: (remember) => {
+            setRememberAsk(null);
+            finish(remember);
+          },
+        });
+        return;
+      }
+      finish(null);
     },
-    [state.pendingQuestion],
+    [client, state.pendingQuestion],
   );
 
   const respondQueued = useCallback(
@@ -3349,14 +3402,26 @@ export function App({
       const personOnly = state.approvalQueue.find((entry) => entry.requestId === requestId)?.personOnly === true;
       rememberChosenScope(requestId, decision, personOnly ? "once" : scope);
       const known = knownApprovalsRef.current.find((request) => request.requestId === requestId);
-      void client
-        .respondApproval(requestId, decision, personOnly ? "once" : scope, reason)
-        .then((result: unknown) => {
-          // Core kept an allow narrower than chosen: the result's scope says what applies.
-          const line = respondResultNote(requestId, result as { scope?: string | null } | null, known);
-          if (line) dispatch({ type: "note", text: line });
-        })
-        .catch((error: unknown) => dispatch({ type: "error", message: rpcErrorText(error) }));
+      const send = (remember: Remember | null): void => {
+        void client
+          .respondApproval(requestId, decision, personOnly ? "once" : scope, reason, undefined, remember)
+          .then((result: unknown) => {
+            // Core kept an allow narrower than chosen: the result's scope says what applies.
+            const line = respondResultNote(requestId, result as { scope?: string | null } | null, known);
+            if (line) dispatch({ type: "note", text: line });
+          })
+          .catch((error: unknown) => dispatch({ type: "error", message: rpcErrorText(error) }));
+      };
+      if (rememberOffered({ capabilities: client.serverCapabilities?.() ?? [], personOnly, guard: (known as { guard?: string | null } | undefined)?.guard ?? null })) {
+        setRememberAsk({
+          done: (remember) => {
+            setRememberAsk(null);
+            send(remember);
+          },
+        });
+        return;
+      }
+      send(null);
     },
     [client, state.approvalQueue],
   );
@@ -3397,6 +3462,7 @@ export function App({
       state.pendingApproval ||
       update.phase === "confirm" ||
       guidelinesAsk !== null ||
+      rememberAsk !== null ||
       decisionAsk !== null ||
       modelPicker ||
       providers.ui !== null ||
@@ -3781,13 +3847,15 @@ export function App({
       <ApprovalQueue
         requests={proposalEntry && proposalEntry.source === "queue" ? state.approvalQueue.filter((entry) => entry !== proposalEntry) : state.approvalQueue}
         onRespond={respondQueued}
-        isActive={queueFocused && state.pendingApproval === null && state.pendingQuestion === null}
+        isActive={queueFocused && state.pendingApproval === null && state.pendingQuestion === null && rememberAsk === null}
         onBlur={() => setQueueFocused(false)}
       />
 
       <JarvisPanel lines={jarvisPanelLines} />
 
-      {state.pendingQuestion ? (
+      {rememberAsk !== null ? (
+        <RememberStep local onDone={rememberAsk.done} />
+      ) : state.pendingQuestion ? (
         <QuestionPrompt request={state.pendingQuestion} onAnswer={answerQuestion} label={screenQuestionLabel} refusal={openRefusal} />
       ) : proposalEntry && proposalCard ? (
         // A Jarvis proposal (M90): its facts, a picker and one key per button.
@@ -3929,7 +3997,7 @@ export function App({
             setFocus(INPUT_FOCUS);
             void client.interrupt(sessionId).catch(() => undefined);
           }}
-          disabled={skillForm || mcpForm !== null || mcpCatalog !== null || mcpConfigure !== null || showHelp || update.phase === "confirm" || guidelinesAsk !== null || decisionAsk !== null || update.phase === "running" || update.phase === "done" || approvalActive || queueFocused || !isInput(focus) || openAgent !== null || externalViewOnly !== null && externalOpen !== null || screens.ui !== null || security.ui !== null || web.ui !== null || trust.ui !== null || trust.gate !== null || feedback.ui !== null || providers.ui !== null || disk.open}
+          disabled={skillForm || mcpForm !== null || mcpCatalog !== null || mcpConfigure !== null || showHelp || update.phase === "confirm" || guidelinesAsk !== null || decisionAsk !== null || rememberAsk !== null || update.phase === "running" || update.phase === "done" || approvalActive || queueFocused || !isInput(focus) || openAgent !== null || externalViewOnly !== null && externalOpen !== null || screens.ui !== null || security.ui !== null || web.ui !== null || trust.ui !== null || trust.gate !== null || feedback.ui !== null || providers.ui !== null || disk.open}
         />
       )}
     </>

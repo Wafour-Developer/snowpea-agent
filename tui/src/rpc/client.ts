@@ -403,6 +403,8 @@ export class TuiClient {
     reason?: string,
     /** A Jarvis proposal card's press (M90): the button and the picked rows. */
     proposal?: { action?: string | null; choices?: number[] | null },
+    /** M90 (jarvisPrecedents): also remember the answer as a decision record. */
+    remember?: { scope: string; expiresAt?: string | null; never?: boolean } | null,
   ): Promise<unknown> {
     return this.call("approval.respond", {
       requestId,
@@ -411,14 +413,17 @@ export class TuiClient {
       reason,
       ...(proposal?.action ? { action: proposal.action } : {}),
       ...(proposal?.choices ? { choices: proposal.choices } : {}),
+      ...(remember ? { remember } : {}),
     });
   }
 
   respondQuestion(
     requestId: string,
     answers: { selected: string[]; text: string | null }[],
+    /** M90 (jarvisPrecedents): also remember the answer as a decision record. */
+    remember?: { scope: string; expiresAt?: string | null; never?: boolean } | null,
   ): Promise<unknown> {
-    return this.call("question.respond", { requestId, answers });
+    return this.call("question.respond", { requestId, answers, ...(remember ? { remember } : {}) });
   }
 
   /** `system.checkUpdate`; the daemon caches the answer for 24h. */
