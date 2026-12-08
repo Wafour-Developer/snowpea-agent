@@ -182,6 +182,14 @@ async def hello_handler(conn: RpcConnection, params: HelloParams, core: Core) ->
             f"clientKind is fixed for this connection ({conn.client_kind or 'none'}); "
             "open a new connection to be another client",
         )
+    if conn.authenticated and getattr(conn, "host_role", None) not in (None, "person"):
+        # P3 review (High): a browser core launched (or one whose launch ended)
+        # keeps the role, client id, profile and launch it was granted; a later
+        # hello on its socket would reset it to a plain browser's wider methods.
+        raise RpcError(
+            errors.UNAUTHORIZED,
+            "this connection's identity is fixed; open a new connection to say hello again",
+        )
     conn.authenticated = True
     conn.client_version = params.clientVersion
     conn.protocol_version = params.protocolVersion
@@ -216,6 +224,9 @@ async def hello_handler(conn: RpcConnection, params: HelloParams, core: Core) ->
         modelCategories=list(MODEL_CATEGORIES),
         machine=machine_of(core),
         settingsDegraded=degraded,
+        # P3 review: the next launch nonce of a granted browser host (to this
+        # connection only; never logged).
+        launchNonceNext=getattr(conn, "launch_nonce_next", None),
     )
 
 

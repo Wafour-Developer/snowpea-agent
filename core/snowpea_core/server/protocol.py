@@ -478,6 +478,15 @@ class HelloResult(Payload):
             "(settings.json sections that did not validate); show it when not empty."
         ),
     )
+    launchNonceNext: str | None = Field(
+        default=None,
+        description=(
+            "M90 (P3 review): to a browser host granted its role with launchNonce only: the "
+            "nonce to send on its NEXT connect. Once that one is used, the previous one "
+            "grants nothing (a nonce read by another process stops working). A host that "
+            "ignores it keeps using its old nonce. Never logged."
+        ),
+    )
 
 
 class LifecycleStatus(Payload):
@@ -13252,7 +13261,10 @@ class HostViewFrameParams(HostPayload):
 
     viewId: str = Field(min_length=1, max_length=128)
     seq: int = Field(ge=0)
-    data: str = Field(description="Base64 JPEG, at most 200 KB decoded; never stored.")
+    data: str = Field(
+        max_length=300_000,
+        description="Base64 JPEG, at most 200 KB decoded; never stored.",
+    )
     width: int = Field(ge=1, le=8192)
     height: int = Field(ge=1, le=8192)
     ts: float | None = None

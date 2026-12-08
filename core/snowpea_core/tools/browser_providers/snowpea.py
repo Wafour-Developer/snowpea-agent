@@ -66,6 +66,16 @@ class Route:
     error: str | None = None
 
 
+def _chromium_sessions(core: Any, session: Any) -> int:
+    """Open sessions (other than ``session``) browsing on the Chromium fallback."""
+    sessions = getattr(core, "sessions", None)
+    if sessions is None:
+        return 0
+    return sum(1 for s in sessions.all()
+               if s is not session and getattr(s, "agent_browser", None) == "chromium"
+               and getattr(s, "closed_at", None) is None)
+
+
 def _jarvis_browser_off(core: Any) -> bool:
     browser = getattr(getattr(core.settings, "jarvis", None), "browser", None)
     return getattr(browser, "provider", "auto") == "off"
@@ -131,8 +141,13 @@ class SnowpeaBrowserProvider:
                 return Route(role=role, error=(
                     f"the snowpea browser of this session is not available now ({exc}); "
                     "try again shortly"))
-            session.agent_browser = "chromium"
             cap = int(getattr(getattr(core.settings.browser, "agents", None), "maxSessions", 8))
+            if _chromium_sessions(core, session) >= cap:
+                # P3 review (Medium): the fallback is bounded too, by the same cap.
+                return Route(role=role, error=(
+                    f"{cap} sessions already browse on Playwright Chromium "
+                    "(browser.agents.maxSessions); close one, or install the snowpea browser"))
+            session.agent_browser = "chromium"
             return Route(fallback=self._chromium(), notice=notice_for(exc, cap), role=role)
         session.agent_browser = "module"
         return Route(surface=surface, role=role, key=key)

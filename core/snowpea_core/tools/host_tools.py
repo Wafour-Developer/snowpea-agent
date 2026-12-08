@@ -48,6 +48,8 @@ log = logging.getLogger(__name__)
 
 #: Host results whose content blocks ``session.toolContent`` can still return.
 CONTENT_CACHE_SIZE = 200
+#: Host calls whose surface is remembered (for a launched host's toolContent).
+CALL_OWNER_SIZE = 2000
 
 #: How long a closed host's tool names are remembered (or until that client
 #: registers again): a call to one in that window says the host is gone
@@ -275,6 +277,9 @@ class HostTools:
         #: ``snowpea`` provider's sticky choice).  That host may ask approvals
         #: in the session (:meth:`serves`), as the session's own host does.
         self.servers: list[Callable[[Any], str | None]] = []
+        #: ``(session, callId) -> surface id`` that ran the call (P3 review):
+        #: what a launched host's ``session.toolContent`` may read.
+        self._call_owner: OrderedDict[tuple[str, str], str] = OrderedDict()
         #: M90 review #3/#9: ``check(conn) -> True | False | None``: is this
         #: core-launched host the one of a launch that still runs?  ``False``
         #: from any check (an orphan of an earlier run, an ended generation)
@@ -714,6 +719,9 @@ class HostTools:
             session.id, name, progress, asyncio.get_running_loop().time(),
             owner=surface_id,
         )
+        self._call_owner[(str(session.id), str(call_id))] = surface_id
+        while len(self._call_owner) > CALL_OWNER_SIZE:
+            self._call_owner.popitem(last=False)
         params = {
             "sessionId": session.id,
             "turnId": getattr(session, "current_turn", None) or "",
@@ -890,6 +898,10 @@ class HostTools:
         future = loop.run_in_executor(None, store.save, session_id, call_id, list(blocks))
         self._writes.add(future)
         future.add_done_callback(self._writes.discard)
+
+    def call_owner(self, session_id: str, call_id: str) -> str | None:
+        """The surface id that ran ``call_id`` of ``session_id`` (recent calls only)."""
+        return self._call_owner.get((str(session_id), str(call_id)))
 
     def content(self, session_id: str, call_id: str) -> list[dict[str, Any]] | None:
         return self._content.get((session_id, call_id))

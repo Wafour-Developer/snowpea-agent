@@ -553,6 +553,13 @@ export class Client {
     }
     const result = raw as { protocolVersion?: string; serverVersion?: string; capabilities?: string[] };
 
+    // M90 (P3 review): a granted browser host's next launch nonce; the used one
+    // stops working once this one is used, so the next connect sends it.
+    const following = (raw as { launchNonceNext?: unknown }).launchNonceNext;
+    if (typeof following === "string" && following && this.options.launchNonce) {
+      this.options.launchNonce = following;
+    }
+
     this.serverProtocolVersion = result.protocolVersion ?? "";
     this.serverVersion = result.serverVersion ?? "";
     this.capabilities = result.capabilities ?? [];

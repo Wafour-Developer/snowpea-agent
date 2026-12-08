@@ -1064,6 +1064,8 @@ CORE_HOST_ALLOWED: frozenset[str] = frozenset({
     "site.get", "site.list", "site.stats", "site.put", "site.mark", "site.markPart",
     "site.playbook.get", "site.playbook.put", "site.playbook.edit", "site.playbook.mark",
     "session.toolContent", "turn.outcome",
+    # The browser protocol's host -> core calls, listed (P3 review: no wildcard).
+    "host.human.needed", "host.human.ended", "host.view.frame", "host.view.ended",
 })
 
 
@@ -1117,7 +1119,7 @@ def kind_method_refusal(method: str, params: dict[str, Any], conn: Any, core: An
         else:
             # Review #6: a core-launched browser (or a revoked one) is a tool
             # host, nothing more: no session, settings, job or file calls.
-            allowed = method in CORE_HOST_ALLOWED or method.startswith("host.")
+            allowed = method in CORE_HOST_ALLOWED
     elif kind == "closed":
         allowed = False  # nobody: never an in-process caller (security review 7, H-1)
     else:

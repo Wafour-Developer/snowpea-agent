@@ -10,6 +10,7 @@ itself is :mod:`snowpea_core.tools.host_tools`.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -139,6 +140,17 @@ def apply_hold(core: Core, params: Any) -> None:
                  params.clientKind)
 
 
+def _launch_live(core: Core, pid: int, role: str, me: Any) -> bool:
+    """A connection other than ``me`` holds ``role`` for the launch ``pid`` now."""
+    conns: list[Any] = [c for _s, c in HOST_TOOLS.role_hosts(role)]
+    clients = getattr(getattr(core, "hub", None), "clients", None)
+    with contextlib.suppress(Exception):
+        conns += list(clients()) if callable(clients) else []
+    return any(c is not me and not getattr(c, "closed", False)
+               and getattr(c, "launch_pid", None) == pid
+               and getattr(c, "host_role", None) == role for c in conns)
+
+
 def adopt_hello(core: Core, conn: RpcConnection, params: Any) -> None:
     """Record a hello's client identity; re-bind that client's sessions; keep alive.
 
@@ -158,6 +170,7 @@ def adopt_hello(core: Core, conn: RpcConnection, params: Any) -> None:
     # whole life: every reconnect, host restart and core restart.
     conn.browser_profile_key = None
     conn.launch_pid = None
+    conn.launch_nonce_next = None
     if params.clientKind == "browser":
         claimed = getattr(params, "hostRole", None) or "person"
         nonce = getattr(params, "launchNonce", None)
@@ -183,10 +196,28 @@ def adopt_hello(core: Core, conn: RpcConnection, params: Any) -> None:
                     log.warning("browser host %s: the launch nonce came from a process "
                                 "core did not launch", params.clientId)
                     granted = None
+            if granted is not None and granted.superseded and _launch_live(
+                    core, granted.pid, granted.role, conn):
+                # P3 review (Medium): the launch nonce was rotated away and that
+                # launch's host is connected: a replay, not a host restart.
+                log.warning("browser host %s: a rotated launch nonce was used again while "
+                            "its host is connected", params.clientId)
+                granted = None
             if granted is not None and granted.role == claimed:
                 conn.host_role = granted.role
                 conn.browser_profile_key = granted.profile_key
                 conn.launch_pid = granted.pid
+                # P3 review (Medium): rotate the reconnect credential; the
+                # used nonce stops working once its successor is used.
+                try:
+                    following = browser_nonce.new_nonce()
+                    browser_nonce.record(
+                        core.paths.home, following, role=granted.role, pid=granted.pid,
+                        client_id=params.clientId, profile_key=granted.profile_key,
+                        previous=nonce)
+                    conn.launch_nonce_next = following
+                except Exception:  # noqa: BLE001 - the old nonce keeps working
+                    log.warning("could not rotate a browser launch nonce", exc_info=True)
             else:
                 log.info("browser host %s claimed role %s without a valid launch nonce",
                          params.clientId, claimed)
@@ -887,6 +918,11 @@ async def session_tool_content_handler(
     Recent results come from memory; older ones, and every one after a daemon
     restart, from the copy kept on disk. A saved thread need not be open.
     """
+    if getattr(_conn, "host_role", None) not in (None, "person"):
+        # P3 review (High): a browser core launched reads only the output of
+        # calls it served itself (never another session's, nor older content).
+        if HOST_TOOLS.call_owner(params.sessionId, params.callId) != _conn.surface_id:
+            raise RpcError(errors.NOT_FOUND, f"no content kept for {params.callId}")
     if core.sessions.get(params.sessionId) is None and not await _stored(core, params.sessionId):
         raise RpcError(errors.NOT_FOUND, f"no such session: {params.sessionId}")
     blocks = await HOST_TOOLS.content_or_disk(

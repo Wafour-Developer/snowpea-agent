@@ -685,7 +685,8 @@ async def test_idle_stop_kills_the_process_and_revokes_its_nonce(
     pid = inst.pid
     assert browser_nonce.process_start(pid) is not None
     records = json.loads(browser_nonce.nonce_file(daemon.core.paths.home).read_text())
-    assert [r["pid"] for r in records["nonces"].values()] == [pid]
+    # The launch nonce and, once the host said hello, its rotated successor.
+    assert {r["pid"] for r in records["nonces"].values()} == {pid}
     # Not idle yet: nothing stops.
     assert await service.reap_idle() == []
     daemon.core.settings.browser.agents.sessionIdleMinutes = 0.0001

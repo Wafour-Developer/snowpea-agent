@@ -251,6 +251,14 @@ class RpcDispatcher:
 
     async def handle_message(self, conn: RpcConnection, raw: str | bytes) -> None:
         """Parse one frame and route it (request, notification or response)."""
+        if (getattr(conn, "host_role", None) not in (None, "person")
+                and len(raw) > CORE_HOST_FRAME_MAX
+                and "host.view.frame" in (raw[:512] if isinstance(raw, str)
+                                          else raw[:512].decode("utf-8", "replace"))):
+            # P3 review (Medium): an oversized view frame from a launched browser
+            # is dropped before it is parsed or dispatched.
+            log.debug("dropped an oversized host.view.frame (%d bytes)", len(raw))
+            return
         try:
             message = json.loads(raw)
         except (TypeError, ValueError):
@@ -285,6 +293,16 @@ class RpcDispatcher:
             return
         if "method" not in message:
             conn.handle_response(message)
+            return
+        if getattr(conn, "host_role", None) not in (None, "person") and len(
+                conn._tasks) >= CORE_HOST_MAX_INFLIGHT:
+            # P3 review (Medium): a launched browser that floods core waits for
+            # its own work to finish; a notification is dropped, a request busy.
+            if message.get("id") is not None:
+                await conn.send_json({"jsonrpc": "2.0", "id": message.get("id"), "error": {
+                    "code": errors.jsonrpc_code(errors.UNAVAILABLE),
+                    "message": "too many calls in flight",
+                    "data": {"code": errors.UNAVAILABLE}}})
             return
         conn.spawn(self._dispatch(conn, message))
 
@@ -432,6 +450,12 @@ class RpcDispatcher:
                 f"{method}: this session runs a browser-owned job and takes no outside input",
             )
 
+
+#: P3 review: a launched browser's ``host.view.frame`` above this many bytes
+#: (a 200 KB JPEG in base64 plus its envelope) is dropped before dispatch, and
+#: at most this many of its messages are handled at a time.
+CORE_HOST_FRAME_MAX = 320_000
+CORE_HOST_MAX_INFLIGHT = 64
 
 #: Params that carry a secret (1.56.0: the remote password again): a validation
 #: error of a call that holds one never echoes any input back.

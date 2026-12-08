@@ -245,7 +245,25 @@ def _writable_by_others(info: os.stat_result) -> bool:
         # A sticky, root-owned folder (/tmp) lets nobody replace another's entry.
         return not (stat.S_ISDIR(info.st_mode) and info.st_mode & stat.S_ISVTX
                     and info.st_uid == 0)
-    return bool(info.st_mode & stat.S_IWGRP) and info.st_gid != os.getgid()
+    # P3 review (Medium): a group-writable path is safe only when that group is
+    # this user's alone (no other member, nobody else's primary group).
+    return bool(info.st_mode & stat.S_IWGRP) and not (
+        info.st_gid == os.getgid() and _private_group(info.st_gid))
+
+
+def _private_group(gid: int) -> bool:
+    """Whether group ``gid`` has no member but this user (POSIX user databases)."""
+    try:
+        import grp
+        import pwd
+
+        me = pwd.getpwuid(os.getuid()).pw_name
+        members = set(grp.getgrgid(gid).gr_mem) - {me}
+        if members:
+            return False
+        return not any(p.pw_gid == gid and p.pw_uid != os.getuid() for p in pwd.getpwall())
+    except (ImportError, KeyError, OSError):
+        return False
 
 
 def check_executable(raw: str | Path) -> Path:

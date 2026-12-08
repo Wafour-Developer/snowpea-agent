@@ -182,12 +182,20 @@ class LaunchRecord:
     profile_key: str | None
     client_id: str | None
     pid: int
+    #: A launch nonce whose rotated successor was used (P3 review): grant it only
+    #: while no connection of this launch is live (a host restart).
+    superseded: bool = False
 
 
 def record(home: Path, nonce: str, *, role: str, pid: int, client_id: str | None = None,
-           profile_key: str | None = None,
+           profile_key: str | None = None, previous: str | None = None,
            start_of: Callable[[int], str | None] = process_start) -> None:
-    """Remember ``nonce`` for the process ``pid`` core just launched with it."""
+    """Remember ``nonce`` for the process ``pid`` core just launched with it.
+
+    ``previous`` (P3 review, rotation): ``nonce`` succeeds that one, which stops
+    working once ``nonce`` is used; an earlier unused successor of the same
+    nonce is replaced (one at a time, so the file stays bounded).
+    """
     if role not in ROLES:
         raise ValueError(f"unknown host role {role!r}")
     if not NONCE_RE.match(nonce or ""):
@@ -197,10 +205,18 @@ def record(home: Path, nonce: str, *, role: str, pid: int, client_id: str | None
         raise ValueError(f"process {pid} is not running")
     with _LOCK:
         records = _prune(_read(home), start_of)
-        records[_digest(nonce)] = {
+        entry: dict[str, Any] = {
             "role": role, "profileKey": profile_key, "clientId": client_id,
             "pid": pid, "start": started, "at": int(time.time()),
         }
+        if not previous:
+            entry["launch"] = True
+        if previous:
+            prev = _digest(previous)
+            entry["prev"] = prev
+            for key in [k for k, v in records.items() if v.get("prev") == prev]:
+                records.pop(key, None)
+        records[_digest(nonce)] = entry
         if len(records) > MAX_RECORDS:
             for key in sorted(records, key=lambda k: records[k].get("at", 0))[:-MAX_RECORDS]:
                 records.pop(key, None)
@@ -244,13 +260,36 @@ def verify(home: Path, nonce: str | None, *, client_id: str | None = None,
             with contextlib.suppress(OSError):
                 _write(home, _prune(records, start_of))
             return None
+        prev = rec.get("prev")
+        if prev:
+            # The successor is in use.  An intermediate nonce it replaced grants
+            # nothing now; the launch nonce itself (the root, which the browser
+            # still holds for a host restart) is only "superseded": the caller
+            # grants it again only while no connection of that launch is live.
+            replaced = records.get(prev)
+            if replaced is not None and replaced.get("prev"):
+                records.pop(prev, None)
+            elif replaced is not None:
+                records[prev] = {**replaced, "superseded": True}
+            records[key] = {k: v for k, v in rec.items() if k != "prev"}
+            with contextlib.suppress(OSError):
+                _write(home, records)
+        elif rec.get("launch"):
+            # The launch nonce again (a host restart): the chain rotated from it
+            # before is dropped, so only what is issued from now on works.
+            stale = [k for k, v in records.items() if k != key and v.get("pid") == pid]
+            for other in stale:
+                records.pop(other, None)
+            if stale:
+                with contextlib.suppress(OSError):
+                    _write(home, records)
     if rec.get("role") not in ROLES:
         return None
     expected = rec.get("clientId")
     if expected and client_id != expected:
         return None
     return LaunchRecord(role=str(rec["role"]), profile_key=rec.get("profileKey"),
-                        client_id=expected, pid=pid)
+                        client_id=expected, pid=pid, superseded=bool(rec.get("superseded")))
 
 
 # ---------------------------------------------------------------------------

@@ -10965,6 +10965,8 @@ export interface SystemHelloParams {
 export interface SystemHelloResult {
   /** Feature flags this daemon supports. */
   capabilities?: string[];
+  /** M90 (P3 review): to a browser host granted its role with launchNonce only: the nonce to send on its NEXT connect. Once that one is used, the previous one grants nothing (a nonce read by another process stops working). A host that ignores it keeps using its old nonce. Never logged. */
+  launchNonceNext?: string | null;
   /** The machine this daemon runs on (1.40.0); absent from an older daemon. */
   machine?: {
     /** True when the daemon runs inside Docker (or another Linux container). */

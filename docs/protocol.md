@@ -6243,6 +6243,7 @@ Authenticate a connection and agree on the protocol version.
 | field | type | required | description |
 |---|---|---|---|
 | `capabilities` | `string[]` | no | Feature flags this daemon supports. |
+| `launchNonceNext` | `string \| null` | no | M90 (P3 review): to a browser host granted its role with launchNonce only: the nonce to send on its NEXT connect. Once that one is used, the previous one grants nothing (a nonce read by another process stops working). A host that ignores it keeps using its old nonce. Never logged. |
 | `machine` | `{ container: boolean; hostname: string; id: string; os: "linux" \| "darwin" \| "windows"; } \| null` | no | The machine this daemon runs on (1.40.0); absent from an older daemon. |
 | `modelCategories` | `("fast" \| "standard" \| "deep" \| "vision")[]` | no | The models.categories slots this daemon routes by (1.33.0, capability 'modelCategories'); empty from an older daemon. |
 | `protocolVersion` | `string` | yes | Protocol semver the daemon speaks. |
