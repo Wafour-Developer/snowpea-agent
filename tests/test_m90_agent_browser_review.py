@@ -120,6 +120,8 @@ async def test_1_guarded_route_aborts_refused_requests() -> None:
 async def test_1_jarvis_work_on_chromium_is_read_only_and_strict(
     daemon: Daemon, tmp_path: Path, guarded: GuardedChromium
 ) -> None:
+    # Since WP7 core's own Chromium checks each action (test_m90_chromium_fallback);
+    # a fallback that cannot read the element (this fake) still keeps Jarvis read only.
     daemon.core.settings.jarvis.browser.provider = "chromium"
     worker = await _session(daemon, tmp_path, origin_surface=TASK_WORKER_SURFACE)
     click = await browser.browser_click(_ctx(daemon, worker), {"selector": "#send"})

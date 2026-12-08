@@ -1,0 +1,1056 @@
+{
+ "$comment": "Shared action-policy vectors (M90 WP7, sensitive-actions.md §4-§5, B2). Core runs every section (tests/test_m90_chromium_fallback.py, snowpea_core.tools.browser_providers.action_policy); the browser host can run `label` (a verbatim copy of plugin/policy/vectors.json `label`), `activation` (classifyActivation) and `key` (classifyKey). `facts` are the host's ElementFacts fields over this base: {\"role\": \"button\", \"name\": \"\", \"tag\": \"button\", \"inForm\": false, \"isSubmit\": false, \"hasClickListener\": false, \"editable\": false, \"multiline\": false, \"origin\": \"https://shop.example\", \"url\": \"https://shop.example/cart\"}; `key` facts null = nothing focused, \"unknown\" = the element could not be identified. `key` rows' `key` is the host's KeyInfo. `typing`: secret_field(facts) -> password | otp | card | null; core refuses typing into any non-null kind (the host's B2: LoginHandoffNeeded). Edit the policy doc, these vectors and both implementations together.",
+ "base": {
+  "role": "button",
+  "name": "",
+  "tag": "button",
+  "inForm": false,
+  "isSubmit": false,
+  "hasClickListener": false,
+  "editable": false,
+  "multiline": false,
+  "origin": "https://shop.example",
+  "url": "https://shop.example/cart"
+ },
+ "label": [
+  {
+   "label": "Pricing",
+   "expect": "none"
+  },
+  {
+   "label": "Search",
+   "expect": "none"
+  },
+  {
+   "label": "Add to cart",
+   "expect": "none"
+  },
+  {
+   "label": "구매후기 (1,234)",
+   "expect": "none"
+  },
+  {
+   "label": "구매후기",
+   "expect": "none"
+  },
+  {
+   "label": "Next",
+   "expect": "none"
+  },
+  {
+   "label": "Proceed to checkout",
+   "expect": "none"
+  },
+  {
+   "label": "Books",
+   "expect": "none"
+  },
+  {
+   "label": "Facebook",
+   "expect": "none"
+  },
+  {
+   "label": "Reject all",
+   "expect": "none"
+  },
+  {
+   "label": "검색",
+   "expect": "none"
+  },
+  {
+   "label": "결제내역",
+   "expect": "none"
+  },
+  {
+   "label": "결제수단 변경",
+   "expect": "none"
+  },
+  {
+   "label": "등록일순",
+   "expect": "none"
+  },
+  {
+   "label": "발행",
+   "expect": "send"
+  },
+  {
+   "label": "발행하기",
+   "expect": "send"
+  },
+  {
+   "label": "글 발행",
+   "expect": "send"
+  },
+  {
+   "label": "발행일",
+   "expect": "none"
+  },
+  {
+   "label": "발행일 2026.10.19",
+   "expect": "none"
+  },
+  {
+   "label": "발행내역",
+   "expect": "none"
+  },
+  {
+   "label": "발행처",
+   "expect": "none"
+  },
+  {
+   "label": "발행인",
+   "expect": "none"
+  },
+  {
+   "label": "발행물",
+   "expect": "none"
+  },
+  {
+   "label": "발행물 보기",
+   "expect": "none"
+  },
+  {
+   "label": "발행부수",
+   "expect": "none"
+  },
+  {
+   "label": "발행호",
+   "expect": "none"
+  },
+  {
+   "label": "발행 목록",
+   "expect": "none"
+  },
+  {
+   "label": "발행목록",
+   "expect": "none"
+  },
+  {
+   "label": "재발행",
+   "expect": "send"
+  },
+  {
+   "label": "쿠폰 발행",
+   "expect": "send"
+  },
+  {
+   "label": "발행물 삭제",
+   "expect": "send"
+  },
+  {
+   "label": "게시판 글 삭제",
+   "expect": "send"
+  },
+  {
+   "label": "발행물 발행하기",
+   "expect": "send"
+  },
+  {
+   "label": "삭제된 항목",
+   "expect": "none"
+  },
+  {
+   "label": "게시판",
+   "expect": "none"
+  },
+  {
+   "label": "Sign in",
+   "expect": "none"
+  },
+  {
+   "label": "PayPal account help",
+   "expect": "none"
+  },
+  {
+   "label": "Place order",
+   "expect": "pay"
+  },
+  {
+   "label": "Pay ₩12,900",
+   "expect": "pay"
+  },
+  {
+   "label": "Buy now",
+   "expect": "pay"
+  },
+  {
+   "label": "결제하기",
+   "expect": "pay"
+  },
+  {
+   "label": "12,900원 결제",
+   "expect": "pay"
+  },
+  {
+   "label": "바로구매",
+   "expect": "pay"
+  },
+  {
+   "label": "주문하기",
+   "expect": "pay"
+  },
+  {
+   "label": "Confirm and pay",
+   "expect": "pay"
+  },
+  {
+   "label": "Complete purchase",
+   "expect": "pay"
+  },
+  {
+   "label": "구매",
+   "expect": "pay"
+  },
+  {
+   "label": "Apple Pay",
+   "expect": "pay"
+  },
+  {
+   "label": "Pay with PayPal",
+   "expect": "pay"
+  },
+  {
+   "label": "총 30,000원 결제",
+   "expect": "pay",
+   "note": "finding 6"
+  },
+  {
+   "label": "지금 결제",
+   "expect": "pay",
+   "note": "finding 6"
+  },
+  {
+   "label": "바로 결제",
+   "expect": "pay",
+   "note": "finding 6"
+  },
+  {
+   "label": "KRW 30,000 결제",
+   "expect": "pay",
+   "note": "finding 6"
+  },
+  {
+   "label": "결​제하기",
+   "expect": "pay",
+   "note": "finding 6"
+  },
+  {
+   "label": "Order now",
+   "expect": "pay",
+   "note": "finding 6"
+  },
+  {
+   "label": "Complete checkout",
+   "expect": "pay",
+   "note": "finding 6"
+  },
+  {
+   "label": "Pаy",
+   "expect": "pay",
+   "note": "finding 6"
+  },
+  {
+   "label": "Ｐａｙ",
+   "expect": "pay",
+   "note": "finding 6"
+  },
+  {
+   "label": "Ｐｌａｃｅ ｏｒｄｅｒ",
+   "expect": "pay",
+   "note": "finding 6"
+  },
+  {
+   "label": "송금하기",
+   "expect": "pay",
+   "note": "finding 6"
+  },
+  {
+   "label": "계좌이체",
+   "expect": "pay",
+   "note": "finding 6"
+  },
+  {
+   "label": "Submit",
+   "expect": "send"
+  },
+  {
+   "label": "Send",
+   "expect": "send"
+  },
+  {
+   "label": "Post reply",
+   "expect": "send"
+  },
+  {
+   "label": "Delete",
+   "expect": "send"
+  },
+  {
+   "label": "Book now",
+   "expect": "send"
+  },
+  {
+   "label": "예약하기",
+   "expect": "send"
+  },
+  {
+   "label": "제출",
+   "expect": "send"
+  },
+  {
+   "label": "보내기",
+   "expect": "send"
+  },
+  {
+   "label": "Delete conversation",
+   "expect": "send"
+  },
+  {
+   "label": "Cancel my subscription",
+   "expect": "send"
+  },
+  {
+   "label": "Sign up",
+   "expect": "send"
+  },
+  {
+   "label": "Subscribe",
+   "expect": "send"
+  },
+  {
+   "label": "메시지 보내기",
+   "expect": "send",
+   "note": "finding 7"
+  },
+  {
+   "label": "계정 삭제",
+   "expect": "send",
+   "note": "finding 7"
+  },
+  {
+   "label": "댓글 등록",
+   "expect": "send",
+   "note": "finding 7"
+  },
+  {
+   "label": "Reply",
+   "expect": "send",
+   "note": "finding 7"
+  },
+  {
+   "label": "Share",
+   "expect": "send",
+   "note": "finding 7"
+  },
+  {
+   "label": "Remove",
+   "expect": "send",
+   "note": "finding 7"
+  },
+  {
+   "label": "Confirm",
+   "expect": "send",
+   "note": "finding 7"
+  },
+  {
+   "label": "Comment",
+   "expect": "send",
+   "note": "finding 7"
+  },
+  {
+   "label": "회원 탈퇴",
+   "expect": "send",
+   "note": "finding 7"
+  }
+ ],
+ "activation": [
+  {
+   "facts": {
+    "name": "Place order"
+   },
+   "expect": "pay"
+  },
+  {
+   "facts": {
+    "name": "결제하기"
+   },
+   "expect": "pay"
+  },
+  {
+   "facts": {
+    "name": "Send"
+   },
+   "expect": "send"
+  },
+  {
+   "facts": {
+    "name": "Add to cart"
+   },
+   "expect": "none"
+  },
+  {
+   "facts": {
+    "name": "다음",
+    "visibleText": "결제하기"
+   },
+   "expect": "pay",
+   "note": "visible text counts: aria-label 다음 on a visible 결제하기"
+  },
+  {
+   "facts": {
+    "role": "checkbox",
+    "tag": "div",
+    "name": "다음",
+    "visibleText": "결제하기"
+   },
+   "expect": "pay"
+  },
+  {
+   "facts": {
+    "role": "checkbox",
+    "tag": "div",
+    "name": "결제하기"
+   },
+   "expect": "pay",
+   "note": "a pay button disguised as a checkbox"
+  },
+  {
+   "facts": {
+    "role": "tab",
+    "tag": "div",
+    "name": "Place order"
+   },
+   "expect": "pay"
+  },
+  {
+   "facts": {
+    "role": "checkbox",
+    "tag": "div",
+    "name": "구매조건 확인 및 결제 진행 동의"
+   },
+   "expect": "none"
+  },
+  {
+   "facts": {
+    "role": "tab",
+    "tag": "button",
+    "name": "결제수단"
+   },
+   "expect": "none"
+  },
+  {
+   "facts": {
+    "role": "button",
+    "tag": "summary",
+    "name": "결제 정보"
+   },
+   "expect": "none"
+  },
+  {
+   "facts": {
+    "role": "checkbox",
+    "tag": "input",
+    "inputType": "checkbox",
+    "name": "결제하기"
+   },
+   "expect": "none",
+   "note": "native inputs stay exempt"
+  },
+  {
+   "facts": {
+    "role": "radio",
+    "tag": "input",
+    "inputType": "radio",
+    "name": "Pay now"
+   },
+   "expect": "none"
+  },
+  {
+   "facts": {
+    "role": "link",
+    "name": "Delete"
+   },
+   "expect": "none",
+   "note": "role exemption applies to send"
+  },
+  {
+   "facts": {
+    "role": "tab",
+    "name": "Share"
+   },
+   "expect": "none"
+  },
+  {
+   "facts": {
+    "role": "link",
+    "name": "Buy now"
+   },
+   "expect": "pay",
+   "note": "never to pay"
+  },
+  {
+   "facts": {
+    "isSubmit": true,
+    "inForm": true,
+    "formMethod": "post",
+    "formAction": "https://shop.example/x"
+   },
+   "expect": "send",
+   "note": "unnamed submitter fails closed"
+  },
+  {
+   "facts": {
+    "role": "generic",
+    "tag": "div",
+    "hasClickListener": true
+   },
+   "expect": "send",
+   "note": "unnamed click handler fails closed"
+  },
+  {
+   "facts": {
+    "role": "generic",
+    "tag": "div"
+   },
+   "expect": "none"
+  },
+  {
+   "facts": {
+    "name": "Continue",
+    "isSubmit": true,
+    "inForm": true,
+    "formMethod": "post",
+    "formAction": "https://evil.example/collect"
+   },
+   "expect": "send",
+   "note": "a submit posting to another origin"
+  },
+  {
+   "facts": {
+    "name": "Continue",
+    "isSubmit": true,
+    "inForm": true,
+    "formMethod": "post",
+    "formAction": "https://shop.example/next"
+   },
+   "expect": "none"
+  },
+  {
+   "facts": {
+    "name": "Pаy"
+   },
+   "expect": "pay",
+   "note": "confusable-folded"
+  },
+  {
+   "facts": {
+    "name": "Ｓｅｎｄ"
+   },
+   "expect": "send",
+   "note": "NFKC"
+  },
+  {
+   "facts": {
+    "name": "게시물 옵션",
+    "hasPopup": true,
+    "hasClickListener": true
+   },
+   "expect": "none",
+   "note": "opener"
+  },
+  {
+   "facts": {
+    "name": "더 보기",
+    "hasClickListener": true
+   },
+   "expect": "none",
+   "note": "opener"
+  },
+  {
+   "facts": {
+    "name": "More",
+    "hasClickListener": true
+   },
+   "expect": "none",
+   "note": "opener"
+  },
+  {
+   "facts": {
+    "role": "menuitem",
+    "name": "예약...",
+    "hasPopup": true,
+    "hasClickListener": true
+   },
+   "expect": "none",
+   "note": "opener"
+  },
+  {
+   "facts": {
+    "role": "menuitem",
+    "name": "Options",
+    "hasPopup": true,
+    "hasClickListener": true
+   },
+   "expect": "none",
+   "note": "opener"
+  },
+  {
+   "facts": {
+    "name": "More",
+    "pressed": true,
+    "hasClickListener": true
+   },
+   "expect": "none",
+   "note": "toggle"
+  },
+  {
+   "facts": {
+    "name": "발행 옵션",
+    "hasClickListener": true
+   },
+   "expect": "send"
+  },
+  {
+   "facts": {
+    "name": "Post options",
+    "hasClickListener": true
+   },
+   "expect": "send"
+  },
+  {
+   "facts": {
+    "name": "공개 발행 더 보기",
+    "hasClickListener": true
+   },
+   "expect": "send"
+  },
+  {
+   "facts": {
+    "role": "menuitem",
+    "name": "예약...",
+    "hasClickListener": true
+   },
+   "expect": "send"
+  },
+  {
+   "facts": {
+    "role": "menuitem",
+    "name": "신청…",
+    "hasClickListener": true
+   },
+   "expect": "send"
+  },
+  {
+   "facts": {
+    "name": "발행",
+    "hasPopup": true,
+    "hasClickListener": true
+   },
+   "expect": "send"
+  },
+  {
+   "facts": {
+    "role": "menuitem",
+    "name": "발행",
+    "hasPopup": true,
+    "hasClickListener": true
+   },
+   "expect": "send"
+  },
+  {
+   "facts": {
+    "role": "menuitem",
+    "name": "공개 발행…",
+    "hasClickListener": true
+   },
+   "expect": "send"
+  },
+  {
+   "facts": {
+    "role": "menuitem",
+    "name": "Publish...",
+    "hasClickListener": true
+   },
+   "expect": "send"
+  },
+  {
+   "facts": {
+    "name": "Post",
+    "pressed": true,
+    "hasClickListener": true
+   },
+   "expect": "send"
+  },
+  {
+   "facts": {
+    "role": "menuitem",
+    "name": "삭제…",
+    "hasClickListener": true
+   },
+   "expect": "send"
+  },
+  {
+   "facts": {
+    "role": "menuitem",
+    "name": "Share…",
+    "hasClickListener": true
+   },
+   "expect": "send"
+  },
+  {
+   "facts": {
+    "role": "menuitem",
+    "name": "답글 등록 설정",
+    "hasPopup": true,
+    "hasClickListener": true
+   },
+   "expect": "send"
+  },
+  {
+   "facts": {
+    "name": "Subscribe",
+    "pressed": true,
+    "hasClickListener": true
+   },
+   "expect": "send"
+  },
+  {
+   "facts": {
+    "name": "옵션",
+    "visibleText": "발행",
+    "hasClickListener": true
+   },
+   "expect": "send",
+   "note": "a visible send verb under an options-sounding label"
+  },
+  {
+   "facts": {
+    "name": "게시물 옵션",
+    "isSubmit": true,
+    "inForm": true,
+    "hasClickListener": true
+   },
+   "expect": "send",
+   "note": "a form's submitter is never an opener"
+  },
+  {
+   "facts": {
+    "role": "menuitem",
+    "name": "결제하기…",
+    "hasClickListener": true
+   },
+   "expect": "pay",
+   "note": "a pay label is never an opener"
+  }
+ ],
+ "key": [
+  {
+   "facts": null,
+   "key": {
+    "enter": true,
+    "space": false,
+    "command": false
+   },
+   "expect": "send",
+   "note": "nothing focused: Enter fails closed"
+  },
+  {
+   "facts": null,
+   "key": {
+    "enter": false,
+    "space": true,
+    "command": false
+   },
+   "expect": "none",
+   "note": "nothing focused: Space is harmless"
+  },
+  {
+   "facts": "unknown",
+   "key": {
+    "enter": false,
+    "space": true,
+    "command": false
+   },
+   "expect": "send",
+   "note": "an element the page could not identify"
+  },
+  {
+   "facts": {
+    "name": "Pay now"
+   },
+   "key": {
+    "enter": true,
+    "space": false,
+    "command": false
+   },
+   "expect": "pay"
+  },
+  {
+   "facts": {
+    "name": "Send",
+    "isSubmit": true,
+    "inForm": true
+   },
+   "key": {
+    "enter": false,
+    "space": true,
+    "command": false
+   },
+   "expect": "send"
+  },
+  {
+   "facts": {
+    "role": "checkbox",
+    "name": "Remember"
+   },
+   "key": {
+    "enter": false,
+    "space": true,
+    "command": false
+   },
+   "expect": "none"
+  },
+  {
+   "facts": {
+    "role": "textbox",
+    "tag": "input",
+    "inputType": "text",
+    "editable": true,
+    "name": "Email",
+    "inForm": true,
+    "formMethod": "post",
+    "submitterName": "Place order"
+   },
+   "key": {
+    "enter": true,
+    "space": false,
+    "command": false
+   },
+   "expect": "pay"
+  },
+  {
+   "facts": {
+    "role": "textbox",
+    "tag": "input",
+    "inputType": "text",
+    "editable": true,
+    "name": "Title",
+    "inForm": true,
+    "formMethod": "post",
+    "submitterName": "Save"
+   },
+   "key": {
+    "enter": true,
+    "space": false,
+    "command": false
+   },
+   "expect": "send"
+  },
+  {
+   "facts": {
+    "role": "searchbox",
+    "tag": "input",
+    "inputType": "text",
+    "editable": true,
+    "name": "Search",
+    "inForm": true,
+    "submitterName": "Search"
+   },
+   "key": {
+    "enter": true,
+    "space": false,
+    "command": false
+   },
+   "expect": "none"
+  },
+  {
+   "facts": {
+    "role": "textbox",
+    "tag": "input",
+    "inputType": "text",
+    "editable": true,
+    "name": "q",
+    "inForm": true,
+    "formHasSearch": true,
+    "submitterName": "Go"
+   },
+   "key": {
+    "enter": true,
+    "space": false,
+    "command": false
+   },
+   "expect": "none"
+  },
+  {
+   "facts": {
+    "role": "textbox",
+    "tag": "textarea",
+    "inputType": "text",
+    "editable": true,
+    "multiline": true,
+    "name": "Message",
+    "inForm": true,
+    "submitterName": "Send"
+   },
+   "key": {
+    "enter": true,
+    "space": false,
+    "command": false
+   },
+   "expect": "none"
+  },
+  {
+   "facts": {
+    "role": "textbox",
+    "tag": "textarea",
+    "inputType": "text",
+    "editable": true,
+    "multiline": true,
+    "name": "Message",
+    "inForm": true,
+    "submitterName": "Send"
+   },
+   "key": {
+    "enter": true,
+    "space": false,
+    "command": true
+   },
+   "expect": "send"
+  },
+  {
+   "facts": {
+    "role": "textbox",
+    "tag": "input",
+    "inputType": "text",
+    "editable": true,
+    "name": "Message"
+   },
+   "key": {
+    "enter": true,
+    "space": false,
+    "command": false
+   },
+   "expect": "none"
+  },
+  {
+   "facts": {
+    "role": "textbox",
+    "tag": "input",
+    "inputType": "text",
+    "editable": true,
+    "name": "Message"
+   },
+   "key": {
+    "enter": true,
+    "space": false,
+    "command": true
+   },
+   "expect": "send"
+  },
+  {
+   "facts": {
+    "role": "textbox",
+    "tag": "input",
+    "inputType": "text",
+    "editable": true,
+    "inForm": true,
+    "submitterName": "다음",
+    "submitterText": "39,000원 결제하기"
+   },
+   "key": {
+    "enter": true,
+    "space": false,
+    "command": false
+   },
+   "expect": "pay"
+  }
+ ],
+ "typing": [
+  {
+   "facts": {
+    "role": "textbox",
+    "tag": "input",
+    "inputType": "password",
+    "editable": true,
+    "name": "Password"
+   },
+   "expect": "password"
+  },
+  {
+   "facts": {
+    "role": "textbox",
+    "tag": "input",
+    "inputType": "text",
+    "editable": true,
+    "autocomplete": "current-password",
+    "name": "pw"
+   },
+   "expect": "password",
+   "note": "a text field marked as a password"
+  },
+  {
+   "facts": {
+    "role": "textbox",
+    "tag": "input",
+    "inputType": "text",
+    "editable": true,
+    "autocomplete": "section-login new-password"
+   },
+   "expect": "password"
+  },
+  {
+   "facts": {
+    "role": "textbox",
+    "tag": "input",
+    "inputType": "text",
+    "editable": true,
+    "autocomplete": "one-time-code",
+    "name": "Code"
+   },
+   "expect": "otp"
+  },
+  {
+   "facts": {
+    "role": "textbox",
+    "tag": "input",
+    "inputType": "text",
+    "editable": true,
+    "autocomplete": "cc-number",
+    "name": "Card number"
+   },
+   "expect": "card"
+  },
+  {
+   "facts": {
+    "role": "textbox",
+    "tag": "input",
+    "inputType": "text",
+    "editable": true,
+    "autocomplete": "username",
+    "name": "Email"
+   },
+   "expect": null
+  },
+  {
+   "facts": {
+    "role": "textbox",
+    "tag": "input",
+    "inputType": "text",
+    "editable": true,
+    "name": "Password hint"
+   },
+   "expect": null,
+   "note": "a label alone does not make a password field"
+  },
+  {
+   "facts": {
+    "role": "searchbox",
+    "tag": "input",
+    "inputType": "search",
+    "editable": true,
+    "name": "Search"
+   },
+   "expect": null
+  }
+ ]
+}

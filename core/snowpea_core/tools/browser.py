@@ -15,10 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from snowpea_core.tools import browser_providers, http_util
-from snowpea_core.tools.browser_providers import url_policy
+from snowpea_core.tools.browser_providers import action_policy, url_policy
 from snowpea_core.tools.browser_providers.base import (
+    ActionRefused,
     BrowserNotInstalled,
     BrowserProviderUnavailable,
+    LoginHandoffNeeded,
     PageState,
 )
 from snowpea_core.tools.browser_providers.local_chromium import MAX_HOLD_MS
@@ -86,12 +88,16 @@ async def _act(
     url: str | None = None,
     render: Callable[[PageState], ToolResult] | None = None,
     forward: tuple[str, dict[str, Any]] | None = None,
+    gated: Gated | None = None,
 ) -> ToolResult:
     """Run one provider action and turn its failures into tool errors.
 
     On core's own Chromium the url policy (``url_policy``) is checked before a
     navigation to ``url`` and again on the page every action lands on, so a
     redirect or a clicked link into a refused address returns no page content.
+
+    ``gated``: the same action with an action-policy gate, used instead of
+    ``action`` when Chromium stands in for the snowpea browser (M90 §7.6).
     """
     settings = getattr(ctx.core, "settings", None)
     session = getattr(ctx, "session", None)
@@ -125,16 +131,21 @@ async def _act(
                                       meta={"code": url_policy.URL_BLOCKED})
             return await provider.forward(ctx, route, forward[0], forward[1])
         provider, notice, role = route.fallback, route.notice, route.role or "agents"
-        if role == "jarvis" and forward[0] in MUTATING_TOOLS:
-            # Without the module's action classes nothing tells a submit from a
-            # click, and every send-like step of Jarvis's is the person's (§7.4,
-            # Q8): read only on Chromium until WP7's action policy.
+        checked = _checks_actions(provider) and gated is not None
+        if role == "jarvis" and forward[0] in MUTATING_TOOLS and not checked:
+            # Without the action policy nothing tells a submit from a click, and
+            # every send-like step of Jarvis's is the person's (§7.4, Q8).
             return with_notice(ToolResult(ok=False, error=(
-                f"{forward[0]} is not available to Jarvis's work on Playwright Chromium (no "
-                "action check there yet); read the page, and ask the person to act")), notice)
+                f"{forward[0]} is not available to Jarvis's work on this browser (no action "
+                "check there); read the page, and ask the person to act")), notice)
         refused = await _guard_fallback(ctx, provider, role)
         if refused:
             return with_notice(ToolResult(ok=False, error=refused), notice)
+        if checked and gated is not None:  # (``gated`` repeated for the type checker)
+            # M90 §7.6 (WP7): the element the action lands on is judged first
+            # (send asks, payment is denied, no typing into secret fields).
+            gate = _action_gate(ctx, role, forward[0])
+            action = lambda p: gated(p, gate)  # noqa: E731
     elif provider.meta.id == "local_chromium":
         notice = switch_notice(ctx)
     result = await _act_on(ctx, provider, action, url=url, render=render, role=role)
@@ -143,6 +154,109 @@ async def _act(
 
 #: Built-ins that change a page (no fallback for Jarvis's work without an action check).
 MUTATING_TOOLS = frozenset({"browser_click", "browser_type", "browser_press"})
+
+#: A gated provider action: ``gated(provider, gate)``.
+Gated = Callable[[Any, Any], Awaitable[PageState]]
+
+
+def _checks_actions(provider: Any) -> bool:
+    """The provider reads the element under an action for :func:`_action_gate`
+    (core's own Chromium does; a fake or another provider may not)."""
+    return callable(getattr(provider, "watch_login_walls", None))
+
+
+#: The approval card's note on a page action the policy classed ``send``.
+SEND_NOTE = ("This page action may submit, send, post, publish or delete something on the "
+             "site: {reason}.")
+
+
+def _action_gate(ctx: ToolContext, role: str, tool_name: str) -> Any:
+    """The gate (``local_chromium.Gate``) of one ``browser_*`` call in a session
+    on the Chromium fallback (M90 §7.4, §7.6, §7.8.4):
+
+    * typing into a password or one-time-code field: refused,
+      ``LoginHandoffNeeded`` with ``meta.loginWall`` (the browser's B2);
+      a payment-card field: refused (card details are never typed by the agent);
+    * ``pay``: denied, nobody is asked;
+    * ``send``: an approval in the session.  Jarvis's work: the person's alone
+      (``person_only``), whatever the mode or a delegation grant says (Q8).
+      Other sessions: the session's normal routing (mode, allowlist, approver);
+    * ``none``: runs.
+    """
+
+    async def gate(kind: str, facts: Any, detail: dict[str, Any]) -> bool:
+        target = action_policy.facts_of(facts)
+        if kind == "click":
+            verdict = action_policy.judge_click(target)
+        elif kind == "type":
+            verdict = action_policy.judge_type(target, submit=bool(detail.get("submit")))
+        else:
+            verdict = action_policy.judge_press(target, str(detail.get("key") or ""))
+        origin = target.origin if isinstance(target, action_policy.ElementFacts) else ""
+        if verdict.cls == "secret" and verdict.secret == "card":
+            raise ActionRefused(
+                f"SensitiveActionDenied: {verdict.reason}: card details are never typed by the "
+                "agent; stop and ask the person", code="payment_denied")
+        if verdict.cls == "secret":
+            login = ("give Jarvis a saved login for this site, or log in through the hand-off"
+                     if role == "jarvis" else "log in themselves")
+            raise LoginHandoffNeeded(
+                f"LoginHandoffNeeded: {verdict.reason}{' on ' + origin if origin else ''} is "
+                "refused: the agent never types a password or a one-time code. Stop and ask "
+                f"the person to {login}.", origin=origin, kind=verdict.secret or "password")
+        if verdict.cls == "none":
+            return False
+        if verdict.cls == "pay":
+            raise ActionRefused(
+                f"SensitiveActionDenied: {verdict.reason} looks like a purchase or payment, "
+                "which the agent browser never does; stop at the review page and tell the "
+                "person", code="payment_denied")
+        return await _ask_send(ctx, role, tool_name, verdict.reason, origin)
+
+    return gate
+
+
+async def _ask_send(ctx: ToolContext, role: str, tool_name: str, reason: str, origin: str
+                    ) -> bool:
+    """Ask for one send-class page action; raise when it is not allowed.
+    ``True`` when someone was asked (the element is then read again)."""
+    from snowpea_core.permissions.policy import MODE_MATRIX
+    from snowpea_core.security import enforce
+
+    session, core = ctx.session, ctx.core
+    denied = f"SensitiveActionDenied: {reason} needs approval and was not allowed"
+    if getattr(session, "read_only", False):
+        raise ActionRefused(f"{denied} (a read-only delegation sends nothing)",
+                            code="send_denied")
+    args: dict[str, Any] = {"action": reason, **({"site": origin} if origin else {})}
+    matrix = MODE_MATRIX.get(getattr(session, "mode", ""), {}).get("send", "ask")
+    common: dict[str, Any] = {
+        "risk": "high", "unattended": getattr(session, "origin_conn", None) is None,
+        "cancel_event": getattr(session, "interrupt", None),
+        "note": SEND_NOTE.format(reason=reason), "site": origin or None, "tags": ("send",),
+    }
+    if role == "jarvis":
+        # §7.4 / Q8: every send of Jarvis's browser work is the person's; the
+        # mode may only deny, and nothing is remembered.
+        if matrix == "deny":
+            raise ActionRefused(f"{denied} (the session's mode)", code="send_denied")
+        decision = await core.approvals.request(session, tool_name, args, cacheable=False,
+                                                person_only=True, scope_hint="once", **common)
+    else:
+        tool = core.tools.get(tool_name, session)
+        verdict = core.policy.decide(session.mode, "send", tool, args, session,
+                                     checks_off=not enforce.enabled(core.settings))
+        if verdict == "deny":
+            raise ActionRefused(f"{denied} (the session's mode)", code="send_denied")
+        if verdict == "allow":
+            return False
+        if origin and core.allowlist.matches(tool, args, workdir=session.workdir, site=origin):
+            return False
+        decision = await core.approvals.request(
+            session, tool_name, args, scope_hint="site" if origin else "once", **common)
+    if not decision.allowed:
+        raise ActionRefused(f"{denied}: declined", code="send_denied")
+    return True
 
 
 async def _guard_fallback(ctx: ToolContext, provider: Any, role: str) -> str | None:
@@ -153,13 +267,32 @@ async def _guard_fallback(ctx: ToolContext, provider: Any, role: str) -> str | N
     set_guard = getattr(provider, "set_guard", None)
     if set_guard is None:
         return None
-    if getattr(provider, "unguarded_page", lambda _sid: False)(session.id):
+    folder = None
+    if role == "jarvis" and callable(getattr(provider, "use_profile", None)):
+        # §7.6: Jarvis's work keeps its logins in a persistent profile of its
+        # own (never the person's, never a project session's).
+        from snowpea_core import browser_agents
+
+        try:
+            folder = await asyncio.to_thread(
+                browser_agents.ensure_chromium_profile, Path(core.paths.home))
+        except (browser_agents.BrowserUnavailable, OSError) as exc:
+            return f"{BROWSER_UNAVAILABLE}: Jarvis's Chromium profile cannot be used ({exc})"
+    stale = getattr(provider, "unguarded_page", lambda _sid: False)(session.id)
+    if folder is not None and provider.profile_of(session.id) != folder:
+        # A page made outside the profile (never expected) is not carried over.
+        stale = stale or provider.has_page(session.id)
+    if stale:
         await provider.close_session(session.id)
 
     def guard(url: str) -> str | None:
         return url_policy.agent_refusal(url, session, core, role)
 
     set_guard(session.id, guard)
+    if folder is not None:
+        provider.use_profile(session.id, folder)
+    if _checks_actions(provider):
+        provider.watch_login_walls(session.id)
     return None
 
 
@@ -197,6 +330,8 @@ async def _act_on(
         )
     except BrowserProviderUnavailable as exc:
         return ToolResult(ok=False, error=f"{BROWSER_UNAVAILABLE}: {exc}")
+    except ActionRefused as exc:
+        return ToolResult(ok=False, error=str(exc), meta={"code": exc.code, **exc.meta})
     except Exception as exc:  # noqa: BLE001 - playwright raises its own Error type
         return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
     if policed and state.url and state.url != url:
@@ -207,7 +342,24 @@ async def _act_on(
                 error=f"the page moved to {state.url}, which is refused — {refused}",
                 meta={"code": url_policy.URL_BLOCKED},
             )
-    return (render or (lambda s: _result(ctx, s)))(state)
+    return with_login_wall((render or (lambda s: _result(ctx, s)))(state), state.login_wall)
+
+
+#: The line a result carries while its page shows a login wall (§9.1 source 3).
+LOGIN_WALL_LINE = ("[login wall] This page asks to sign in ({kind} field on {origin}). Do not "
+                   "type a password or code: use a saved login if one was given, or stop and "
+                   "ask the person to log in.")
+
+
+def with_login_wall(result: ToolResult, wall: dict[str, Any] | None) -> ToolResult:
+    """``result`` with ``meta.loginWall`` (the browser host's shape) and a line
+    for the model, when the page shows a password or one-time-code field."""
+    if not wall or not result.ok:
+        return result
+    line = LOGIN_WALL_LINE.format(kind=wall.get("kind", "password"),
+                                  origin=wall.get("origin") or "this site")
+    return replace(result, output="\n\n".join(p for p in (result.output, line) if p),
+                   meta={**(result.meta or {}), "loginWall": dict(wall)})
 
 
 def with_notice(result: ToolResult, notice: str | None) -> ToolResult:
@@ -285,7 +437,8 @@ async def browser_click(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     if not selector:
         return ToolResult(ok=False, error="selector is required")
     return await _act(ctx, lambda p: p.click(ctx.session.id, selector),
-                      forward=("browser_click", {**args, "selector": selector}))
+                      forward=("browser_click", {**args, "selector": selector}),
+                      gated=lambda p, g: p.click(ctx.session.id, selector, gate=g))
 
 
 async def browser_type(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
@@ -296,7 +449,9 @@ async def browser_type(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     submit = bool(args.get("submit", False))
     return await _act(ctx, lambda p: p.type_text(ctx.session.id, selector, text, submit=submit),
                       forward=("browser_type", {**args, "selector": selector, "text": text,
-                                                "submit": submit}))
+                                                "submit": submit}),
+                      gated=lambda p, g: p.type_text(ctx.session.id, selector, text,
+                                                     submit=submit, gate=g))
 
 
 async def browser_scroll(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
@@ -362,7 +517,8 @@ async def browser_press(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         return ToolResult(ok=False, error="hold_ms must be a whole number of milliseconds")
     hold_ms = max(0, min(hold_ms, MAX_HOLD_MS))
     return await _act(ctx, lambda p: p.press(ctx.session.id, key, hold_ms=hold_ms),
-                      forward=("browser_press", {**args, "key": key, "hold_ms": hold_ms}))
+                      forward=("browser_press", {**args, "key": key, "hold_ms": hold_ms}),
+                      gated=lambda p, g: p.press(ctx.session.id, key, hold_ms=hold_ms, gate=g))
 
 
 _SELECTOR = {"type": "string", "description": "CSS selector for the target element."}

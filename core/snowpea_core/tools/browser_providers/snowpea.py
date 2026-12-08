@@ -42,6 +42,10 @@ NOTICE_BUSY = (
     "{cap} sessions already use the snowpea browser (browser.agents.maxSessions), so this "
     "session uses Playwright Chromium."
 )
+NOTICE_JARVIS_CHROMIUM = (
+    "Jarvis's browser work uses Playwright Chromium with its own profile "
+    "(jarvis.browser.provider: chromium)."
+)
 NOTICE_OTHER = (
     "The snowpea browser could not be used ({reason}), so this session uses Playwright "
     "Chromium."
@@ -75,6 +79,8 @@ def notice_for(exc: Any, cap: int) -> str:
         return NOTICE_OTHER.format(reason=str(exc))
     if code == "agents_busy":
         return NOTICE_BUSY.format(cap=cap)
+    if code == "chromium":
+        return NOTICE_JARVIS_CHROMIUM
     return NOTICE_OTHER.format(reason=str(exc) or code or "unavailable")
 
 

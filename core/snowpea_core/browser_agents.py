@@ -170,6 +170,17 @@ def ensure_profile(home: Path, role: str, key: str | None) -> Path:
     return _make_private_dirs(home, ("browser", "sessions", str(key), "profile"))
 
 
+def chromium_profile_dir(home: Path) -> Path:
+    """§7.6: the Playwright Chromium fallback's persistent profile for Jarvis's
+    work, apart from the module's (the formats are not shared)."""
+    return Path(home) / "jarvis" / "browser" / "chromium-profile"
+
+
+def ensure_chromium_profile(home: Path) -> Path:
+    """:func:`chromium_profile_dir`, made 0700 with no link on the way."""
+    return _make_private_dirs(Path(home), ("jarvis", "browser", "chromium-profile"))
+
+
 def profile_lock_holder(profile: Path) -> str | None:
     """Who holds Chromium's ``SingletonLock`` in ``profile``, or ``None`` when free.
 
@@ -534,9 +545,8 @@ class AgentBrowserService:
         if provider == "off":
             raise BrowserUnavailable("off", "the Jarvis browser is off (jarvis.browser.provider)")
         if provider == "chromium":
-            raise BrowserUnavailable(
-                "chromium", "jarvis.browser.provider is chromium, which this core does not "
-                "offer for Jarvis yet")
+            # §7.6 (WP7): the person chose Playwright Chromium for Jarvis's work.
+            raise BrowserUnavailable("chromium", "jarvis.browser.provider is chromium")
 
     async def ensure(self, role: str, key: str | None = None, *,
                      session_id: str | None = None) -> str:
