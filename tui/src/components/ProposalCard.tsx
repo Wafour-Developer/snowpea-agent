@@ -45,7 +45,7 @@ export function ProposalCard({
   const [picks, setPicks] = useState<boolean[]>(() => initialPicks(card));
   const [cursor, setCursor] = useState(0);
   const [hint, setHint] = useState<string | null>(null);
-  const view = proposalView(card, now);
+  const view = proposalView(card, now, Math.max(10, width - 4));
   const expired = proposalExpired(card, now);
   const actions = offeredActions(card);
   const rows = view.options.length;

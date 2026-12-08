@@ -60,6 +60,8 @@ import { agendaLoopSubCommands, parseAgendaCommand, parseLoopCommand } from "./s
 import { runAgendaCommand, runLoopCommand } from "./hooks/agendaLoop.js";
 import { decisionsSubCommands, parseDecisionsCommand } from "./slash/decisions.js";
 import { runDecisionsCommand } from "./hooks/decisions.js";
+import { ordersSubCommands, parseOrdersCommand } from "./slash/orders.js";
+import { runOrdersCommand } from "./hooks/orders.js";
 import { RememberStep } from "./components/RememberStep.js";
 import { rememberOffered, type Remember } from "./slash/remember.js";
 import { WebScreen } from "./components/WebScreen.js";
@@ -290,7 +292,7 @@ const GUIDELINES_SAVE_OPTIONS: ConfirmOption<boolean>[] = [
 
 /** `/jarvis decisions revoke`: revoke the record, or not (M90 §18.5). */
 const DECISION_REVOKE_OPTIONS: ConfirmOption<boolean>[] = [
-  { label: "Revoke the decision", value: true, shortcut: "y", danger: true },
+  { label: "Yes, revoke it", value: true, shortcut: "y", danger: true },
   { label: "Keep it", value: false, shortcut: "n" },
 ];
 
@@ -1603,6 +1605,7 @@ export function App({
       ...jarvisSubCommands(draft),
       ...agendaLoopSubCommands(draft),
       ...decisionsSubCommands(draft),
+      ...ordersSubCommands(draft),
       ...securitySubCommands(draft),
       ...guidelinesSubCommands(draft),
       ...webSubCommands(draft),
@@ -1967,7 +1970,7 @@ export function App({
         (openRefusal ? 2 : 0) +
         (state.pendingQuestion && screenQuestionLabel ? 1 : 0) +
         (proposalCard
-          ? proposalCardRows(proposalCard, screens.now) -
+          ? proposalCardRows(proposalCard, screens.now, Math.max(10, contentWidth - 4)) -
             (state.pendingApproval ? approvalPromptRows(Object.keys(state.pendingApproval.args ?? {}).length) : 0)
           : proposalRequest
             ? delegationConfirmRows(proposalRequest) -
@@ -2298,6 +2301,31 @@ export function App({
    * `/jarvis decisions …` (M90 §18.5-18.7): the decision records, revoke, and
    * "Correct this". Tried before the Jarvis screens' own parser.
    */
+  const ordersCommand = useCallback(
+    (line: string): boolean => {
+      const command = parseOrdersCommand(line);
+      if (!command) return false;
+      void runOrdersCommand(command, {
+        call: (method, params) => client.call(method as any, (params ?? {}) as any),
+        capabilities: client.serverCapabilities?.() ?? [],
+        note: (text, warning) => dispatch({ type: "note", text, ...(warning ? { warning: true } : {}) }),
+        toast: showToast,
+        confirm: (question) =>
+          new Promise<boolean>((resolve) => {
+            setDecisionAsk({
+              question,
+              answer: (yes) => {
+                setDecisionAsk(null);
+                resolve(yes);
+              },
+            });
+          }),
+      }).catch(() => dispatch({ type: "note", text: "/jarvis orders failed" }));
+      return true;
+    },
+    [client, showToast],
+  );
+
   const decisionsCommand = useCallback(
     (line: string): boolean => {
       const command = parseDecisionsCommand(line);
@@ -2804,7 +2832,7 @@ export function App({
         return;
       }
       // `/jarvis agenda` and `/jarvis loop` first: the Jarvis screens' parser would call them a usage error.
-      if (decisionsCommand(text)) {
+      if (decisionsCommand(text) || ordersCommand(text)) {
         history?.add(text, workdir);
         return;
       }
@@ -3152,6 +3180,7 @@ export function App({
       guidelinesCommand,
       agendaLoopCommand,
       decisionsCommand,
+      ordersCommand,
       openMcpCatalog,
       openMcpConfigure,
       showToast,
