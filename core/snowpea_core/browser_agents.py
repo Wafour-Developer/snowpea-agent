@@ -100,6 +100,7 @@ FORWARDED_TOOLS: frozenset[str] = frozenset({
 REASONS = (
     "not_installed", "incompatible", "no_agents_role", "agents_busy", "failed", "off",
     "chromium", "profile_busy", "not_ready", "launch_failed", "bad_path", "unavailable",
+    "logout_pending",
 )
 
 
@@ -685,16 +686,25 @@ class AgentBrowserService:
             self._record(inst, "failed", reason=reason)
             raise BrowserUnavailable("not_ready", f"the snowpea browser {reason}")
         inst.surface = surface
-        inst.state = "ready"
-        inst.reason = None
-        # A revoked vault login's sites this profile still has to forget:
-        # forgotten before anything uses the browser (p3sec-vault).
+        # A revoked vault login's sites this profile still has to forget: done
+        # before the browser is ready for anything; when it cannot be done, the
+        # browser is not handed out (review round 2) and the next start retries.
         from snowpea_core.jarvis import vault_cleanup
 
         try:
-            await vault_cleanup.on_instance_ready(self.core, inst)
-        except Exception:  # noqa: BLE001 - kept pending; retried at the next start
-            log.warning("the pending logout of a revoked login was not done", exc_info=True)
+            cleaned = await vault_cleanup.on_instance_ready(self.core, inst)
+        except Exception:  # noqa: BLE001 - not done: kept owed
+            log.warning("the pending logout of a revoked login failed", exc_info=True)
+            cleaned = False
+        if not cleaned:
+            inst.reason = "logout_pending"
+            await self.stop_instance(inst, reason="logout_pending")
+            self._record(inst, "failed", reason="logout_pending")
+            raise BrowserUnavailable(
+                "logout_pending", "this browser profile still has to forget a revoked "
+                "login's sites and could not; it is not used until that works")
+        inst.state = "ready"
+        inst.reason = None
         self._report_launch(exe, ok=True)
         self._record(inst, "ready")
         await self._announce(inst)

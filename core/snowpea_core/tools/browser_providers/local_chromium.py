@@ -224,8 +224,17 @@ class LocalChromiumProvider:
         if opener is not None:
             try:
                 await opener(context)
-            except Exception:  # noqa: BLE001 - the opener records what it could not do
-                pass
+            except Exception as exc:  # noqa: BLE001 - an owed clean-up not done
+                # The profile is not used until its clean-up works (review round 2).
+                self._persistent.pop(key, None)
+                try:
+                    await context.close()
+                except Exception:  # noqa: BLE001 - already gone
+                    pass
+                raise ActionRefused(
+                    "this browser profile still has to forget a revoked login's sites and "
+                    f"could not ({exc}); it is not used until that works",
+                    code="logout_pending") from None
         return context
 
     async def _page(self, session_id: str) -> Any:
