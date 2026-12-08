@@ -59,6 +59,8 @@ import { GUIDELINES_CAPABILITY, runGuidelinesCommand } from "./hooks/guidelines.
 import { BROWSER_CAPABILITY, runBrowserCommand } from "./hooks/browser.js";
 import { ProgressPrinter, browserSubCommands, parseBrowserCommand } from "./slash/browser.js";
 import { pendingNote } from "./slash/browserLogin.js";
+import { codeRequestNote, loginsSubCommands, parseLoginsCommand } from "./slash/vaultLogins.js";
+import { runLoginsCommand } from "./hooks/vaultLogins.js";
 import { CodePrompt } from "./components/CodePrompt.js";
 import { WebScreen } from "./components/WebScreen.js";
 import { useWebScreen, type WebScreenHook } from "./hooks/useWebScreen.js";
@@ -284,6 +286,12 @@ const UPDATE_OPTIONS: ConfirmOption<boolean>[] = [
 const GUIDELINES_SAVE_OPTIONS: ConfirmOption<boolean>[] = [
   { label: "Save to my global guidelines", value: true, shortcut: "y" },
   { label: "Don't save", value: false, shortcut: "n", danger: true },
+];
+
+/** `/jarvis logins revoke`: delete the saved login, or not (M90 §9.6). */
+const VAULT_REVOKE_OPTIONS: ConfirmOption<boolean>[] = [
+  { label: "Remove the login", value: true, shortcut: "y", danger: true },
+  { label: "Keep it", value: false, shortcut: "n" },
 ];
 
 /** `/browser uninstall`: delete the module, or not (M90 §16). */
@@ -716,6 +724,11 @@ export function App({
     question: string;
     answer: (yes: boolean) => void;
   } | null>(null);
+  /** `/jarvis logins revoke`: the question waiting for the person's answer. */
+  const [vaultAsk, setVaultAsk] = useState<{
+    question: string;
+    answer: (yes: boolean) => void;
+  } | null>(null);
   /** `/browser login code`: the masked prompt for a one-time code, or null. The text is never kept here. */
   const [codeAsk, setCodeAsk] = useState<{
     question: string;
@@ -1043,6 +1056,14 @@ export function App({
         }
       },
       // The browser module's install job (started by `/browser install|update`).
+      onJarvisVaultCodeRequested: (params) => {
+        const note = codeRequestNote(params);
+        if (note) dispatch({ type: "note", text: note, warning: true });
+      },
+      onJarvisVaultChanged: (params) => {
+        const p = params as { action?: unknown; message?: unknown } | null;
+        if (p?.action === "notice" && typeof p.message === "string") dispatch({ type: "note", text: p.message, warning: true });
+      },
       onBrowserLoginPending: (params) => {
         const note = pendingNote(params);
         if (note) dispatch({ type: "note", text: note, warning: true });
@@ -1617,6 +1638,7 @@ export function App({
       ...securitySubCommands(draft),
       ...guidelinesSubCommands(draft),
       ...browserSubCommands(draft),
+      ...loginsSubCommands(draft),
       ...webSubCommands(draft),
       ...trustSubCommands(draft),
       ...settingsSubCommands(draft),
@@ -2303,6 +2325,45 @@ export function App({
   );
 
   /**
+   * `/jarvis logins [revoke <n> | code <n>]` (M90 §9.6): the login vault. It is
+   * tried before the Jarvis screens' own parser, which does not know it.
+   */
+  const loginsCommand = useCallback(
+    (line: string): boolean => {
+      const command = parseLoginsCommand(line);
+      if (!command) return false;
+      void runLoginsCommand(command, {
+        call: (method, params) => client.call(method as any, (params ?? {}) as any),
+        capabilities: client.serverCapabilities?.() ?? [],
+        note: (text, warning) => dispatch({ type: "note", text, ...(warning ? { warning: true } : {}) }),
+        toast: showToast,
+        confirm: (question) =>
+          new Promise<boolean>((resolve) => {
+            setVaultAsk({
+              question,
+              answer: (yes) => {
+                setVaultAsk(null);
+                resolve(yes);
+              },
+            });
+          }),
+        askCode: (question) =>
+          new Promise<string | null>((resolve) => {
+            setCodeAsk({
+              question,
+              answer: (code) => {
+                setCodeAsk(null);
+                resolve(code);
+              },
+            });
+          }),
+      }).catch(() => dispatch({ type: "note", text: "/jarvis logins failed" }));
+      return true;
+    },
+    [client, showToast],
+  );
+
+  /**
    * `/browser [status | install | update | uninstall | apparmor]` (M90 §16): the
    * headless browser module. Nothing privileged runs from here.
    */
@@ -2802,6 +2863,11 @@ export function App({
         return;
       }
       if (diskRef.current?.handleCommand(text)) {
+        history?.add(text, workdir);
+        return;
+      }
+      // `/jarvis logins` first: the Jarvis screens' parser would call it a usage error.
+      if (loginsCommand(text)) {
         history?.add(text, workdir);
         return;
       }
@@ -3396,6 +3462,7 @@ export function App({
       update.phase === "confirm" ||
       guidelinesAsk !== null ||
       browserAsk !== null ||
+      vaultAsk !== null ||
       codeAsk !== null ||
       modelPicker ||
       providers.ui !== null ||
@@ -3748,6 +3815,19 @@ export function App({
         </Box>
       ) : null}
 
+      {vaultAsk !== null ? (
+        <Box flexDirection="column">
+          <Text bold>{vaultAsk.question}</Text>
+          <ConfirmMenu<boolean>
+            options={VAULT_REVOKE_OPTIONS}
+            initialIndex={1}
+            escapeValue={false}
+            onChoose={vaultAsk.answer}
+            isActive={state.pendingApproval === null && state.pendingQuestion === null}
+          />
+        </Box>
+      ) : null}
+
       {codeAsk !== null ? (
         <CodePrompt
           question={codeAsk.question}
@@ -3936,7 +4016,7 @@ export function App({
             setFocus(INPUT_FOCUS);
             void client.interrupt(sessionId).catch(() => undefined);
           }}
-          disabled={skillForm || mcpForm !== null || mcpCatalog !== null || mcpConfigure !== null || showHelp || update.phase === "confirm" || guidelinesAsk !== null || browserAsk !== null || codeAsk !== null || update.phase === "running" || update.phase === "done" || approvalActive || queueFocused || !isInput(focus) || openAgent !== null || externalViewOnly !== null && externalOpen !== null || screens.ui !== null || security.ui !== null || web.ui !== null || trust.ui !== null || trust.gate !== null || feedback.ui !== null || providers.ui !== null || disk.open}
+          disabled={skillForm || mcpForm !== null || mcpCatalog !== null || mcpConfigure !== null || showHelp || update.phase === "confirm" || guidelinesAsk !== null || browserAsk !== null || vaultAsk !== null || codeAsk !== null || update.phase === "running" || update.phase === "done" || approvalActive || queueFocused || !isInput(focus) || openAgent !== null || externalViewOnly !== null && externalOpen !== null || screens.ui !== null || security.ui !== null || web.ui !== null || trust.ui !== null || trust.gate !== null || feedback.ui !== null || providers.ui !== null || disk.open}
         />
       )}
     </>
