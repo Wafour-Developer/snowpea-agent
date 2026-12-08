@@ -252,9 +252,11 @@ async def _mirror_exposure(conn: Any, core: Any, workdir: str, patch: dict[str, 
     Anyone else's write never exposes a project.
 
     P2 review #8: only an explicit toggle (a patch that is exactly
-    ``{jarvis: {expose: true}}``) exposes; a client that sends the whole document
-    back to change something else (with the file's default ``expose: true``)
-    consents to nothing.  Hiding is always taken.  A failed record is an error.
+    ``{jarvis: {expose: <bool>}}``) changes exposure; a client that sends the whole
+    document back to change something else consents to nothing — neither the
+    file's default ``expose: true`` nor the effective ``false`` that
+    settings.get now reports (compat for desktop 0.2.75, which reads the toggle
+    from settings.get).  A failed record is an error.
     """
     from snowpea_core.server.person_gate import connection_kind
 
@@ -264,7 +266,7 @@ async def _mirror_exposure(conn: Any, core: Any, workdir: str, patch: dict[str, 
         return
     if getattr(conn, "remote_login", False):
         return
-    if value and (set(patch) != {"jarvis"} or set(section) != {"expose"}):
+    if set(patch) != {"jarvis"} or set(section) != {"expose"}:
         return
     try:
         from snowpea_core.jarvis import exposure
@@ -284,6 +286,69 @@ async def _mirror_exposure(conn: Any, core: Any, workdir: str, patch: dict[str, 
         raise RpcError(errors.INTERNAL,
                        "the project settings were saved, but Jarvis's project exposure could "
                        "not be recorded; use the Jarvis switch again") from exc
+
+
+def _exposure_root(core: Any, workdir: str) -> str | None:
+    """The canonical root whose Jarvis exposure the project document stands for,
+    or ``None`` when the folder can never be a project Jarvis is shown."""
+    try:
+        from snowpea_core.jarvis.service import jarvis_folder_problem
+        from snowpea_core.session.workspaces import canonical
+
+        root = canonical(workdir)
+        if jarvis_folder_problem(root, core.paths.home) is not None:
+            return None
+        return root
+    except Exception:  # noqa: BLE001 - not a project: the file is shown as it is
+        return None
+
+
+def _effective_exposed(core: Any, workdir: str) -> bool | None:
+    """Whether Jarvis sees the project now (M90 §5.1a): the person's central choice,
+    a hidden parent and the project's own ``expose: false`` together.  ``None``
+    when it does not apply.  Fails closed (hidden)."""
+    root = _exposure_root(core, workdir)
+    if root is None:
+        return None
+    try:
+        from snowpea_core.jarvis.service import service_of
+
+        return bool(service_of(core).projects.exposed(root))
+    except Exception:  # noqa: BLE001 - fail closed
+        return False
+
+
+def _file_hides(workdir: str) -> bool:
+    """The project's own settings file says ``jarvis.expose: false`` (or is broken)."""
+    from snowpea_core.jarvis.exposure import file_allows
+    from snowpea_core.session.workspaces import canonical
+
+    try:
+        return not file_allows(canonical(workdir))
+    except Exception:  # noqa: BLE001 - unreadable: it hides
+        return True
+
+
+def _keep_expose_out_of_file(patch: dict[str, Any], workdir: str) -> dict[str, Any]:
+    """The patch to write into the project FILE: an ``expose: false`` leaf is dropped
+    unless the file already says so (compat trap guard, desktop 0.2.75).
+
+    A client that saves the whole document back with the effective ``false``
+    from settings.get would otherwise write it into the file, and the project
+    would stay hidden for good, even after the person exposes it.  Hiding is
+    the central record's job (:func:`_mirror_exposure`); the file only keeps a
+    ``false`` the project itself already carried.  Every other leaf is written.
+    """
+    section = patch.get("jarvis") if isinstance(patch, dict) else None
+    if not isinstance(section, dict) or section.get("expose") is not False:
+        return patch
+    if _file_hides(workdir):
+        return patch
+    trimmed = {key: value for key, value in section.items() if key != "expose"}
+    out = {key: value for key, value in patch.items() if key != "jarvis"}
+    if trimmed:
+        out["jarvis"] = trimmed
+    return out
 
 
 def _invalid(conn: Any, exc: ValidationError) -> RpcError:
@@ -353,6 +418,18 @@ def _require_workdir(params: SettingsGetParams | SettingsSetParams) -> str:
     return params.workdir
 
 
+def _show_effective_expose(core: Any, workdir: str, document: dict[str, Any]) -> None:
+    """Compat (desktop 0.2.75 reads its Jarvis toggle as ``jarvis.expose !== false``):
+    the response shows whether Jarvis sees the project now, never the file's
+    default ``true`` for a project the central record hides.  The file is untouched."""
+    effective = _effective_exposed(core, workdir)
+    if effective is None:
+        return
+    section = document.setdefault("jarvis", {})
+    if isinstance(section, dict):
+        section["expose"] = effective
+
+
 async def settings_get_handler(
     _conn: RpcConnection, params: SettingsGetParams, core: Core
 ) -> SettingsResult:
@@ -360,7 +437,9 @@ async def settings_get_handler(
     if params.scope == "project":
         workdir = _require_workdir(params)
         project = ProjectSettings.load(workdir)
-        return SettingsResult(settings=_mask_secrets(project.model_dump(mode="json")))
+        document = project.model_dump(mode="json")
+        _show_effective_expose(core, workdir, document)
+        return SettingsResult(settings=_mask_secrets(document))
     return SettingsResult(settings=_mask_secrets(core.settings.model_dump(mode="json")))
 
 
@@ -400,7 +479,8 @@ async def settings_set_handler(
         current = ProjectSettings.load(workdir)
         # The security lists: valid entries only, and a project may only add.
         settings_problems(params.patch, project_current=current.security, project=True)
-        merged = _deep_merge(current.model_dump(mode="json"), params.patch)
+        merged = _deep_merge(current.model_dump(mode="json"),
+                             _keep_expose_out_of_file(params.patch, workdir))
         try:
             updated = ProjectSettings.model_validate(merged)
         except ValidationError as exc:
@@ -418,7 +498,9 @@ async def settings_set_handler(
             raise unsafe_write(exc) from exc
         _person_wrote_project(conn, core, workdir, before)
         await _mirror_exposure(conn, core, workdir, params.patch)
-        return SettingsResult(settings=_mask_secrets(updated.model_dump(mode="json")))
+        document = updated.model_dump(mode="json")
+        _show_effective_expose(core, workdir, document)
+        return SettingsResult(settings=_mask_secrets(document))
 
     settings_problems(params.patch)
     hidden_models_problems(params.patch)
