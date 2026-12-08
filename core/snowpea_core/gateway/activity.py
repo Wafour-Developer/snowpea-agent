@@ -64,6 +64,21 @@ DETAIL_ITEMS = 8
 VALUE_MAX = 260
 #: Max preview lines kept when rendering stdout/stderr in messenger progress.
 VALUE_MAX_LINES = 5
+#: What a proposal tool's arguments and result show as in a chat's progress
+#: (M90 P1, WP1 #6): the card itself goes to the person's private chat only.
+PROPOSAL_HIDDEN = "<proposal details hidden: the card goes to your private chat>"
+
+
+def proposal_tool(name: str) -> bool:
+    """A Jarvis proposal tool (``notify_propose``, ``proposal_list``, later kinds)."""
+    return name.endswith("_propose") or name.startswith("proposal_")
+
+
+def _shown_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Redacted arguments for progress; none at all for a proposal tool."""
+    if proposal_tool(name):
+        return {}
+    return {str(key): _redact_value(str(key), value) for key, value in args.items()}
 
 
 def tool_label(name: str, args: dict[str, Any]) -> str:
@@ -270,7 +285,7 @@ class TurnActivity:
         if not self._running:
             return
         self._calls += 1
-        safe_args = {str(key): _redact_value(str(key), value) for key, value in args.items()}
+        safe_args = _shown_args(name, args)
         self._label = tool_label(name, safe_args)
         self._remember_detail(
             _detail_lines(
@@ -297,7 +312,9 @@ class TurnActivity:
         mark = "✓" if ok else "✗"
         raw_meta = payload.get("meta")
         meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
-        if meta.get("sensitive"):
+        if proposal_tool(name):
+            result_text = PROPOSAL_HIDDEN
+        elif meta.get("sensitive"):
             result_text = "<sensitive output hidden>"
         else:
             result_text = str(payload.get("output") or payload.get("error") or "")
@@ -368,7 +385,7 @@ class TurnActivity:
         """Show a child session's real tool call without counting it as the parent's."""
         if not self._running:
             return
-        safe_args = {str(key): _redact_value(str(key), value) for key, value in args.items()}
+        safe_args = _shown_args(tool_name, args)
         label = tool_label(tool_name, safe_args)
         self._remember_detail(
             _detail_lines(
@@ -388,7 +405,9 @@ class TurnActivity:
         mark = "✓" if ok else "✗"
         raw_meta = payload.get("meta")
         meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
-        if meta.get("sensitive"):
+        if proposal_tool(tool_name):
+            result_text = PROPOSAL_HIDDEN
+        elif meta.get("sensitive"):
             result_text = "<sensitive output hidden>"
         else:
             result_text = str(payload.get("output") or payload.get("error") or "")

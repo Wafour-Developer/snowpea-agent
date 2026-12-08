@@ -369,6 +369,22 @@ class MessengerBridge:
             return False
         return self._chat_turns.get(turn_id) == (conn.binding.id, str(conn.channel_id))
 
+    def proposal_turn_binding(self, session_id: str) -> str | None:
+        """The binding whose bound person started the Jarvis turn running now (WP1 #5).
+
+        ``None`` when that turn did not come from a chat's bound person (a
+        background turn, the app, a group member).
+        """
+        core = self.router.core
+        session = core.sessions.get(session_id) if core is not None and session_id else None
+        turn_id = str(getattr(session, "current_turn", None) or "")
+        if not turn_id:
+            return None
+        if (getattr(session, "turn_origins", None) or {}).get(turn_id) != "human":
+            return None
+        found = self._chat_turns.get(turn_id)
+        return found[0] if found is not None else None
+
     def note_chat_turn(self, turn_id: str, binding: Binding, channel_id: str) -> None:
         """A Jarvis turn a message in this chat started (whoever wrote it)."""
         if not turn_id:
@@ -971,13 +987,21 @@ def proposal_message(
     if picked is None:
         picked = {i for i, o in enumerate(options) if o.get("picked", True)}
     out = [f"\U0001f514 {title}"] + lines
+    local_only = bool(proposal.get("localOnly"))
     for index, label in enumerate(labels):
-        mark = PICKED_MARK if index in picked else "·"
-        out.append(f"{mark} {index + 1}. {label}")
+        if local_only:
+            # Nothing to pick here: the text alone says what is proposed.
+            mark = PICKED_MARK if index in picked else "·"
+            out.append(f"{mark} {index + 1}. {label}")
+        else:
+            # The ✓ lives on the buttons only, the one place redrawn on every
+            # toggle (WP1 #4): the text never shows a different selection.
+            out.append(f"{index + 1}. {label}")
+    if labels and not local_only:
+        out.append("(✓ 표시된 버튼이 확인 시 적용됩니다 / the ✓ buttons are what Confirm applies)")
     note = str(proposal.get("note") or "").strip()
     if note:
         out.append(f"Jarvis: {literal(clip(note, 300))}")
-    local_only = bool(proposal.get("localOnly"))
     if local_only:
         out.append(
             "이 컴퓨터에서만 확인할 수 있습니다 — 여기서는 거절하거나 나중에를 누르세요 / "

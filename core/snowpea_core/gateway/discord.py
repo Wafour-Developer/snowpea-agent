@@ -210,6 +210,11 @@ def is_command_interaction(frame: dict[str, Any]) -> bool:
     return bool(isinstance(inner, dict) and inner.get("type") == INTERACTION_APPLICATION_COMMAND)
 
 
+#: ``SUPPRESS_EMBEDS`` and no allowed mentions: what a card's text shows is all
+#: there is (WP1 #10).
+NO_EMBEDS: dict[str, Any] = {"flags": 1 << 2, "allowed_mentions": {"parse": []}}
+
+
 def action_row(buttons: list[Button]) -> list[dict[str, Any]]:
     """Action rows of five; Discord allows five buttons per row and five rows.
 
@@ -368,6 +373,8 @@ class DiscordAdapter:
         payload: dict[str, Any] = {"content": text}
         if buttons:
             payload["components"] = action_row(buttons)
+            # A card, question or approval (WP1 #10): no link embeds, no pings.
+            payload.update(NO_EMBEDS)
         pending = self._take_pending(channel_id)
         if pending is not None:
             app_id, token = pending
@@ -375,7 +382,8 @@ class DiscordAdapter:
                 body = await self._api(
                     "PATCH",
                     f"/webhooks/{app_id}/{token}/messages/@original",
-                    {"content": text, "components": action_row(buttons) if buttons else []},
+                    {"content": text, "components": action_row(buttons) if buttons else [],
+                     **(NO_EMBEDS if buttons else {})},
                 )
             except (httpx.HTTPError, ValueError) as exc:
                 # The window closed, or Discord said no: fall back to the channel.

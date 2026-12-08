@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 from typing import Any
 
 import httpx
@@ -107,6 +108,39 @@ def inline_keyboard(buttons: list[Button]) -> dict[str, Any]:
     return {"inline_keyboard": [[{"text": b.text, "callback_data": b.data}] for b in buttons]}
 
 
+#: One backtick span on one line, not part of a fence (``` stays as typed).
+_CODE_SPAN = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
+
+
+def _utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def literal_entities(text: str) -> tuple[str, list[dict[str, Any]]]:
+    """Backtick spans as Telegram ``code`` entities, the backticks removed (WP1 #10).
+
+    Telegram detects no link, mention or command inside a code entity, so a
+    span made by :func:`snowpea_core.jarvis.messenger.literal` (Jarvis's note
+    on a card) shows exactly as written.  Offsets are in UTF-16 code units, as
+    the Bot API counts them.
+    """
+    out: list[str] = []
+    entities: list[dict[str, Any]] = []
+    at = 0
+    length = 0
+    for match in _CODE_SPAN.finditer(text):
+        before = text[at : match.start()]
+        out.append(before)
+        length += _utf16_len(before)
+        body = match.group(1)
+        entities.append({"type": "code", "offset": length, "length": _utf16_len(body)})
+        out.append(body)
+        length += _utf16_len(body)
+        at = match.end()
+    out.append(text[at:])
+    return "".join(out), entities
+
+
 class TelegramAdapter:
     """Bot API client: long-poll for updates, POST to reply."""
 
@@ -197,6 +231,12 @@ class TelegramAdapter:
         payload: dict[str, Any] = {"chat_id": channel_id, "text": text}
         if buttons:
             payload["reply_markup"] = inline_keyboard(buttons)
+            # A card, question or approval (WP1 #10): quoted text is literal
+            # code, and no link in it unfolds into a preview.
+            payload["text"], entities = literal_entities(text)
+            if entities:
+                payload["entities"] = entities
+            payload["link_preview_options"] = {"is_disabled": True}
         result = await self._api("sendMessage", payload)
         return str((result or {}).get("message_id", ""))
 

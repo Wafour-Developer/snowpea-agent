@@ -553,22 +553,23 @@ async def test_the_chat_card_toggles_rows_and_only_the_bound_person_confirms(rig
     assert "Jarvis: `**bold** ‹!here› @​everyone 'code'`" in posted.text
     [request_id] = _proposal_ids(rig.adapter)
     data = posted.button_data()
-    assert data == [proposal_callback(request_id, op) for op in ("t0", "t1", "c", "l", "d")]
+    # Each button carries the card's selection revision (WP1 #4).
+    assert data == [proposal_callback(request_id, op, 0) for op in ("t0", "t1", "c", "l", "d")]
 
     # A member can neither pick rows nor confirm.
-    await rig.adapter.press(proposal_callback(request_id, "t0"), channel_id=PERSON,
+    await rig.adapter.press(proposal_callback(request_id, "t0", 0), channel_id=PERSON,
                             user_id=MEMBER, message_id=posted.message_id)
-    await rig.adapter.press(proposal_callback(request_id, "c"), channel_id=PERSON,
+    await rig.adapter.press(proposal_callback(request_id, "c", 0), channel_id=PERSON,
                             user_id=MEMBER, message_id=posted.message_id)
     await asyncio.sleep(0.2)
     assert rig.core.approvals.get(request_id) is not None
 
     # The bound person unticks row 0 (proactive.decided) and confirms.
-    await rig.adapter.press(proposal_callback(request_id, "t0"), channel_id=PERSON,
+    await rig.adapter.press(proposal_callback(request_id, "t0", 0), channel_id=PERSON,
                             message_id=posted.message_id)
     assert rig.adapter.button_updates, "the toggle redraws the buttons in place"
     assert not posted.buttons[0].text.startswith("✓") and posted.buttons[1].text.startswith("✓")
-    await rig.adapter.press(proposal_callback(request_id, "c"), channel_id=PERSON,
+    await rig.adapter.press(proposal_callback(request_id, "c", 1), channel_id=PERSON,
                             message_id=posted.message_id)
     record = await rig.settled(result.meta["proposalId"], "confirmed")
     assert record.by == "telegram" and record.choices == [1]
@@ -597,7 +598,7 @@ async def test_a_local_only_card_offers_no_confirm_in_a_chat(rig: Rig,
     await _propose(rig, "preset_connect", "google")
     posted = await rig.adapter.wait_for_send(TIMEOUT)
     [request_id] = _proposal_ids(rig.adapter)
-    assert [d.rsplit(":", 1)[1] for d in posted.button_data()] == ["l", "d"]
+    assert [d.split(":")[2] for d in posted.button_data()] == ["l", "d"]
     assert "confirm this on your PC" in posted.text
     # A forged confirm press by the bound person is refused by the core, and said so.
     await rig.adapter.press(proposal_callback(request_id, "c"), channel_id=PERSON)

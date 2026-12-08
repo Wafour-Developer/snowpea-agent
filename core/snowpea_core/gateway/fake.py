@@ -111,6 +111,7 @@ class FakeAdapter:
         callback_data: str | None = None,
         attachments: list[dict[str, Any]] | None = None,
         message_id: str | None = None,
+        callback_id: str | None = None,
     ) -> None:
         """Deliver one inbound message to the router.
 
@@ -131,7 +132,9 @@ class FakeAdapter:
                 message_id=message_id
                 or (None if callback_data else f"in-{next(self._ids)}"),
                 callback_data=callback_data,
-                callback_id="cb-1" if callback_data else None,
+                # Each press is its own interaction, as on the platforms, unless
+                # the test redelivers one (WP1 #4).
+                callback_id=(callback_id or f"cb-{next(self._ids)}") if callback_data else None,
             )
         )
 
@@ -142,10 +145,15 @@ class FakeAdapter:
         channel_id: str = "c1",
         user_id: str = "u1",
         message_id: str | None = None,
+        callback_id: str | None = None,
     ) -> None:
-        """Press an inline button carrying ``data`` (on message ``message_id``)."""
+        """Press an inline button carrying ``data`` (on message ``message_id``).
+
+        ``callback_id`` redelivers an interaction already pressed (a retry).
+        """
         await self.push(
-            "", channel_id=channel_id, user_id=user_id, callback_data=data, message_id=message_id
+            "", channel_id=channel_id, user_id=user_id, callback_data=data,
+            message_id=message_id, callback_id=callback_id,
         )
 
     async def wait_for_send(self, timeout: float = 5.0, count: int = 1) -> SentMessage:

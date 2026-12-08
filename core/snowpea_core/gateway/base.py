@@ -384,29 +384,44 @@ def parse_approval_callback(data: str | None) -> tuple[str, str] | None:
     return request_id, decision
 
 
-def proposal_callback(request_id: str, op: str) -> str:
-    """``prp:<requestId>:<op>``: a proposal card's button (M90 G5).
+def proposal_callback(request_id: str, op: str, rev: int | None = None) -> str:
+    """``prp:<requestId>:<op>[:<rev>]``: a proposal card's button (M90 G5).
 
     ``op`` is a :data:`PROPOSAL_OPS` code, or ``t<row>`` (0-based) to toggle a
-    picker row.
+    picker row.  ``rev`` is the card's selection revision the button was drawn
+    with (WP1 #4): a button of an older drawing cannot toggle or confirm.
     """
-    return f"{PROPOSAL_CALLBACK_PREFIX}:{request_id}:{op}"
+    data = f"{PROPOSAL_CALLBACK_PREFIX}:{request_id}:{op}"
+    return data if rev is None else f"{data}:{int(rev)}"
+
+
+def _ascii_number(text: str, digits: int) -> bool:
+    """A short plain ASCII number (``isdigit`` alone admits digits ``int`` refuses)."""
+    return 0 < len(text) <= digits and text.isascii() and text.isdigit()
+
+
+def parse_proposal_callback_at(data: str | None) -> tuple[str, str, int | None] | None:
+    """``(requestId, op, rev-or-None)`` of a well-formed proposal button, else ``None``."""
+    if not data:
+        return None
+    parts = data.split(":")
+    if len(parts) not in (3, 4) or parts[0] != PROPOSAL_CALLBACK_PREFIX or not parts[1]:
+        return None
+    op = parts[2]
+    if not (op in PROPOSAL_OPS or (op[:1] == "t" and _ascii_number(op[1:], 3))):
+        return None
+    rev: int | None = None
+    if len(parts) == 4:
+        if not _ascii_number(parts[3], 6):
+            return None
+        rev = int(parts[3])
+    return parts[1], op, rev
 
 
 def parse_proposal_callback(data: str | None) -> tuple[str, str] | None:
     """``(requestId, op)`` of a well-formed proposal button, else ``None``."""
-    if not data:
-        return None
-    parts = data.split(":")
-    if len(parts) != 3 or parts[0] != PROPOSAL_CALLBACK_PREFIX or not parts[1]:
-        return None
-    op = parts[2]
-    # ASCII digits only (``str.isdigit`` takes "²" and other digits ``int`` refuses).
-    row = op[1:]
-    if op in PROPOSAL_OPS or (op[:1] == "t" and 1 <= len(row) <= 3 and row.isascii()
-                              and row.isdigit()):
-        return parts[1], op
-    return None
+    found = parse_proposal_callback_at(data)
+    return None if found is None else (found[0], found[1])
 
 
 def approval_buttons(request_id: str) -> list[Button]:
@@ -452,6 +467,7 @@ __all__ = [
     "parse_approval_callback",
     "parse_project_callback",
     "parse_proposal_callback",
+    "parse_proposal_callback_at",
     "parse_question_callback",
     "parse_question_callback_at",
     "parse_session_callback",

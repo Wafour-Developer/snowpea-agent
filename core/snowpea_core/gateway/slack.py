@@ -186,10 +186,18 @@ def slack_manifest(bot_name: str = "snowpea") -> dict[str, Any]:
     }
 
 
+#: A card, question or approval unfolds no link preview and links no name (WP1 #10).
+NO_UNFURL: dict[str, Any] = {"unfurl_links": False, "unfurl_media": False, "link_names": False}
+
+
 def action_blocks(text: str, buttons: list[Button]) -> list[dict[str, Any]]:
-    """A section with the message plus one actions block of buttons."""
+    """A section with the message plus one actions block of buttons.
+
+    ``verbatim``: Slack turns no URL, channel name or mention in the text into
+    a link (WP1 #10: a proposal card quotes Jarvis's note as written).
+    """
     return [
-        {"type": "section", "text": {"type": "mrkdwn", "text": text}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": text, "verbatim": True}},
         {
             "type": "actions",
             "elements": [
@@ -281,6 +289,7 @@ class SlackAdapter:
         payload: dict[str, Any] = {"channel": channel_id, "text": text}
         if buttons:
             payload["blocks"] = action_blocks(text, buttons)
+            payload.update(NO_UNFURL)
         body = await self._api("chat.postMessage", payload, self._token)
         return str(body.get("ts", ""))
 
@@ -306,6 +315,7 @@ class SlackAdapter:
         payload: dict[str, Any] = {"response_type": "in_channel", "text": text}
         if buttons:
             payload["blocks"] = action_blocks(text, buttons)
+            payload.update(NO_UNFURL)
         try:
             response = await self._http().post(response_url, json=payload)
             response.raise_for_status()
