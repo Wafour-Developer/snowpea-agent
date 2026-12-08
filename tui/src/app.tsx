@@ -99,6 +99,7 @@ import {
 import {
   initialState,
   reducer,
+  type ApprovalEntry,
   type State,
   type TimelineItem,
   type ToolCallEntry,
@@ -1885,8 +1886,15 @@ export function App({
   const openRefusal = state.refusals[state.pendingQuestion?.requestId ?? state.pendingApproval?.requestId ?? ""];
   const approvalLabel = requestLabel(state.pendingApproval, screens.jarvis.rows, sessionId);
   const screenQuestionLabel = requestLabel(state.pendingQuestion, screens.jarvis.rows, sessionId);
-  const proposalCard = proposalOf(state.pendingApproval);
-  const proposalRequest = state.pendingApproval && !proposalCard ? personOnlyView(state.pendingApproval, screens.now) : null;
+  // A Jarvis proposal is unattended: core sends no interactive request for it, it
+  // waits in the shared queue. Once nothing else holds the prompt it is drawn as a card.
+  const proposalEntry: ApprovalEntry | null = proposalOf(state.pendingApproval)
+    ? state.pendingApproval
+    : state.pendingApproval || state.pendingQuestion
+      ? null
+      : (state.approvalQueue.find((entry) => proposalOf(entry) !== null) ?? null);
+  const proposalCard = proposalOf(proposalEntry);
+  const proposalRequest = state.pendingApproval && !proposalOf(state.pendingApproval) ? personOnlyView(state.pendingApproval, screens.now) : null;
   const layout = computeLayout({
     // One row short of the terminal on purpose; see `RESERVED_FRAME_ROW`.
     rows: usableRows(terminal.rows),
@@ -1929,7 +1937,7 @@ export function App({
         (state.pendingQuestion && screenQuestionLabel ? 1 : 0) +
         (proposalCard
           ? proposalCardRows(proposalCard, screens.now) -
-            approvalPromptRows(Object.keys(state.pendingApproval?.args ?? {}).length)
+            (state.pendingApproval ? approvalPromptRows(Object.keys(state.pendingApproval.args ?? {}).length) : 0)
           : proposalRequest
             ? delegationConfirmRows(proposalRequest) -
               approvalPromptRows(Object.keys(state.pendingApproval?.args ?? {}).length)
@@ -3205,10 +3213,9 @@ export function App({
    * request, and a refusal leaves the card open with the reason shown.
    */
   const answerProposal = useCallback(
-    (answer: ProposalAnswer) => {
-      const requestId = state.pendingApproval?.requestId;
-      if (!requestId) return;
-      const card = proposalOf(state.pendingApproval);
+    (entry: ApprovalEntry, answer: ProposalAnswer) => {
+      const requestId = entry.requestId;
+      const card = proposalOf(entry);
       void client
         .respondApproval(
           requestId,
@@ -3227,7 +3234,7 @@ export function App({
         })
         .catch((error: unknown) => dispatch({ type: "error", message: rpcErrorText(error) }));
     },
-    [client, state.pendingApproval],
+    [client],
   );
 
   const answerQuestion = useCallback(
@@ -3664,7 +3671,7 @@ export function App({
       ) : null}
 
       <ApprovalQueue
-        requests={state.approvalQueue}
+        requests={proposalEntry && proposalEntry.source === "queue" ? state.approvalQueue.filter((entry) => entry !== proposalEntry) : state.approvalQueue}
         onRespond={respondQueued}
         isActive={queueFocused && state.pendingApproval === null && state.pendingQuestion === null}
         onBlur={() => setQueueFocused(false)}
@@ -3674,15 +3681,15 @@ export function App({
 
       {state.pendingQuestion ? (
         <QuestionPrompt request={state.pendingQuestion} onAnswer={answerQuestion} label={screenQuestionLabel} refusal={openRefusal} />
-      ) : state.pendingApproval && proposalCard ? (
+      ) : proposalEntry && proposalCard ? (
         // A Jarvis proposal (M90): its facts, a picker and one key per button.
         <ProposalCard
-          key={state.pendingApproval.requestId}
+          key={proposalEntry.requestId}
           card={proposalCard}
           label={approvalLabel ?? "Jarvis"}
           width={contentWidth}
           now={screens.now}
-          onAnswer={answerProposal}
+          onAnswer={(answer) => answerProposal(proposalEntry, answer)}
         />
       ) : state.pendingApproval && proposalRequest ? (
         // A request only a person may answer (Jarvis's proposal, a tmux

@@ -15,7 +15,7 @@ vi.hoisted(() => {
 import { App } from "../src/app.js";
 import { fakeStdin, fakeStdout, screen, sleep, type } from "./tty.js";
 
-function fakeClient(caps: string[], answers: Record<string, any> = {}) {
+function fakeClient(caps: string[], answers: Record<string, any> = {}, queued: any[] = []) {
   let listeners: any = {};
   const calls: Array<{ method: string; params: any }> = [];
   const client: any = {
@@ -31,7 +31,7 @@ function fakeClient(caps: string[], answers: Record<string, any> = {}) {
     onQuestionRequest: (handler: any) => {
       client.askQuestion = handler;
     },
-    listApprovals: async () => ({ requests: [] }),
+    listApprovals: async () => ({ requests: queued }),
     checkUpdate: async () => ({ available: false, current: "0.2.111", latest: "0.2.111" }),
     prompt: async () => ({ turnId: "t" }),
     interrupt: async () => undefined,
@@ -207,6 +207,23 @@ describe("a proposal card in the approval prompt", () => {
     app.stdin.write("c");
     await sleep(300);
     expect(client.calls.find((c: any) => c.method === "approval.respond").params).toMatchObject({ decision: "allow" });
+    app.done();
+  });
+});
+
+describe("a proposal waiting in the shared queue", () => {
+  it("is drawn as a card once nothing else holds the prompt, and answered through approval.respond", async () => {
+    // Core raises a proposal unattended: no interactive approval.request, only the shared queue.
+    const client = fakeClient(["jarvis", "jarvisProposals"], {}, [proposalRequest()]);
+    const app = await mount(client);
+    await sleep(300);
+    const view = app.view();
+    expect(view).toContain("Show these projects to Jarvis?");
+    expect(view).not.toContain("Unattended approvals");
+    app.stdin.write("c");
+    await sleep(300);
+    const sent = client.calls.find((c: any) => c.method === "approval.respond");
+    expect(sent.params).toMatchObject({ requestId: "r-prop-1", decision: "allow", choices: [0] });
     app.done();
   });
 });
