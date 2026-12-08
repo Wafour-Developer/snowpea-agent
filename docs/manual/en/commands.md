@@ -428,6 +428,8 @@ The Jarvis and browser commands for logins, the agenda, the review loop and deci
 | `/jarvis decisions revoke <n>` | revoke record n |
 | `/jarvis decisions answers` | list Jarvis's recent direct answers you may correct |
 | `/jarvis decisions correct <n> <text>` | correct answer n. Your text goes to the agent as your words. |
+| `/jarvis orders` | list standing orders |
+| `/jarvis orders revoke <n>` | end standing order n. Its calls go back to you. |
 
 See [Saved logins](jarvis.md#saved-logins-beta), [Login hand-off](jarvis.md#login-hand-off-beta), [The agenda](jarvis.md#the-agenda-beta), [The review loop](jarvis.md#the-review-loop-beta) and [Decision records](jarvis.md#decision-records-and-remember-this-answer-beta).
 
