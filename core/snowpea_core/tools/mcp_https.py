@@ -42,9 +42,14 @@ def https_target(request_url: httpx2.URL, status: int, location: str | None) -> 
     return target
 
 
-def default_transport() -> httpx2.AsyncBaseTransport:
-    """The network transport under :class:`HttpsUpgrade` (a seam for tests)."""
-    return httpx2.AsyncHTTPTransport()
+def default_transport() -> httpx2.AsyncBaseTransport | None:
+    """A transport to put under :class:`HttpsUpgrade` instead of the client's own (a test seam).
+
+    ``None`` keeps the transports the client builds itself.  Those honour
+    ``HTTP(S)_PROXY`` / ``ALL_PROXY`` / ``NO_PROXY``, which an explicit
+    ``transport=`` argument would switch off.
+    """
+    return None
 
 
 class HttpsUpgrade(httpx2.AsyncBaseTransport):
@@ -52,7 +57,7 @@ class HttpsUpgrade(httpx2.AsyncBaseTransport):
 
     def __init__(self, name: str, inner: httpx2.AsyncBaseTransport | None = None) -> None:
         self.name = name
-        self.inner = inner or default_transport()
+        self.inner = inner or httpx2.AsyncHTTPTransport()
         #: ``(host, http path) -> https URL`` learned from a redirect.
         self.moved: dict[tuple[str, str], httpx2.URL] = {}
 
@@ -109,13 +114,22 @@ def client_factory(name: str) -> Any:
         kwargs: dict[str, Any] = {
             "timeout": timeout
             or httpx2.Timeout(MCP_DEFAULT_TIMEOUT, read=MCP_DEFAULT_SSE_READ_TIMEOUT),
-            "transport": HttpsUpgrade(name),
         }
+        base = default_transport()
+        if base is not None:
+            kwargs["transport"] = base
         if headers is not None:
             kwargs["headers"] = headers
         if auth is not None:
             kwargs["auth"] = auth
-        return httpx2.AsyncClient(**kwargs)
+        client = httpx2.AsyncClient(**kwargs)
+        # Wrap what the client built (its default transport and one per env proxy
+        # mount; ``None`` mounts are NO_PROXY hosts and use the default transport).
+        client._transport = HttpsUpgrade(name, client._transport)
+        for pattern, mounted in client._mounts.items():
+            if mounted is not None:
+                client._mounts[pattern] = HttpsUpgrade(name, mounted)
+        return client
 
     return factory
 
