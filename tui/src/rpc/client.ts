@@ -401,8 +401,17 @@ export class TuiClient {
     decision: ApprovalResponse["decision"],
     scope: ApprovalResponse["scope"],
     reason?: string,
+    /** A Jarvis proposal card's press (M90): the button and the picked rows. */
+    proposal?: { action?: string | null; choices?: number[] | null },
   ): Promise<unknown> {
-    return this.call("approval.respond", { requestId, decision, scope, reason });
+    return this.call("approval.respond", {
+      requestId,
+      decision,
+      scope,
+      reason,
+      ...(proposal?.action ? { action: proposal.action } : {}),
+      ...(proposal?.choices ? { choices: proposal.choices } : {}),
+    });
   }
 
   respondQuestion(

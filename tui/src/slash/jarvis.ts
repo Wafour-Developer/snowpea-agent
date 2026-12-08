@@ -28,10 +28,14 @@ export type JarvisCommand =
    * (`enabled: null`), or turn it on/off for this session or the one named.
    */
   | { kind: "share"; enabled: boolean | null; target: string | null }
+  /** Jarvis setup (M90 §2, `jarvisOnboarding`): run it again, review every step, or show where it stands. */
+  | { kind: "setup"; mode: "restart" | "all" | "status" }
+  /** The briefings, global and per project (M90 §6, `jarvisProjectBriefings`). */
+  | { kind: "briefing" }
   | { kind: "invalid"; usage: string };
 
 export const JARVIS_USAGE =
-  "/jarvis [on|off|status|back|sessions|waiting|open <n>|dismiss [n|all]|handback [n]|takeover [n] [minutes]|share [on|off] [session]]";
+  "/jarvis [on|off|status|back|sessions|waiting|open <n>|dismiss [n|all]|handback [n]|takeover [n] [minutes]|share [on|off] [session]|setup [status|all]|briefing]";
 
 export const JARVIS_ACTIONS: ReadonlyArray<{ action: string; summary: string }> = [
   { action: "on", summary: "Turn Jarvis mode on (beta): one session supervises the others." },
@@ -44,6 +48,8 @@ export const JARVIS_ACTIONS: ReadonlyArray<{ action: string; summary: string }> 
   { action: "dismiss", summary: "Dismiss Jarvis's notices: /jarvis dismiss [n|all]." },
   { action: "handback", summary: "Give this session back to Jarvis now." },
   { action: "takeover", summary: "Take this session back from Jarvis: /jarvis takeover [minutes]." },
+  { action: "setup", summary: "Run Jarvis setup again: /jarvis setup [status|all]." },
+  { action: "briefing", summary: "Show the briefings, per project too." },
   { action: "share", summary: "Share this session with Jarvis or not: /jarvis share [on|off] (off by default)." },
 ];
 
@@ -73,6 +79,13 @@ export function parseJarvisCommand(line: string): JarvisCommand | null {
         ? { kind: "dismiss", target: Number(rest[0]) }
         : { kind: "invalid", usage: JARVIS_USAGE };
     }
+    case "setup": {
+      if (rest.length === 0) return { kind: "setup", mode: "restart" };
+      if (rest.length === 1 && (rest[0] === "status" || rest[0] === "all")) return { kind: "setup", mode: rest[0] };
+      return { kind: "invalid", usage: JARVIS_USAGE };
+    }
+    case "briefing":
+      return rest.length === 0 ? { kind: "briefing" } : { kind: "invalid", usage: JARVIS_USAGE };
     case "share": {
       // `/jarvis share` shows it; `/jarvis share on|off [session]` switches it.
       if (rest.length === 0) return { kind: "share", enabled: null, target: null };

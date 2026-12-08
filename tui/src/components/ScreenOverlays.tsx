@@ -14,6 +14,8 @@ import { fit } from "../layout/fit.js";
 import { ApprovalPrompt } from "./ApprovalPrompt.js";
 import { ConfirmMenu } from "./ConfirmMenu.js";
 import { DelegationConfirm, delegationConfirmRows } from "./DelegationConfirm.js";
+import { ProposalCard } from "./ProposalCard.js";
+import { proposalCardRows, proposalOf } from "../state/proposal.js";
 import { EXTERNAL_NEW_ROWS, ExternalNewForm, ModelStep } from "./ExternalNewForm.js";
 import { say } from "../state/errors.js";
 import { cliLabel } from "../state/external.js";
@@ -54,6 +56,8 @@ export function screenOverlayRows(screens: JarvisScreens, width: number): number
       if (!item) return 0;
       if (item.kind === "question") return questionPromptRows(item.request as never, width) + 1;
       const request = item.request as ApprovalEntry;
+      const card = proposalOf(request);
+      if (card) return proposalCardRows(card, 0);
       const view = personOnlyView(request, 0);
       if (view) return delegationConfirmRows(view);
       return approvalPromptRows(Object.keys(request.args ?? {}).length);
@@ -206,6 +210,19 @@ export function ScreenOverlays({
     );
   }
   const request: ApprovalEntry = { ...(item.request as ApprovalEntry), source: "queue" };
+  const card = proposalOf(request);
+  if (card) {
+    return (
+      <ProposalCard
+        key={item.requestId}
+        card={card}
+        label={fit(item.label, Math.max(10, width - 12))}
+        width={width}
+        now={now}
+        onAnswer={(answer) => screens.answerProposal(item.requestId, answer)}
+      />
+    );
+  }
   const view = personOnlyView(request, now);
   if (view) {
     return (

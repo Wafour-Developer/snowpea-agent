@@ -48,6 +48,8 @@ import { ScreenOverlays, screenOverlayRows } from "./components/ScreenOverlays.j
 import { JarvisPanel } from "./components/JarvisPanel.js";
 import { ExternalTranscript, externalExtraRows } from "./components/ExternalTranscript.js";
 import { DelegationConfirm, delegationConfirmRows } from "./components/DelegationConfirm.js";
+import { ProposalCard } from "./components/ProposalCard.js";
+import { proposalCardRows, proposalOf, type ProposalAnswer } from "./state/proposal.js";
 import { SecurityScreen } from "./components/SecurityScreen.js";
 import { useSecurityScreen, type SecurityScreenHook } from "./hooks/useSecurityScreen.js";
 import { NOT_APPLIED_NOTE, securitySupported } from "./state/security.js";
@@ -1883,7 +1885,8 @@ export function App({
   const openRefusal = state.refusals[state.pendingQuestion?.requestId ?? state.pendingApproval?.requestId ?? ""];
   const approvalLabel = requestLabel(state.pendingApproval, screens.jarvis.rows, sessionId);
   const screenQuestionLabel = requestLabel(state.pendingQuestion, screens.jarvis.rows, sessionId);
-  const proposalRequest = state.pendingApproval ? personOnlyView(state.pendingApproval, screens.now) : null;
+  const proposalCard = proposalOf(state.pendingApproval);
+  const proposalRequest = state.pendingApproval && !proposalCard ? personOnlyView(state.pendingApproval, screens.now) : null;
   const layout = computeLayout({
     // One row short of the terminal on purpose; see `RESERVED_FRAME_ROW`.
     rows: usableRows(terminal.rows),
@@ -1924,10 +1927,13 @@ export function App({
         overlayRows +
         (openRefusal ? 2 : 0) +
         (state.pendingQuestion && screenQuestionLabel ? 1 : 0) +
-        (proposalRequest
-          ? delegationConfirmRows(proposalRequest) -
+        (proposalCard
+          ? proposalCardRows(proposalCard, screens.now) -
             approvalPromptRows(Object.keys(state.pendingApproval?.args ?? {}).length)
-          : 0),
+          : proposalRequest
+            ? delegationConfirmRows(proposalRequest) -
+              approvalPromptRows(Object.keys(state.pendingApproval?.args ?? {}).length)
+            : 0),
     }),
   });
   // How tall the open agent's window may be. Inline, the live region sits under
@@ -3192,6 +3198,38 @@ export function App({
     [changeMode, planThenAuto, state.mode, state.pendingApproval],
   );
 
+  /**
+   * A proposal card's press (M90). The card's `action` and picked rows ride
+   * `approval.respond`, which the interactive reply cannot carry, so this
+   * answers through the RPC and drops the local resolver: core settles the
+   * request, and a refusal leaves the card open with the reason shown.
+   */
+  const answerProposal = useCallback(
+    (answer: ProposalAnswer) => {
+      const requestId = state.pendingApproval?.requestId;
+      if (!requestId) return;
+      const card = proposalOf(state.pendingApproval);
+      void client
+        .respondApproval(
+          requestId,
+          answer.decision,
+          "once",
+          answer.decision === "deny" && answer.action !== "later" ? "declined by the person" : undefined,
+          { action: answer.action, choices: answer.choices },
+        )
+        .then(() => {
+          approvalResolvers.current.delete(requestId);
+          dispatch({ type: "approval/resolved", requestId });
+          if (answer.action === "open_window" && card?.secureLink) {
+            const where = card.secureLink.deepLink ?? card.secureLink.webPath;
+            if (where) dispatch({ type: "note", text: `Open ${where} on this PC to finish.` });
+          }
+        })
+        .catch((error: unknown) => dispatch({ type: "error", message: rpcErrorText(error) }));
+    },
+    [client, state.pendingApproval],
+  );
+
   const answerQuestion = useCallback(
     (answers: QuestionAnswerItem[]) => {
       const requestId = state.pendingQuestion?.requestId;
@@ -3636,6 +3674,16 @@ export function App({
 
       {state.pendingQuestion ? (
         <QuestionPrompt request={state.pendingQuestion} onAnswer={answerQuestion} label={screenQuestionLabel} refusal={openRefusal} />
+      ) : state.pendingApproval && proposalCard ? (
+        // A Jarvis proposal (M90): its facts, a picker and one key per button.
+        <ProposalCard
+          key={state.pendingApproval.requestId}
+          card={proposalCard}
+          label={approvalLabel ?? "Jarvis"}
+          width={contentWidth}
+          now={screens.now}
+          onAnswer={answerProposal}
+        />
       ) : state.pendingApproval && proposalRequest ? (
         // A request only a person may answer (Jarvis's proposal, a tmux
         // adoption): one key confirms or declines.

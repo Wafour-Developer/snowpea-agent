@@ -78,6 +78,7 @@ import {
   type WaitingItem,
 } from "../state/jarvis.js";
 import { parseExternalCommand, parseJarvisCommand } from "../slash/jarvis.js";
+import { briefingLines, hasOnboarding, hasProjectBriefings, onboardingLines, setupRequiresLine } from "../state/jarvis-setup.js";
 import {
   SHARED_MARK,
   hasSessionSwitch,
@@ -697,6 +698,38 @@ export function useJarvisScreens(deps: ScreensDeps) {
           if (jarvisRef.current.waiting.length === 0) showToast("nothing is waiting for you");
           else setUi({ kind: "answer", requestId: jarvisRef.current.waiting[0].requestId });
           break;
+        case "setup":
+          if (!hasOnboarding(client.serverCapabilities?.())) {
+            note(setupRequiresLine("setup"));
+            break;
+          }
+          if (command.mode === "status") {
+            void client
+              .call("jarvis.onboarding.get", {})
+              .then((result: any) => note(onboardingLines(result, Date.now()).join("\n")))
+              .catch((error: unknown) => note(`jarvis.onboarding.get failed: ${errorText(error)}`));
+          } else {
+            void client
+              .call("jarvis.onboarding.restart", command.mode === "all" ? { reviewAll: true } : {})
+              .then((result: any) =>
+                note([`Setup restarted${command.mode === "all" ? " (reviewing every step)" : ""}.`, ...onboardingLines(result, Date.now())].join("\n")),
+              )
+              .catch((error: unknown) => {
+                const code = rpcErrorFacts(error).code;
+                note(code === "jarvis_disabled" ? "Jarvis is off — /jarvis on" : `jarvis.onboarding.restart failed: ${errorText(error)}`);
+              });
+          }
+          break;
+        case "briefing":
+          if (!hasProjectBriefings(client.serverCapabilities?.())) {
+            note(setupRequiresLine("briefing"));
+            break;
+          }
+          void client
+            .call("jarvis.briefing.get", {})
+            .then((result: any) => note(briefingLines(result, Date.now()).join("\n")))
+            .catch((error: unknown) => note(`jarvis.briefing.get failed: ${errorText(error)}`));
+          break;
         case "share": {
           if (!switchSupport) {
             note("sharing one session with Jarvis needs a newer core — run /update");
@@ -780,6 +813,23 @@ export function useJarvisScreens(deps: ScreensDeps) {
       void refresh();
     },
     [refresh],
+  );
+
+  /** A proposal card's press from the waiting list (M90): the button and picked rows ride approval.respond. */
+  const answerProposal = useCallback(
+    (requestId: string, answer: { decision: ApprovalDecision; action: string | null; choices: number[] | null }) => {
+      void client
+        .respondApproval(
+          requestId,
+          answer.decision,
+          "once",
+          answer.decision === "deny" && answer.action !== "later" ? "declined by the person" : undefined,
+          { action: answer.action, choices: answer.choices },
+        )
+        .then(() => afterAnswer(requestId))
+        .catch((error: unknown) => note(`approval.respond failed: ${errorText(error)}`));
+    },
+    [afterAnswer, client, note],
   );
 
   const answerApproval = useCallback(
@@ -1438,6 +1488,7 @@ export function useJarvisScreens(deps: ScreensDeps) {
     openWaiting,
     waitingItem,
     answerApproval,
+    answerProposal,
     answerQuestion,
     pickerToggleAll,
     pickerMore,
