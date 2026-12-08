@@ -10106,16 +10106,16 @@ class JarvisPrecedentMatch(Payload):
     fingerprint: str | None = Field(
         default=None,
         description=(
-            "Question: hash of the normalised questions and option sets, and of each "
-            "option's description and preview (optionsDigest)."
+            "Question: hash of the headers and questions exactly as sent (no case, spacing or "
+            "Unicode folding) and of optionsDigest; an exact match compares it."
         ),
     )
     optionsDigest: str | None = Field(
         default=None,
         description=(
-            "Question: hash of what each option does besides its label (description, "
-            "preview, multi, allowOther, secret). A re-worded match (similar) needs it equal; "
-            "a record without it matches only exactly."
+            "Question: hash of every option exactly as sent (label, description, preview) "
+            "and the multi, allowOther and secret switches. A re-worded match (similar) "
+            "needs it equal; a record without it matches only exactly."
         ),
     )
     questions: list[str] | None = Field(

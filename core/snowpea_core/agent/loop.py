@@ -2119,13 +2119,13 @@ async def _flush_notices(session: Session, core: Core | None = None) -> int:
     if not session.pending_notices:
         return 0
     lines = _bounded_notice_lines(session.pending_notices)
-    if session.current_turn and any("<untrusted" in str(n) for n in session.pending_notices):
+    current = getattr(session, "current_turn", None)
+    if current and any("<untrusted" in str(n) for n in session.pending_notices):
         # M90 §18.11.3: a digest, a worker report or agent output folded into
         # this turn taints it (jarvis/taint.py reads the server's own fences).
         from snowpea_core.jarvis import taint
 
-        taint.note_text(session, "\n".join(map(str, session.pending_notices)),
-                        session.current_turn)
+        taint.note_text(session, "\n".join(map(str, session.pending_notices)), current)
     session.pending_notices.clear()
     noticed = getattr(session, "noticed_turns", None)
     if noticed is not None and session.current_turn:
@@ -2255,7 +2255,18 @@ async def _steer_queued_turns(core: Core, session: Session) -> int:
         # ``session.steer`` is an explicit request, so it ignores agent.busy.
         # Jarvis's ``session_steer`` queues ``(origin, text)`` (M19 WP4).
         item = session.rpc_steers.pop(0)
-        steer_origin, text = item if isinstance(item, tuple) else ("human", item)
+        steer_origin, text = (item[0], item[1]) if isinstance(item, tuple) else ("human", item)
+        # Round 2: Jarvis's steer carries ``(origin, text, precheck, who)``; it is
+        # rechecked here, right before it enters the running turn, and its caller
+        # joins the turn only once the check passed.
+        precheck = item[2] if isinstance(item, tuple) and len(item) > 2 else None
+        who = item[3] if isinstance(item, tuple) and len(item) > 3 else None
+        if precheck is not None and await _precheck_refusal(precheck) is not None:
+            log.info("dropped a steer into %s at insertion: it no longer qualifies",
+                     session.id)
+            continue
+        if who is not None and getattr(who, "kind", "none") != "none":
+            note_caller(session, session.current_turn or "", who)
         if await _inject_external_steer(
             core, session, f"steer:{uuid.uuid4().hex}", text, origin=steer_origin
         ):
@@ -2288,6 +2299,16 @@ async def _steer_queued_turns(core: Core, session: Session) -> int:
     session.queued_turns[:] = [q for q in session.queued_turns if q not in steered]
     for index, queued in enumerate(steered):
         remaining = len(steered) - index - 1
+        if queued.precheck is not None:
+            # Round 2: the same fail-closed recheck as a queued turn's start.
+            why = await _precheck_refusal(queued.precheck)
+            if why is not None:
+                log.info("dropped steer %s at insertion: %s", queued.turn_id, why)
+                await core.hub.emit_event(
+                    session.id, events.turn_dequeued(queued.turn_id, "dropped", remaining))
+                await core.hub.emit_event(session.id,
+                                          events.turn_done(queued.turn_id, "interrupted"))
+                continue
         # The running turn now carries this caller's words too (review 7, H-1).
         note_caller(session, session.current_turn or "", queued.who)
         if queued.origin != "schedule":
@@ -2453,10 +2474,20 @@ def _jarvis_turn_hidden(core: Core, session: Session) -> bool:
         return True
 
 
+async def _precheck_refusal(precheck: Any) -> str | None:
+    """A queued turn's or steer's recheck; any failure of the check itself refuses."""
+    try:
+        why = await precheck()
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        return f"could not be rechecked ({type(exc).__name__})"
+    return str(why) if why else None
+
+
 def _jarvis_wake_over_budget(core: Core, session: Session, queued: QueuedTurn) -> bool:
     """An automatic Jarvis wake queued before Jarvis's budget ran out (P4 review §8):
-    the allowance is checked again when it would start.  Fails open (a broken
-    budget never drops the person's or Jarvis's work), only for wake turns."""
+    the allowance is checked again when it would start, only for wake turns (the
+    person's turns never reach this check).  A check that raises drops the wake
+    (round 2: fail closed)."""
     if queued.reason != "jarvis-intake" or queued.initiator != "system":
         return False
     service = getattr(core, "jarvis", None)
@@ -2464,8 +2495,10 @@ def _jarvis_wake_over_budget(core: Core, session: Session, queued: QueuedTurn) -
         return False
     try:
         return bool(service.budget_exhausted())
-    except Exception:  # noqa: BLE001 - unknown: let it run
-        return False
+    except Exception:  # noqa: BLE001 - round 2: an automatic wake fails closed
+        log.warning("could not check Jarvis's budget for wake %s; dropped", queued.turn_id,
+                    exc_info=True)
+        return True
 
 
 async def _next_queued(core: Core, session: Session) -> QueuedTurn | None:
@@ -2491,10 +2524,7 @@ async def _next_queued(core: Core, session: Session) -> QueuedTurn | None:
             )
             continue
         if queued.precheck is not None:
-            try:
-                why = await queued.precheck()
-            except Exception as exc:  # noqa: BLE001 - fail closed
-                why = f"could not be rechecked ({type(exc).__name__})"
+            why = await _precheck_refusal(queued.precheck)
             if why:
                 log.info("dropped queued turn %s at its start: %s", queued.turn_id, why)
                 session.no_tools_turns.discard(queued.turn_id)

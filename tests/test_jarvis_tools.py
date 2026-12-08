@@ -500,7 +500,9 @@ async def test_steer_and_interrupt_and_create(http: aiohttp.ClientSession, tmp_p
             core, "session_steer", {"sessionId": worker.id, "text": "use sqlite"}, human=True
         )
         assert steer.ok and "steered" in steer.output
-        assert worker.rpc_steers == [("jarvis", "use sqlite")]
+        # M90 round 2: Jarvis's steer carries its recheck and its caller.
+        assert [item[:2] for item in worker.rpc_steers] == [("jarvis", "use sqlite")]
+        assert callable(worker.rpc_steers[0][2])
         stop = await _call(core, "session_interrupt", {"sessionId": worker.id}, human=True)
         assert stop.ok
         gate.set()

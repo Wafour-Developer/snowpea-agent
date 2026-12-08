@@ -1084,7 +1084,8 @@ async def _finish(state: str, code: str, iss: str | None = None) -> McpAuthorize
     except mcp_oauth.OAuthError as exc:
         await _auth_done(pending, False, str(exc))
         raise _auth_failed(name, exc) from None
-    mcp_oauth.TokenStore(core.paths.home).put(name, record)
+    # A sign-in: the account may differ (M90 round 2: the authorisation generation).
+    mcp_oauth.TokenStore(core.paths.home).put(name, record, fresh_sign_in=True)
     log.info("mcp server %s: signed in", name)
     state_after: McpState = "stopped"
     row = declared(core, pending.workdir).get(name)

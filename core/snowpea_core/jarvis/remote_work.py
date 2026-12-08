@@ -181,6 +181,32 @@ async def remote_session_read(
     return "\n".join(lines)
 
 
+def _remote_ceiling(service: JarvisService, ctx: Any, target: Target, what: str) -> None:
+    """``web.remote.maxMode`` of whoever is behind Jarvis, for work on a linked machine.
+
+    M90 round 2: the remote daemon cannot see the initiating login's ceiling, so it is
+    enforced here against the session's mode as just listed (``remote_target``
+    re-lists first).  A mode that is unknown, or not one this daemon knows, is never
+    taken as ``accept``: under a ceiling the prompt is refused.
+    """
+    from snowpea_core.jarvis.tools import Refused, _cause_for, cause
+    from snowpea_core.session import mode_guard
+
+    row = _cache(service).get_session(target.session_id)
+    mode = row.mode if row is not None else None
+    if mode in mode_guard.MODE_ORDER:
+        _cause_for(ctx, service, mode, what)
+        return
+    who = cause(ctx)
+    settings = getattr(service.core, "settings", None)
+    if mode_guard.above_remote_max(getattr(who, "kind", "none"), None, settings) is not None \
+            and mode_guard.remote_max(settings) != mode_guard.MODE_ORDER[-1]:
+        raise Refused(
+            f"{what}: the remote session's mode is unknown ({mode or 'not listed'}), and this "
+            f"turn was started from a remote sign-in limited to web.remote.maxMode "
+            f"{mode_guard.remote_max(settings)}; do it on this computer")
+
+
 async def remote_session_prompt(
     service: JarvisService,
     ctx: Any,
@@ -189,12 +215,10 @@ async def remote_session_prompt(
     when_busy: str | None,
 ) -> ToolResult:
     """``session.prompt`` on the remote machine, as Jarvis (marked with its prefix)."""
-    from snowpea_core.jarvis.tools import PROMPT_PREFIX, _access, _cause_for, _result
+    from snowpea_core.jarvis.tools import PROMPT_PREFIX, _access, _result
 
     assert target.machine_id and target.remote_id
-    row = _cache(service).get_session(target.session_id)
-    _cause_for(ctx, service, (row.mode if row is not None else None) or "accept",
-               "prompting a remote session")
+    _remote_ceiling(service, ctx, target, "prompting a remote session")
     params: dict[str, Any] = {"sessionId": target.remote_id, "text": PROMPT_PREFIX + text}
     if when_busy:
         params["whenBusy"] = when_busy
@@ -219,12 +243,10 @@ async def remote_session_prompt(
 async def remote_session_steer(
     service: JarvisService, ctx: Any, target: Target, text: str
 ) -> ToolResult:
-    from snowpea_core.jarvis.tools import PROMPT_PREFIX, _access, _cause_for, _result
+    from snowpea_core.jarvis.tools import PROMPT_PREFIX, _access, _result
 
     assert target.machine_id and target.remote_id
-    row = _cache(service).get_session(target.session_id)
-    _cause_for(ctx, service, (row.mode if row is not None else None) or "accept",
-               "steering a remote session")
+    _remote_ceiling(service, ctx, target, "steering a remote session")
     await _call(
         service,
         target.machine_id,

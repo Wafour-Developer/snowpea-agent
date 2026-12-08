@@ -84,6 +84,8 @@ async def agenda_add(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         await proposal_tools._propose(ctx, "mcp_probe", {
             "server": probe.server, "tool": probe.tool, "args": probe.args,
             "path": probe.path, "title": item.title,
+            # M90 round 2: the card is about this item's watch, in this generation.
+            "itemId": item.id, "generation": service.agenda.watch_generation(item.id),
         })
         said = (f"The probe waits until the person confirms reading {probe.server} (a card was "
                 "put to them); it does not run before.")

@@ -86,6 +86,10 @@ NOTES_PER_ROW = 3
 GIT_PROJECTS = 20
 #: How long the loop waits for its review turn to end.
 WAKE_WAIT_SEC = 1800.0
+#: After stopping a review that ran too long: how long its end is awaited before
+#: the tick record is written, and how long its tokens are still counted after.
+SETTLE_SEC = 30.0
+LATE_SETTLE_SEC = 3600.0
 #: A due item the review did not touch is checked again after this long.
 UNTOUCHED_DELAY = timedelta(hours=1)
 #: Untouched reminders before the person is told.
@@ -372,6 +376,10 @@ class JarvisLoop:
         self._run_caller: Any = None
         self._review: asyncio.Task[None] | None = None
         self._turn: _LoopTurn | None = None
+        #: Round 2: stopped review turns still being counted until they end.
+        self._late: set[asyncio.Task[None]] = set()
+        #: Round 2: the loop's share reserved by sync workers still running.
+        self._share_reserved = 0
         self._report_times: deque[float] = deque()
         #: Trigger keys of the running tick (given back when its wake fails).
         self._tick_keys: list[str] = []
@@ -492,7 +500,26 @@ class JarvisLoop:
         cap = int(self.service.core.settings.jarvis.budget.dailyTokens)
         if not cap:
             return False
-        return self.tokens_today() >= cap * float(self.settings().dailyTokenShare)
+        return (self.tokens_today() + self._share_reserved
+                >= cap * float(self.settings().dailyTokenShare))
+
+    def reserve_share(self, estimate: int) -> int | None:
+        """Round 2: reserve ``estimate`` of the loop's share for a sync worker; ``None``
+        when the share is used up.  :meth:`settle_share` gives it back."""
+        cap = int(self.service.core.settings.jarvis.budget.dailyTokens)
+        if not cap:
+            return 0
+        left = int(cap * float(self.settings().dailyTokenShare)) - self.tokens_today() \
+            - self._share_reserved
+        if left <= 0:
+            return None
+        held = max(1, min(int(estimate), left))
+        self._share_reserved += held
+        return held
+
+    def settle_share(self, reserved: int, used: int) -> None:
+        self._share_reserved = max(0, self._share_reserved - max(0, int(reserved)))
+        self.count_tokens(used)
 
     # -- person controls ----------------------------------------------------------
     def request_run(self, who: Any = None) -> tuple[bool, str | None]:
@@ -588,33 +615,42 @@ class JarvisLoop:
         if task is not None and not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        late = list(self._late)
+        for pending in late:
+            pending.cancel()  # each one unsubscribes and counts what it saw
+        if late:
+            await asyncio.gather(*late, return_exceptions=True)
         self._run_requested = False
 
-    async def interrupt_review(self) -> None:
-        """The review wake used ``maxTokensPerTick``: stop THAT turn only.
+    async def interrupt_review(self, turn_id: str | None = None) -> None:
+        """The review wake used ``maxTokensPerTick`` (or its time): stop THAT turn only.
 
         P4 review (§8): never the session-wide Stop, which also flushed the
-        turns queued behind it (the person's work among them).
+        turns queued behind it (the person's work among them).  Round 2: the
+        exact turn id is passed in, so a caller that already let go of
+        ``self._turn`` still stops the right turn.
         """
         session = self.service.session()
-        turn = self._turn
-        if session is None or turn is None or not turn.turn_id:
+        if turn_id is None:
+            turn = self._turn
+            turn_id = turn.turn_id if turn is not None else None
+        if session is None or not turn_id:
             return
-        if getattr(session, "current_turn", None) == turn.turn_id:
+        if getattr(session, "current_turn", None) == turn_id:
             session.interrupt.set()
             return
         queued = getattr(session, "queued_turns", None)
         if queued:
             from snowpea_core.session import events
 
-            kept = [q for q in queued if q.turn_id != turn.turn_id]
+            kept = [q for q in queued if q.turn_id != turn_id]
             if len(kept) != len(queued):
                 queued[:] = kept
                 with contextlib.suppress(Exception):
                     await self.service.core.hub.emit_event(
-                        session.id, events.turn_dequeued(turn.turn_id, "dropped", len(kept)))
+                        session.id, events.turn_dequeued(turn_id, "dropped", len(kept)))
                     await self.service.core.hub.emit_event(
-                        session.id, events.turn_done(turn.turn_id, "interrupted"))
+                        session.id, events.turn_done(turn_id, "interrupted"))
 
     # -- the tick ---------------------------------------------------------------
     def _jarvis_busy(self) -> bool:
@@ -806,17 +842,31 @@ class JarvisLoop:
         self, turn: _LoopTurn, started: datetime, due: list[AgendaItem], record: dict[str, Any]
     ) -> None:
         service = self.service
+        settled = True
         try:
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(turn.done.wait(), WAKE_WAIT_SEC)
+            if not turn.done.is_set():
+                # Round 2: stop exactly this turn while its listener still counts,
+                # and keep counting until it has really ended.
+                turn.truncated = True
+                await self.interrupt_review(turn.turn_id)
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(turn.done.wait(), SETTLE_SEC)
+                settled = turn.done.is_set()
         finally:
-            service.core.hub.unsubscribe(turn)
+            if settled:
+                service.core.hub.unsubscribe(turn)
             self._turn = None
-        if not turn.done.is_set():
-            turn.truncated = True
-            await self.interrupt_review()
-        self._add_tokens(turn.tokens)
-        record["tokens"] = turn.tokens
+        counted = turn.tokens
+        self._add_tokens(counted)
+        if not settled:
+            # Not ended yet: the listener stays until it does, and what the turn
+            # costs from here on is counted then.
+            late = asyncio.ensure_future(self._settle_late(turn, counted))
+            self._late.add(late)
+            late.add_done_callback(self._late.discard)
+        record["tokens"] = counted
         if turn.truncated:
             record["truncated"] = True
         failed = turn.reason == "error"
@@ -843,6 +893,18 @@ class JarvisLoop:
             await self._untouched(due, started, now)
         self._save()
         await self._ticked(record)
+
+    async def _settle_late(self, turn: _LoopTurn, counted: int) -> None:
+        """A review turn that outlived its stop: count its tokens until it ends."""
+        try:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(turn.done.wait(), LATE_SETTLE_SEC)
+        finally:
+            self.service.core.hub.unsubscribe(turn)
+            extra = turn.tokens - counted
+            if extra > 0:
+                self._add_tokens(extra)
+                self._save()
 
     async def _untouched(self, due: list[AgendaItem], started: datetime, now: datetime) -> None:
         """Due items the review did not touch: +1 h, and the person after three times."""

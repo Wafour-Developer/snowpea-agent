@@ -86,9 +86,28 @@ WAKE_REASON = "jarvis-intake"
 #: ``message.user.origin.kind`` of every wake Jarvis receives (stable; clients
 #: may render these as quiet lines).
 WAKE_ORIGIN_KIND = "system"
-#: Automatic wakes queued behind a running turn at most (P4 review §8); past it a
-#: wake is folded into one of them, whose taint becomes the stricter union.
+#: Automatic wakes queued behind a running turn at most, per caller (P4 review §8;
+#: round 2: scheduled hand-overs too, folded only with their own caller's); past
+#: it a wake is folded into one of them, whose taint becomes the stricter union.
 MAX_QUEUED_WAKES = 3
+#: Bytes all queued automatic wakes may hold together (round 2).  Past it, a wake
+#: becomes one counted line in a queued wake instead of its text.
+MAX_FOLDED_BYTES = 64_000
+#: How the counted line of left-out wakes starts (it is replaced as it grows).
+OVERFLOW_PREFIX = "[automatic notices left out here: "
+
+
+def _with_overflow(body: str) -> str:
+    """``body`` with its counted line of left-out wakes one higher (or a first one)."""
+    head, sep, last = body.rpartition("\n\n")
+    count = 0
+    if sep and last.startswith(OVERFLOW_PREFIX):
+        digits = last[len(OVERFLOW_PREFIX):].split(" ", 1)[0].rstrip(".")
+        count = int(digits) if digits.isdigit() else 0
+    else:
+        head = body
+    return (f"{head}\n\n{OVERFLOW_PREFIX}{count + 1} more (size limit). Read them with "
+            "session_list and session_read, and the reports in your folder (reports/).]")
 
 
 def _jarvis_own() -> Any:
@@ -785,14 +804,14 @@ class JarvisService:
 
             schedule_persist(self.core, session)
             return False
-        if busy and listener is None and who is None and self._fold_wake(session, text):
+        if busy and listener is None and not own and self._fold_wake(session, text, who):
             return True
         if listener is not None:
             self.core.hub.subscribe(listener, session.id)
         turn_id = self._start_wake(session, text, who=who, queue=busy)
-        if busy and listener is None and who is None and not own:
-            # Only an automatic wake nobody listens to may take later ones in (not
-            # one that runs for a caller, review §9, nor a review turn).
+        if busy and listener is None and not own:
+            # Only an automatic wake nobody listens to may take later ones in (not a
+            # review turn); one with a caller takes in only its own caller's (§9).
             foldable = getattr(self, "_foldable", set())
             live = {q.turn_id for q in getattr(session, "queued_turns", None) or []}
             self._foldable = (foldable & live) | {turn_id}
@@ -810,7 +829,7 @@ class JarvisService:
 
         return taint.text_taints(text) or (asks and taint.tainted(session))
 
-    def _fold_wake(self, session: Any, text: str) -> bool:
+    def _fold_wake(self, session: Any, text: str, who: Any = None) -> bool:
         """Fold ``text`` into an automatic wake of the same taint class still queued.
 
         M90 review H1/H2: the class is what the action gate decides on, so a fold
@@ -830,23 +849,34 @@ class JarvisService:
             return frozenset(read.agents)
 
         wanted = taint_class(text)
+        caller = who if who is not None else JARVIS_OWN
         queued = list(getattr(session, "queued_turns", None) or [])
         foldable = getattr(self, "_foldable", set())
-        candidates = [index for index in range(len(queued) - 1, -1, -1)
-                      if queued[index].reason == WAKE_REASON
-                      and queued[index].turn_id in foldable]
+        automatic = [index for index in range(len(queued) - 1, -1, -1)
+                     if queued[index].reason == WAKE_REASON
+                     and queued[index].turn_id in foldable]
+        # Round 2: a wake folds only into one that runs for the same caller (its
+        # ceiling), and the bytes of all automatic wakes together are bounded.
+        candidates = [index for index in automatic if queued[index].who == caller]
+        held = sum(len(queued[index].text.encode("utf-8", "replace")) for index in automatic)
+        over = held + len(text.encode("utf-8", "replace")) > MAX_FOLDED_BYTES
 
         def fold(index: int) -> bool:
             waiting = queued[index]
-            session.queued_turns[index] = replace(waiting, text=f"{waiting.text}\n\n{text}")
-            # The queued turn's taint becomes the union of both: never less strict.
+            if over:
+                body = _with_overflow(waiting.text)
+            else:
+                body = f"{waiting.text}\n\n{text}"
+            session.queued_turns[index] = replace(waiting, text=body)
+            # The queued turn's taint becomes the union of both: never less strict
+            # (a left-out wake's taint is kept too, though its text is not).
             taint.note_text(session, text, waiting.turn_id)
             return True
 
         for index in candidates:
             if taint_class(queued[index].text) == wanted:
                 return fold(index)
-        if len(candidates) >= MAX_QUEUED_WAKES:
+        if candidates and (over or len(candidates) >= MAX_QUEUED_WAKES):
             # The hard cap (P4 review §8): no further automatic turn is queued.  The
             # wake joins a content-class one if there is one (content blocks every
             # action already, so nothing changes for it); else the newest one, whose

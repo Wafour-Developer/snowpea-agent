@@ -118,7 +118,7 @@ OWNER_ARG = re.compile(
     r"repository|project|board|list|space|file|document|doc|sheet|spreadsheet|page|"
     r"database|mailbox|organization|org)[_-]?(id|ids|name|key)?$")
 #: The parts of a tool binding that must stay as confirmed.
-IDENTITY = ("config", "schema", "tag")
+IDENTITY = ("config", "schema", "tag", "account")
 _ADDRESS = re.compile(r"[^\s<>,;\"']+@[^\s<>,;\"']+")
 _ADDRESS_KEYS = frozenset({"email", "address", "name", "displayName", "display_name"})
 _ID = re.compile(r"^so-[0-9a-f]{12}$")
@@ -259,16 +259,44 @@ def binding_of(core: Any, server: str, tool: str) -> dict[str, Any] | None:
         return None
     managed = mcp_client.MANAGER.get(server)
     config = None
+    account = None
     if managed is not None:
         entry = managed.config
         config = _digest({"entry": entry.to_entry(), "source": entry.source,
                           "project": entry.project, "transport": entry.transport})
+        account = _account(core, managed)
     return {
         "config": config,
+        "account": account,
         "schema": _digest({"schema": registered.input_schema,
                            "description": registered.description}),
         "tag": mcp_client.permission_for(core, server, tool),
     }
+
+
+def _account(core: Any, managed: Any) -> str | None:
+    """The signed-in account an OAuth connector calls as (M90 round 2): the stored
+    principal and authorisation generation, and the live connection's own pin when
+    it differs (a sign-in it has not reconnected for).  None without OAuth."""
+    from snowpea_core.tools import mcp_oauth
+
+    entry = managed.config
+    if not entry.url or any(k.lower() == "authorization" for k in entry.headers):
+        return None
+    home = getattr(managed, "home_dir", None) or getattr(getattr(core, "paths", None),
+                                                          "home", None)
+    if home is None:
+        return None
+    try:
+        stored = mcp_oauth.identity(mcp_oauth.TokenStore(home).get(entry.name, entry.url))
+    except OSError:
+        return "unreadable"
+    if stored is None:
+        return None
+    pinned = getattr(getattr(managed, "_auth", None), "pinned", None)
+    if pinned is not None and tuple(pinned) != tuple(stored):
+        return "reconnecting"
+    return _digest(list(stored))
 
 
 def same_binding(confirmed: Any, current: Any) -> bool:
@@ -333,12 +361,32 @@ def tool_spec(core: Any, server: str, tool: str,
                 f"{tool} reaches people; the order must limit its recipient argument (to, "
                 "recipients …) to the person's own addresses (personAddresses)")
         require += bound
-    for parent, child in _schema_fields(schema):
-        if parent and RECIPIENT_ARG.search(child) and parent in rules \
-                and rules[parent].equals is None and rules[parent].oneOf is None:
+        required = schema.get("required") if isinstance(schema.get("required"), list) else []
+        needed_refs = [key for key in names if REFERENCE_ARG.search(key) and key in required]
+        if needed_refs:
             raise OrderError(
-                f"{parent}.{child} names who the call reaches; fix {parent!r} with equals or "
-                "leave it out of the order")
+                f"{tool} needs {needed_refs[0]!r}, an existing message or draft whose recipients "
+                "an order cannot resolve; it needs a proposal each time")
+    # M90 round 2: only shapes this guard can see through.  A recipient below the top
+    # level cannot be held to the person's addresses (constraints are per top-level
+    # argument), a combinator or reference hides what an argument may hold, and a
+    # default on a recipient, owner or reference decides without the call saying so.
+    why = _unsupported_shape(tool, props)
+    if why is not None:
+        raise OrderError(why)
+    for parent, child in _schema_fields(schema):
+        if parent and RECIPIENT_ARG.search(child):
+            raise OrderError(
+                f"{parent}.{child} names who the call reaches below the top level, where an "
+                f"order cannot limit it to the person's addresses; {tool} needs a proposal "
+                "each time")
+    for key, rule in rules.items():
+        for value in ([rule.equals] if rule.equals is not None else []) + list(rule.oneOf or []):
+            hidden = [k for k, _v in _arg_pairs(value) if RECIPIENT_ARG.search(k)]
+            if hidden:
+                raise OrderError(
+                    f"the fixed value of {key!r} names recipients ({hidden[0]!r}); an order "
+                    "reaches only the person, through a personAddresses argument")
     for key in names:
         if not OWNER_ARG.match(key) or key not in rules or RECIPIENT_ARG.search(key):
             continue
@@ -348,6 +396,60 @@ def tool_spec(core: Any, server: str, tool: str,
         require.append(key)
     binding = binding_of(core, server, tool) or {}
     return {**binding, "reach": reach, "require": sorted(set(require))}
+
+
+_COMBINATORS = ("$ref", "anyOf", "oneOf", "allOf", "not", "if", "then", "else",
+                "patternProperties", "dependentSchemas", "$dynamicRef")
+
+
+def _unsupported_shape(tool: str, props: dict[str, Any]) -> str | None:
+    """Why ``tool``'s argument schema is beyond what an order can check, or ``None``."""
+
+    def walk(name: str, sub: Any, depth: int) -> str | None:
+        if not isinstance(sub, dict):
+            return None
+        if depth > 6:
+            return f"{name!r} nests too deep for an order to check"
+        hidden = [key for key in _COMBINATORS if key in sub]
+        if hidden:
+            return (f"{name!r} uses {hidden[0]}, so what it may hold cannot be checked; "
+                    f"{tool} needs a proposal each time")
+        leaf = name.rsplit(".", 1)[-1]
+        if "default" in sub and (RECIPIENT_ARG.search(leaf) or OWNER_ARG.match(leaf)
+                                 or REFERENCE_ARG.search(leaf)):
+            return (f"{name!r} has a default the call does not show (who or what it reaches); "
+                    f"{tool} needs a proposal each time")
+        for child, inner in (sub.get("properties") or {}).items():
+            found = walk(f"{name}.{child}", inner, depth + 1)
+            if found:
+                return found
+        for key in ("items", "additionalProperties"):
+            found = walk(name, sub.get(key), depth + 1)
+            if found:
+                return found
+        return None
+
+    for name, sub in props.items():
+        found = walk(str(name), sub, 0)
+        if found:
+            return found
+    return None
+
+
+def item_refusal(service: Any, item_id: str | None) -> str | None:
+    """Why an order may not act for agenda item ``item_id`` now, or ``None`` (M90 round 2:
+    checked before the worker starts and again at every guarded write)."""
+    if not item_id:
+        return None
+    try:
+        item = service.agenda.get(item_id, actor="jarvis")
+    except Exception:  # noqa: BLE001 - missing or hidden: the same to Jarvis
+        return f"the agenda item {item_id} this order serves is gone or hidden"
+    if item.status in ("done", "dropped"):
+        return f"the agenda item {item_id} is {item.status}, no longer open"
+    if not item.actionable or item.paused:
+        return f"the agenda item {item_id} is not open for action (paused or not actionable)"
+    return None
 
 
 def check(order: JarvisStandingOrder, tool: str, args: Any, *, addresses: list[str],
@@ -820,6 +922,13 @@ def guarded_tool(core: Any, order_id: str, server: str, tool: str) -> Tool | Non
         if paying is not None:  # hard-denied: not even the person allows it here
             _ledger(service, order_id, server, tool, "refused", paying)
             return ToolResult(ok=False, error=paying)
+        # M90 round 2: the item the order serves must still be open, visible and
+        # actionable at every write, not only when the worker started.
+        bound = book.get(order_id)
+        gone = item_refusal(service, bound.itemId if bound is not None else None)
+        if gone is not None:
+            _ledger(service, order_id, server, tool, "refused", gone)
+            return ToolResult(ok=False, error=f"{gone}; the order no longer writes for it")
         seen = binding_of(core, server, tool)
         order, why = book.take_use(order_id, tool, call_args,
                                    addresses=list(core.settings.jarvis.person.addresses),
@@ -839,6 +948,10 @@ def guarded_tool(core: Any, order_id: str, server: str, tool: str) -> Tool | Non
             by = "person"
             # The person allowed this call for the tool as it was: it must still be so.
             current = _registered(core, server, tool)
+            gone = item_refusal(service, bound.itemId if bound is not None else None)
+            if gone is not None:
+                _ledger(service, order_id, server, tool, "refused", gone)
+                return ToolResult(ok=False, error=f"{gone}; nothing was called")
             if current is None or binding_of(core, server, tool) != seen:
                 _ledger(service, order_id, server, tool, "refused", "changed while waiting")
                 return ToolResult(ok=False, error=f"{server}/{tool} changed while the person "
@@ -923,6 +1036,7 @@ __all__ = [
     "book_of",
     "check",
     "guarded_tool",
+    "item_refusal",
     "payment_refusal",
     "profile_tools",
     "run_order_worker",

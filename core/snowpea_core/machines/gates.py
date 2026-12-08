@@ -410,6 +410,8 @@ PROXY_PARAM_CLASSIFICATION: dict[str, dict[str, str]] = {
     "session.resume": {
         "afterSeq": "harmless",
         "coalesce": "harmless",
+        # resumeLimit: only how many of the newest events come back (read-only).
+        "limit": "harmless",
         "locale": "harmless",
         "machine": "harmless",
         "sessionId": "harmless",
@@ -487,6 +489,9 @@ PROXY_PARAM_CLASSIFICATION: dict[str, dict[str, str]] = {
     "session.close": {"sessionId": "harmless"},
     "session.events": {
         "afterSeq": "harmless",
+        # Paging back from a bounded resume (eventsBefore): read-only, like afterSeq.
+        "beforeSeq": "harmless",
+        "coalesce": "harmless",
         "limit": "harmless",
         "sessionId": "harmless",
     },

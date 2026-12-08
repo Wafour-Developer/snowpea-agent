@@ -152,11 +152,44 @@ def _prepare(service: JarvisService, args: dict[str, Any]) -> Draft:
     if probe.server in confirmed_servers(service):
         raise ProposalRefused(f"the person already confirmed probes of {probe.server}")
     title = " ".join(str(args.get("title") or "").split())[:160]
-    change = {
+    change: dict[str, Any] = {
         "server": probe.server, "tool": probe.tool,
         "args": json.loads(json.dumps(probe.args)), "title": title,
     }
+    if args.get("itemId"):
+        try:
+            generation = int(args.get("generation") or 0)
+        except (TypeError, ValueError) as exc:
+            raise ProposalRefused("generation is the watch's generation number") from exc
+        change["itemId"] = str(args["itemId"])[:80]
+        change["generation"] = generation
     return Draft(target=probe.server, change=change)
+
+
+def _card_refusal(service: JarvisService, change: dict[str, Any]) -> str | None:
+    """Why a consent card no longer describes its item's watch (M90 round 2), or ``None``.
+
+    The card was raised for one watch generation of one item: the same probe (server,
+    tool, arguments) on an item that may still act.  Any edit of the watch since (even
+    back to the same condition) makes it another watch, and the card confirms nothing."""
+    item_id = change.get("itemId")
+    if not item_id:
+        return None
+    store = service.agenda
+    try:
+        item = store.get(str(item_id), actor="jarvis")
+    except AgendaNotFound:
+        return "the item the card was raised for is gone or hidden"
+    if store.watch_generation(item.id) != int(change.get("generation") or -1):
+        return "the item's watch changed since the card was raised"
+    try:
+        cond = watch_spec.parse(item.watch)
+    except watch_spec.WatchError:
+        return "the item's watch is no longer a probe"
+    if not isinstance(cond, watch_spec.ProbeWatch) or (cond.server, cond.tool, cond.args) != (
+            change.get("server"), change.get("tool"), change.get("args") or {}):
+        return "the item's watch is no longer the probe the card showed"
+    return probe_eligible(item)
 
 
 def _render(change: dict[str, Any], locale: str) -> Rendered:
@@ -192,6 +225,9 @@ def _render(change: dict[str, Any], locale: str) -> Rendered:
 async def _apply(service: JarvisService, change: dict[str, Any], _choices: list[int] | None,
                  _action: str | None, _caller: Any) -> str:
     server = str(change["server"])
+    stale = _card_refusal(service, change)
+    if stale is not None:
+        raise RuntimeError(f"{stale}; nothing was allowed")
     known = confirmed_servers(service) | {server}
     service.agenda.state_set(SERVERS_KEY, sorted(known))
     return f"read probes of {server} are allowed"
@@ -291,6 +327,9 @@ class Watches:
         confirmed = confirmed_servers(service)
         waiting: dict[str, tuple[AgendaItem, watch_spec.ProbeWatch]] = {}
         ready: list[tuple[AgendaItem, watch_spec.ProbeWatch]] = []
+        #: M90 round 2: the generation of each watch as collected; a result is written,
+        #: and a call made, only while it is still that generation.
+        gens: dict[str, int] = {}
         for item in service.agenda.watched():
             try:
                 cond = watch_spec.parse(item.watch)
@@ -298,6 +337,7 @@ class Watches:
                 continue
             if not isinstance(cond, watch_spec.ProbeWatch):
                 continue
+            gens[item.id] = service.agenda.watch_generation(item.id)
             if probe_eligible(item) is not None:
                 continue  # never called, never proposed (§6)
             if needs_confirmation(item, service.agenda) and cond.server not in confirmed:
@@ -309,7 +349,7 @@ class Watches:
                 continue
             ready.append((item, cond))
         for server, (item, cond) in waiting.items():
-            await self._ask(server, item, cond)
+            await self._ask(server, item, cond, gens[item.id])
         ready.sort(key=lambda pair: (
             str(watch_spec.state_of(pair[0].watch or {}).get("checkedAt") or ""), pair[0].id))
         batch = ready[:limit]
@@ -321,7 +361,7 @@ class Watches:
             async with gate:
                 # Re-read right before the call: the person may have changed or
                 # removed the watch, or closed the item, while others ran (§6).
-                if not self._still_eligible(pair[0]):
+                if not self._still_eligible(pair[0], gens[pair[0].id]):
                     return ("skipped", None)
                 return await self._probe(pair[1])
 
@@ -334,10 +374,10 @@ class Watches:
             if result[0] == "skipped":
                 continue
             report.probed += 1
-            self._record(item, result, now, report)
+            self._record(item, result, now, report, gens[item.id])
         return report
 
-    def _still_eligible(self, item: AgendaItem) -> bool:
+    def _still_eligible(self, item: AgendaItem, generation: int) -> bool:
         from snowpea_core.jarvis.agenda import watch_key
 
         try:
@@ -345,6 +385,8 @@ class Watches:
         except AgendaNotFound:
             return False
         if watch_key(fresh.watch) != watch_key(item.watch) or probe_eligible(fresh) is not None:
+            return False
+        if self.service.agenda.watch_generation(item.id) != generation:
             return False
         try:
             cond = watch_spec.parse(fresh.watch)
@@ -380,7 +422,7 @@ class Watches:
         return ("ok", _hash(text))
 
     def _record(self, item: AgendaItem, result: tuple[str, str | None], now: datetime,
-                report: WatchReport) -> None:
+                report: WatchReport, generation: int) -> None:
         store = self.service.agenda
         watch = item.watch or {}
         state = watch_spec.state_of(watch)
@@ -399,14 +441,16 @@ class Watches:
                 note, due = f"watch: the probe failed ({result[1]})", True
             state["failed"] = True
         # Written back only onto the same watch: one the person replaced or removed
-        # during the call stays as the person left it (§6).
+        # during the call stays as the person left it (§6), and a watch removed and set
+        # again (a new generation, M90 round 2) never takes an older call's result.
         if store.watch_touch(item.id, watch={**watch, "state": state}, note=note, due=due,
-                             expect=watch) is None:
+                             expect=watch, expect_generation=generation) is None:
             return
         if due:
             report.changed.append(item.id)
 
-    async def _ask(self, server: str, item: AgendaItem, cond: watch_spec.ProbeWatch) -> None:
+    async def _ask(self, server: str, item: AgendaItem, cond: watch_spec.ProbeWatch,
+                   generation: int) -> None:
         """Put the one-press confirmation of ``server`` to the person (at most every 6 h)."""
         service = self.service
         mono = service.clock.monotonic()
@@ -416,12 +460,15 @@ class Watches:
         session = service.session()
         if session is None or probe_eligible(item) is not None:
             return  # a tainted or narrowed item never raises the consent card (§6)
+        if service.agenda.watch_generation(item.id) != generation:
+            return  # the watch changed since it was read: ask on the next tick
         self._asked[server] = mono
         desk = proposals.desk_of(service)
         with contextlib.suppress(ProposalRefused):
             await desk.propose(session, "mcp_probe", {
                 "server": cond.server, "tool": cond.tool, "args": cond.args,
                 "path": cond.path, "title": item.title,
+                "itemId": item.id, "generation": generation,
             })
 
 

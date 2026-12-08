@@ -82,6 +82,9 @@ class ChatMessage:
     #: message; later turns and compaction see a placeholder, never its text
     #: (``jarvis/taint.py``).  Never sent on the wire.
     untrusted: str | None = None
+    #: The turn ``untrusted`` was recorded in (round 2): only that very turn sees
+    #: the text.  ``replace()`` in every history rewrite keeps both fields.
+    untrusted_turn: str | None = None
 
 
 #: What a sensitive message's content becomes outside the running turn.
