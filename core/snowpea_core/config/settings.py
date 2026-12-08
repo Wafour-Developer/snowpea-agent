@@ -1087,6 +1087,14 @@ class JarvisNotifySettings(_Model):
     messenger: bool = True
 
 
+class JarvisProposalsSettings(_Model):
+    """Jarvis's proposals (M90 §2.4, §3): changes it asks the person to confirm."""
+
+    #: Jarvis may propose on its own (in a wake, outside the person's own turn),
+    #: within the rate limits.  Off: only while handling the person's request.
+    proactive: bool = True
+
+
 class JarvisSettings(_Model):
     """Jarvis mode (M19, beta, 1.53.0): one supervising session per daemon.
 
@@ -1119,6 +1127,8 @@ class JarvisSettings(_Model):
     budget: JarvisBudgetSettings = Field(default_factory=JarvisBudgetSettings)
     messenger: JarvisMessengerSettings = Field(default_factory=JarvisMessengerSettings)
     notify: JarvisNotifySettings = Field(default_factory=JarvisNotifySettings)
+    #: M90 §3: proposals (jarvis/proposals.py).
+    proposals: JarvisProposalsSettings = Field(default_factory=JarvisProposalsSettings)
     external: JarvisExternalSettings = Field(default_factory=JarvisExternalSettings)
 
     @field_validator("folder")

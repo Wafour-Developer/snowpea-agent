@@ -2609,6 +2609,129 @@ class ApprovalRemember(Payload):
     )
 
 
+#: Kinds of Jarvis proposal (M90 §3.1, capability jarvisProposals).  The server
+#: renders a card for each; a client that does not know a kind draws the
+#: generic card from ApprovalProposal's title, lines, note, options and actions.
+ProposalKind = Literal[
+    "preset_connect",
+    "project_expose",
+    "briefing",
+    "browser_login",
+    "onboarding_notify",
+    "browser_private_host",
+]
+
+#: The buttons a proposal card may carry besides confirm/decline (M90 §3.1).
+ProposalActionId = Literal[
+    "confirm", "decline", "later", "open_window", "open_remote"
+]
+
+
+class ProposalAction(Payload):
+    """One button of a proposal card (M90 §3.1)."""
+
+    id: ProposalActionId = Field(
+        description=(
+            "'confirm' (approval.respond decision 'allow'), 'decline' (decision 'deny'), "
+            "'later' (decision 'deny' with action 'later': not a decline, the proposal may "
+            "come back), 'open_window' / 'open_remote' (decision 'allow' with that action; "
+            "the browser login hand-off, P3)."
+        )
+    )
+    label: str = Field(description="Button text, server-written in ApprovalProposal.locale.")
+    personOnly: bool = Field(
+        description=(
+            "True for a confirm-like action (only a person: the bound person on a messenger); "
+            "false for decline and later, which anyone who sees the card may press."
+        )
+    )
+
+
+class ProposalOption(Payload):
+    """One row of a proposal's picker (M90 §3.1); approval.respond choices index these."""
+
+    label: str = Field(description="Server-written row text.")
+    detail: str | None = Field(default=None, description="A second, smaller line.")
+    picked: bool = Field(
+        default=True,
+        description="Picked when the card opens; a confirm without choices takes these.",
+    )
+
+
+class SecureLink(Payload):
+    """Where a secret or a sign-in is entered: never in a chat (M90 §3.1)."""
+
+    kind: Literal["settings", "remoteView"] = Field(
+        description="'settings': a settings page; 'remoteView': the login hand-off view (P3)."
+    )
+    deepLink: str | None = Field(
+        default=None, description="Desktop deep link, e.g. snowpea://settings/jarvis/connect/google."
+    )
+    webPath: str | None = Field(
+        default=None,
+        description=(
+            "Web path, e.g. /web/#/settings/jarvis/connect/google; a client prefixes its own "
+            "origin (the tunnel URL for a remote login)."
+        ),
+    )
+    localOnly: bool = Field(
+        default=False, description="The step can only be finished at the PC."
+    )
+
+
+class ApprovalProposal(Payload):
+    """A Jarvis proposal's card (M90 §3.1, capability jarvisProposals).
+
+    Every proposal is a person-only approval: only a person confirms it, and the
+    server then does exactly what the card shows (the picked rows).  ``title``,
+    ``lines`` and ``options`` are written by the server from validated arguments;
+    ``note`` is Jarvis's own words, to be shown quoted and labelled as Jarvis's
+    and never rendered as markup.
+    """
+
+    id: str = Field(description="The proposal's id (jarvis.proposal.list), 'pp-…'.")
+    kind: ProposalKind = Field(description="What the proposal changes.")
+    title: str = Field(description="Server-written heading, in locale.")
+    lines: list[str] = Field(
+        default_factory=list, description="Server-written facts: what changes, where."
+    )
+    note: str | None = Field(
+        default=None,
+        description=(
+            "Jarvis's own words (at most 300 characters): show as 'Jarvis says: …', quoted, "
+            "never as markup."
+        ),
+    )
+    options: list[ProposalOption] | None = Field(
+        default=None,
+        description=(
+            "A picker: confirm applies the rows given by approval.respond choices (indexes "
+            "into this list), or the picked ones when choices is left out. Null: no picker."
+        ),
+    )
+    actions: list[ProposalAction] = Field(
+        default_factory=list, description="The card's buttons, in order."
+    )
+    secureLink: SecureLink | None = Field(
+        default=None, description="Where secrets are entered; never in a chat."
+    )
+    localOnly: bool = Field(
+        default=False,
+        description=(
+            "Only a person at this machine confirms it (an app, the TUI or the local web "
+            "page): a remote web login and a messenger may decline or press 'later' only "
+            "(jarvis_person_only, details.reason 'local_only')."
+        ),
+    )
+    locale: str = Field(default="en", description="The language of title, lines and labels.")
+    expiresAt: str = Field(
+        description=(
+            "When it lapses unanswered (UTC ISO; 24 h after it was made). An expired proposal "
+            "is neither declined nor confirmed."
+        )
+    )
+
+
 class ApprovalRequest(Payload):
     """A tool call waiting for a human decision."""
 
@@ -2808,6 +2931,14 @@ class ApprovalRequest(Payload):
             "Null otherwise."
         ),
     )
+    proposal: ApprovalProposal | None = Field(
+        default=None,
+        description=(
+            "M90 (jarvisProposals): the request is a Jarvis proposal (tool 'proposal', "
+            "personOnly true); draw its card from this. A client that does not know it shows "
+            "the generic person-only card, which still confirms or declines it. Null otherwise."
+        ),
+    )
 
 
 class ApprovalAskParams(Payload):
@@ -2956,6 +3087,25 @@ class ApprovalRespondParams(Payload):
             "1.56.0, with reauth: when the grant ends (UTC ISO). It may only shorten the "
             "proposal; a remote grant ends within 24 h whatever is given (default: 24 h, or "
             "the proposal's expiry when sooner)."
+        ),
+    )
+    choices: list[int] | None = Field(
+        default=None,
+        description=(
+            "M90 (jarvisProposals), a proposal with a picker, decision 'allow': the rows to "
+            "apply (0-based indexes into ApprovalProposal.options, at least one). Left out: "
+            "the rows picked when the card opened. Refused (invalid_params) on a request "
+            "without a picker, with a deny, or out of range."
+        ),
+    )
+    action: ProposalActionId | None = Field(
+        default=None,
+        description=(
+            "M90 (jarvisProposals): which of the card's ApprovalProposal.actions was pressed "
+            "when it is not plain confirm/decline: 'later' (with decision 'deny'), "
+            "'open_window' / 'open_remote' (with decision 'allow', person only). Refused "
+            "(invalid_params) on a request without a proposal or for an action the card "
+            "does not offer."
         ),
     )
 
@@ -7914,6 +8064,13 @@ class ApprovalResolvedNotification(Payload):
             "outcome 'withdrawn'."
         ),
     )
+    action: ProposalActionId | None = Field(
+        default=None,
+        description=(
+            "M90 (jarvisProposals): the proposal card's action that settled it ('later', "
+            "'open_window', 'open_remote'); null for a plain confirm or decline."
+        ),
+    )
 
 
 class ApprovalRespondResult(Ok):
@@ -12482,6 +12639,75 @@ class GuidelinesChangedNotification(Payload):
 
 
 # --------------------------------------------------------------------------
+# Jarvis proposals (M90 §3, capability jarvisProposals)
+# --------------------------------------------------------------------------
+
+#: Where a proposal stands.  ``open``: waiting for the person; ``confirmed``:
+#: the server applied it; ``declined``; ``later`` (the person pressed "later":
+#: not a decline); ``expired`` (24 h unanswered: neither declined nor confirmed);
+#: ``cancelled`` (Jarvis mode went off, or the daemon stopped, while it was open);
+#: ``failed`` (confirmed, but applying it failed: ``error`` says why).
+ProposalState = Literal[
+    "open", "confirmed", "declined", "later", "expired", "cancelled", "failed"
+]
+
+
+class JarvisProposal(Payload):
+    """One proposal as $SNOWPEA_HOME/jarvis/proposals.jsonl records it (M90 §3.1)."""
+
+    id: str = Field(description="'pp-…'; ApprovalProposal.id.")
+    kind: ProposalKind = Field(description="What it changes.")
+    target: str = Field(
+        description="What it changes, as the rate limits key it (e.g. 'notify', a project root)."
+    )
+    state: ProposalState = Field(description="Where it stands now.")
+    title: str = Field(description="The card's heading.")
+    requestId: str | None = Field(
+        default=None, description="The approval request carrying the card while it is open."
+    )
+    createdAt: str = Field(description="When Jarvis made it (UTC ISO).")
+    expiresAt: str = Field(description="When it lapses unanswered (UTC ISO).")
+    at: str = Field(description="When the state last changed (UTC ISO).")
+    by: str | None = Field(
+        default=None,
+        description=(
+            "Who settled it: the answering surface ('telegram', 'desktop', …), 'system' for "
+            "an expiry or a cancel. Null while open."
+        ),
+    )
+    proactive: bool = Field(
+        default=False,
+        description="Made outside the person's own turn (a wake): the proactive rate limits apply.",
+    )
+    choices: list[int] | None = Field(
+        default=None, description="The picker rows the person confirmed (confirmed only)."
+    )
+    action: ProposalActionId | None = Field(
+        default=None, description="The card's action that settled it, if not plain confirm/decline."
+    )
+    error: str | None = Field(default=None, description="With 'failed': why.")
+
+
+class JarvisProposalListParams(Payload):
+    state: ProposalState | None = Field(
+        default=None, description="Only proposals in this state; all when left out."
+    )
+    limit: int = Field(default=100, ge=1, le=1000, description="Most proposals, newest first.")
+
+
+class JarvisProposalListResult(Payload):
+    proposals: list[JarvisProposal] = Field(
+        default_factory=list, description="Newest first (from proposals.jsonl)."
+    )
+
+
+class JarvisProposalChangedNotification(Payload):
+    """``jarvis.proposal.changed``: a proposal was made or settled (person-only event)."""
+
+    proposal: JarvisProposal = Field(description="The proposal as it stands now.")
+
+
+# --------------------------------------------------------------------------
 # registries
 # --------------------------------------------------------------------------
 
@@ -13904,6 +14130,17 @@ METHODS: dict[str, RpcMethod] = {
             ),
         ),
         _m(
+            "jarvis.proposal.list",
+            JarvisProposalListParams,
+            JarvisProposalListResult,
+            (
+                "Jarvis proposals (M90 §3, capability jarvisProposals): the history from "
+                "$SNOWPEA_HOME/jarvis/proposals.jsonl, newest first. An open one is answered "
+                "through its approval (approval.respond on requestId). People only; a remote "
+                "web login may read it."
+            ),
+        ),
+        _m(
             "security.presets.list",
             SecurityPresetsListParams,
             SecurityPresetsListResult,
@@ -14247,6 +14484,8 @@ EVENTS: dict[str, type[BaseModel]] = {
     # M90 §17 (globalGuidelines): $SNOWPEA_HOME/AGENTS.md changed (a save, or an
     # editor outside snowpea, noticed within seconds); daemon-wide.
     "guidelines.changed": GuidelinesChangedNotification,
+    # M90 §3 (jarvisProposals): a proposal was made or settled; person-only.
+    "jarvis.proposal.changed": JarvisProposalChangedNotification,
 }
 
 CAPABILITIES: list[str] = [
@@ -14509,6 +14748,10 @@ CAPABILITIES: list[str] = [
     # M90 §17: guidelines.get / guidelines.set, guidelines.changed, settings
     # agent.globalGuidelines / agent.globalGuidelinesMaxChars, error guidelines_stale.
     "globalGuidelines",
+    # M90 §3 (P2): ApprovalRequest.proposal, approval.respond {choices, action},
+    # ApprovalResolvedNotification.action, jarvis.proposal.list,
+    # jarvis.proposal.changed, settings jarvis.proposals.proactive.
+    "jarvisProposals",
 ]
 
 #: M19 capabilities (1.53.0) declared with the contract but not advertised in
@@ -14517,6 +14760,13 @@ CAPABILITIES: list[str] = [
 #: ``not_implemented`` until then.
 PENDING_CAPABILITIES: dict[str, str] = {
     # M37 (1.73.0): each moves into CAPABILITIES when its work package lands.
+    # M90 P2 skeleton: each moves into CAPABILITIES when its work package lands.
+    "jarvisOnboarding": "M90 WP2: jarvis.onboarding.get/restart/set, "
+                        "jarvis.onboarding.changed, the onboarding_* tools (§2)",
+    "jarvisProjectExposure": "M90 WP4: hidden project names, the project_expose proposal, "
+                             "jarvis.project.expose, jarvis/exposure.json (§5)",
+    "jarvisProjectBriefings": "M90 WP5: per-project briefings, jarvis.briefing.get/set "
+                              "{project}, the briefing proposal (§6)",
 }
 
 #: ``models.categories`` slots core routes by (1.33.0): ``fast`` and
@@ -14800,6 +15050,8 @@ IMPLEMENTED_METHODS: frozenset[str] = frozenset(
         # M90 §17 (capability globalGuidelines)
         "guidelines.get",
         "guidelines.set",
+        # M90 §3 (capability jarvisProposals)
+        "jarvis.proposal.list",
     }
 )
 

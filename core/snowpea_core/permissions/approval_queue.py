@@ -72,6 +72,7 @@ from snowpea_core.server.errors import RpcError
 from snowpea_core.server.protocol import (
     ApprovalBlocked,
     ApprovalJobRef,
+    ApprovalProposal,
     ApprovalRemember,
     ApprovalRequest,
     ExternalRef,
@@ -471,6 +472,13 @@ class Decision:
     #: Who answered, for the audit line of a blocked call put to the person
     #: (:func:`_answer_audit`); ``None`` when nobody answered.
     audit: dict[str, Any] | None = None
+    #: M90: a proposal's picker rows the person confirmed (``approval.respond
+    #: choices``, checked against the card), or the card's picked rows when an
+    #: allow named none; ``None`` for every other request.
+    choices: list[int] | None = None
+    #: M90: the proposal card's action that answered it (``later``,
+    #: ``open_window``, ``open_remote``); ``None`` for a plain answer.
+    action: str | None = None
 
     @property
     def allowed(self) -> bool:
@@ -897,6 +905,9 @@ class ApprovalQueue:
         external: ExternalRef | None = None,
         host_tool: bool = False,
         external_terminal: dict[str, Any] | None = None,
+        proposal: ApprovalProposal | None = None,
+        announce_status: bool = True,
+        request_id: str | None = None,
     ) -> Decision:
         """Ask for permission to run ``tool``; block until answered or denied.
 
@@ -911,6 +922,12 @@ class ApprovalQueue:
         ``host_tool``: the caller dispatches ``tool`` to the session's connected
         host (:func:`~snowpea_core.tools.host_tools.runs_on_host`), so the
         security check judges it as the agent loop did.
+        ``proposal`` (M90): the request is a Jarvis proposal card
+        (:mod:`snowpea_core.jarvis.proposals`); an answer may then carry
+        ``choices`` and ``action``.  ``announce_status`` false: the asking
+        session's status is not changed (a proposal outlives Jarvis's turn).
+        ``request_id``: the id to use (a fresh ``ap-…`` when not given), so a
+        caller that records the request knows it before anyone answers.
         """
         # The security lists first (1.54.0); a call they cannot check is the
         # person's alone.  A blocked call (0.2.94, owner decision 2026-11-18) is
@@ -1011,8 +1028,10 @@ class ApprovalQueue:
             timeout = max(1, int(job_ref["timeoutSec"]))
         else:
             timeout = self.timeout_sec
+        if request_id is None or request_id in self._pending:
+            request_id = f"ap-{uuid.uuid4().hex[:12]}"
         request = ApprovalRequest(
-            requestId=f"ap-{uuid.uuid4().hex[:12]}",
+            requestId=request_id,
             sessionId=session.id,
             tool=escape_text(tool) if escaped else tool,
             args=escape_text(args) if escaped else args,
@@ -1044,6 +1063,7 @@ class ApprovalQueue:
             if blocked_ask else None,
             job=ApprovalJobRef(id=str(job_ref["id"]), title=job_ref.get("title"))
             if job_ref is not None else None,
+            proposal=proposal,
         )
         if self.router is not None:
             try:
@@ -1073,7 +1093,8 @@ class ApprovalQueue:
         )
         self._pending[request.requestId] = entry
         asked_at = asyncio.get_running_loop().time()
-        await self._announce_status(session.id, "awaiting_approval", entry.host)
+        if announce_status:
+            await self._announce_status(session.id, "awaiting_approval", entry.host)
         if origin is not None:
             entry.task = asyncio.ensure_future(self._ask_origin(entry))
         else:
@@ -1098,7 +1119,7 @@ class ApprovalQueue:
                 entry.task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await entry.task
-        if not self.count(session.id):
+        if announce_status and not self.count(session.id):
             await self._announce_status(session.id, "running", entry.host)
         decision = guard_scope(request, decision, entry.workdir)
         if decision.decision == "allow" and getattr(security, "scripts", ()):
@@ -1407,6 +1428,8 @@ class ApprovalQueue:
         reauth: str | None = None,
         grant_expires_at: str | None = None,
         person_confirm: str | None = None,
+        choices: list[int] | None = None,
+        action: str | None = None,
     ) -> Decision | None:
         """Resolve a pending request (``approval.respond``).
 
@@ -1415,10 +1438,13 @@ class ApprovalQueue:
         and this call changed nothing.  ``reauth`` / ``grant_expires_at``
         (1.56.0): a remote web login allowing Jarvis's ``delegation_set``
         proposal (:func:`_remote_grant_answer`); ignored otherwise, never kept.
+        ``choices`` / ``action`` (M90): a proposal card's picked rows and pressed
+        action, checked against the card (:func:`proposal_answer`).
         """
         entry = self._pending.get(request_id)
         if entry is None:
             raise RpcError(errors.NOT_FOUND, f"no pending approval {request_id}")
+        choices, action = proposal_answer(entry.request, decision, choices, action)
         if conn is not None:
             # A browser or connector answers its own sessions' requests; another
             # session's only for its person; a person-only one never (review 3).
@@ -1484,6 +1510,8 @@ class ApprovalQueue:
             grant_expires_at=grant_expires,
             line_ok=line_ok,
             audit=_answer_audit(conn, by, person_confirm),
+            choices=choices,
+            action=action,
         )
         entry.future.set_result(answer)
         # The scope that will apply (``guard_scope`` runs the same rules again
@@ -1546,6 +1574,8 @@ class ApprovalQueue:
                 # "once" says so; null for a deny.
                 "scope": decision.scope if decision.allowed else None,
             }
+            if decision.action:
+                resolved["action"] = decision.action  # M90: a proposal card's action
             await self.hub.notify("approval.resolved", resolved, exclude=notify_exclude)
             await self._tell_observers("approval.resolved", dict(resolved))
 
@@ -1781,11 +1811,81 @@ def _person_answer(
             raise RpcError(errors.JARVIS_PERSON_ONLY,
                            i18n.text("remote_blocked", conn=conn),
                            {"reason": "remote_blocked"})
+    if request.proposal is not None:
+        # M90 §3: a Jarvis proposal.  A local-only kind is confirmed by a person
+        # at this machine only (a remote web login or a chat may decline it).
+        # Otherwise it is not a delegation grant: the bound person of a chat
+        # confirms it whatever jarvis.messenger.allowGrants says.
+        if request.proposal.localOnly and (
+                caller.kind == "messenger" or caller.remote
+                or connection_kind(conn) == "remote_login"):
+            from snowpea_core.util import i18n
+
+            raise RpcError(errors.JARVIS_PERSON_ONLY,
+                           i18n.text("proposal_local_only", conn=conn),
+                           {"reason": "local_only"})
+        refusal = person_refusal(caller, settings, guarded=False, grant=False)
+        if refusal is not None:
+            raise RpcError(errors.JARVIS_PERSON_ONLY,
+                           f"only a person may confirm this: {refusal}")
+        return caller
     allow = (request.args or {}).get("allow") if isinstance(request.args, dict) else None
     refusal = person_refusal(caller, settings, guarded=bool(allow))
     if refusal is not None:
         raise RpcError(errors.JARVIS_PERSON_ONLY, f"only a person may answer this: {refusal}")
     return caller
+
+
+def proposal_answer(
+    request: ApprovalRequest, decision: str, choices: list[int] | None, action: str | None,
+) -> tuple[list[int] | None, str | None]:
+    """M90: check an answer's ``choices`` and ``action`` against the request's card.
+
+    Returns them as they apply: an allow of a card with a picker names its rows
+    (the card's picked ones when it gave none); ``action`` ``confirm`` /
+    ``decline`` is the plain answer (``None``).  Refuses (``invalid_params``)
+    either on a request that is no proposal, an action the card does not offer
+    or that does not go with the decision (a person-only action is an allow;
+    ``later`` is a deny), choices with a deny or on a card without a picker,
+    rows out of range or repeated, and an allow that picks no row.
+    """
+    proposal = request.proposal
+    if proposal is None:
+        if choices is not None or action is not None:
+            raise RpcError(errors.INVALID_PARAMS,
+                           "choices and action answer a Jarvis proposal only")
+        return None, None
+    allowed = decision == "allow"
+    if action is not None:
+        offered = {item.id: item for item in proposal.actions}
+        if action not in offered:
+            raise RpcError(errors.INVALID_PARAMS,
+                           f"this proposal has no {action!r} action")
+        if action == "confirm" and not allowed or action == "decline" and allowed:
+            raise RpcError(errors.INVALID_PARAMS,
+                           f"action {action!r} does not go with decision {decision!r}")
+        if action not in ("confirm", "decline") and offered[action].personOnly != allowed:
+            want = "allow" if offered[action].personOnly else "deny"
+            raise RpcError(errors.INVALID_PARAMS,
+                           f"action {action!r} is answered with decision {want!r}")
+        if action in ("confirm", "decline"):
+            action = None
+    options = proposal.options or []
+    if choices is not None:
+        if not options:
+            raise RpcError(errors.INVALID_PARAMS, "this proposal has nothing to pick")
+        if not allowed:
+            raise RpcError(errors.INVALID_PARAMS, "choices go with decision 'allow'")
+        if len(set(choices)) != len(choices) or any(
+                not isinstance(i, int) or isinstance(i, bool) or not 0 <= i < len(options)
+                for i in choices):
+            raise RpcError(errors.INVALID_PARAMS,
+                           f"choices are distinct rows 0-{len(options) - 1}")
+    elif allowed and options:
+        choices = [i for i, option in enumerate(options) if option.picked]
+    if allowed and options and not choices:
+        raise RpcError(errors.INVALID_PARAMS, "pick at least one row, or decline")
+    return (sorted(choices) if choices is not None else None), action
 
 
 __all__ = [

@@ -222,6 +222,9 @@ class JarvisService:
         self.engine.switch_listeners.append(self._on_switch)
         self.hooks = Hooks()
         self.hooks.tools.append(_assistant_tools)
+        self.hooks.tools.append(_proposal_tools)
+        #: M90 §3: the proposal desk (jarvis/proposals.py), made on first use.
+        self.proposals: Any = None
         self.projects = ProjectBook(core, self.home / "projects.json")
         self.escalations = EscalationBook(self.home / "escalations.json")
         self.intake: Intake | None = None
@@ -543,6 +546,10 @@ class JarvisService:
         if self.intake is not None:
             self.intake.detach()
         self.running = False
+        # M90 §3: open proposals are withdrawn (their cards close; nothing changes).
+        desk = getattr(self, "proposals", None)
+        if desk is not None:
+            await desk.cancel_all()
         if getattr(self.core.approvals, "router", None) == self.route_approval:
             self.core.approvals.router = None
         if getattr(self.core.questions, "router", None) == self.route_question:
@@ -1808,6 +1815,13 @@ def _assistant_tools(service: JarvisService) -> list[Any]:
     from snowpea_core.jarvis import assist_tools
 
     return assist_tools.factory(service)
+
+
+def _proposal_tools(service: JarvisService) -> list[Any]:
+    """The proposal tools (M90 §3.2), built when the Jarvis session's tools are."""
+    from snowpea_core.jarvis import proposal_tools
+
+    return proposal_tools.factory(service)
 
 
 def service_of(core: Core) -> JarvisService:

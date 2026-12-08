@@ -150,6 +150,9 @@ async def test_tools_exist_only_on_the_jarvis_session(tmp_path: Path) -> None:
             "schedule_update",
             "schedule_remove",
             "schedule_run",
+            # M90 §3.2: proposals (hooks.tools)
+            "notify_propose",
+            "proposal_list",
             # terminal sessions (1.73.0, hooks.tools)
             "terminal_list",
             "terminal_read",

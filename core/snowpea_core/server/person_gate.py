@@ -253,6 +253,8 @@ PERSON_METHODS: dict[str, bool] = {
     # them (a remote web login too); only a local person replaces them.
     "guidelines.get": False,
     "guidelines.set": True,
+    # M90 §3: people read Jarvis's proposal history (a remote web login too).
+    "jarvis.proposal.list": False,
     # Remote web access (1.54.0): who may reach this machine from elsewhere and
     # with what — a local person's only (a remote login may not widen its own door).
     "web.remote.status": True,

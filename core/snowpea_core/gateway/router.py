@@ -41,6 +41,7 @@ from snowpea_core.config.paths import utc_now
 from snowpea_core.gateway.activity import TurnActivity
 from snowpea_core.gateway.base import (
     DEFAULT_MAX_MESSAGE_CHARS,
+    PROPOSAL_OPS,
     QUESTION_DONE,
     QUESTION_OTHER,
     Button,
@@ -48,6 +49,7 @@ from snowpea_core.gateway.base import (
     InboundMessage,
     PlatformAdapter,
     parse_approval_callback,
+    parse_proposal_callback,
     parse_question_callback,
     question_buttons,
     question_text,
@@ -473,10 +475,16 @@ class GatewayConnection:
         request_id = str(request.get("requestId", ""))
         if not request_id or request.get("route") in ROUTED_AWAY:
             return
+        proposal = isinstance(request.get("proposal"), dict)
+        if proposal and self.routed and not self.in_private_chat():
+            # M90 G5: a Jarvis proposal (it may name hidden projects) is shown in
+            # the person's private chat only; the router's share path posts it there.
+            return
         self.asked.add(request_id)
-        # Nothing is being worked on while the person decides, so the typing
-        # hint would be claiming otherwise.
-        self.activity.pause()
+        if not proposal:
+            # Nothing is being worked on while the person decides, so the typing
+            # hint would be claiming otherwise.  (A proposal holds no turn.)
+            self.activity.pause()
         text, buttons = self.router.jarvis.approval_message(dict(request))
         await self.router.send(self.binding, self.channel_id, text, buttons=buttons)
 
@@ -490,7 +498,8 @@ class GatewayConnection:
         await self.router.send(
             self.binding,
             self.channel_id,
-            f"approval {request_id}: {params.get('decision')} (by {params.get('by')})",
+            f"approval {request_id}: {params.get('action') or params.get('decision')} "
+            f"(by {params.get('by')})",
         )
 
     async def _question_pending(self, params: dict[str, Any]) -> None:
@@ -587,6 +596,9 @@ class GatewayRouter:
         #: chat's own connection so a shared batch never collides with the
         #: chat's own session's.
         self._shared: dict[tuple[str, str, str], GatewayConnection] = {}
+        #: M90 G5: the picker rows toggled on a proposal card, per
+        #: ``(binding, channel, requestId)``; dropped when the request resolves.
+        self._proposal_picks: dict[tuple[str, str, str], set[int]] = {}
         #: The chat each binding's approver last wrote from.
         self._last_chat: dict[str, str] = {}
         #: The private chat (DM) each binding's approver last wrote from: the
@@ -1055,6 +1067,10 @@ class GatewayRouter:
         if callback is not None:
             await self._handle_approval(binding, message, *callback)
             return
+        pressed = parse_proposal_callback(message.callback_data)
+        if pressed is not None:
+            await self._handle_proposal(binding, message, *pressed)
+            return
         question = parse_question_callback(message.callback_data)
         if question is not None:
             await self._handle_question_button(binding, message, *question)
@@ -1148,6 +1164,87 @@ class GatewayRouter:
                 )
         except Exception as exc:  # noqa: BLE001 - already answered or gone
             log.info("approval %s from %s was not applied: %s", request_id, by, exc)
+
+    async def _handle_proposal(
+        self, binding: Binding, message: InboundMessage, request_id: str, op: str
+    ) -> None:
+        """A Jarvis proposal card's button (M90 G5).
+
+        Only the bound person picks rows and confirms (an allow); anyone who
+        sees the card may decline or press later, which changes nothing.  The
+        card must have been shown in this chat.  A confirm sends the rows
+        toggled on here as ``choices``; the core checks them against the card
+        and applies exactly those.
+        """
+        adapter = self._adapters.get(binding.id)
+
+        async def ack(text: str) -> None:
+            if adapter is not None and message.callback_id:
+                with contextlib.suppress(AttributeError, Exception):
+                    await adapter.acknowledge(message.callback_id, text)  # type: ignore[attr-defined]
+
+        request = self.core.approvals.get(request_id) if self.core is not None else None
+        if request is None or request.proposal is None:
+            await ack("이 제안은 이미 끝났습니다 / this proposal is closed")
+            return
+        if not self._shown(binding, message.channel_id, request_id):
+            log.warning("ignoring proposal %s on binding %s: not shown in this chat",
+                        request_id, binding.id)
+            await ack("this proposal was not shown here")
+            return
+        bound = bool(binding.user_id) and str(message.user_id) == str(binding.user_id)
+        key = (binding.id, message.channel_id, request_id)
+        options = request.proposal.options or []
+        picks = self._proposal_picks.setdefault(
+            key, {i for i, option in enumerate(options) if option.picked})
+        if op.startswith("t"):
+            row = int(op[1:])
+            if not bound:
+                await ack("not your proposal")
+                return
+            if not 0 <= row < len(options) or request.proposal.localOnly:
+                return
+            picks.symmetric_difference_update({row})
+            text, buttons = self.jarvis.approval_message(
+                request.model_dump(mode="json"), picked=picks)
+            note = ("✓ " + ", ".join(str(i + 1) for i in sorted(picks))) if picks else "—"
+            update = getattr(adapter, "update_buttons", None)
+            if update is not None:
+                try:
+                    if await update(message, buttons, note):
+                        return
+                except Exception as exc:  # noqa: BLE001 - fall back to a new message
+                    log.info("gateway %s could not redraw buttons: %s", binding.id, exc)
+            await ack(note)
+            await self.send(binding, message.channel_id, text, buttons=buttons)
+            return
+        decision, action = PROPOSAL_OPS[op]
+        if decision == "allow" and not bound:
+            log.warning("ignoring a confirm of proposal %s from %s:%s on binding %s",
+                        request_id, binding.platform, message.user_id, binding.id)
+            await ack("only the bound person can confirm / 연결된 사람만 확인할 수 있습니다")
+            return
+        if self.core is None:
+            return
+        choices = sorted(picks) if decision == "allow" and options else None
+        await ack(action or decision)
+        by = f"gateway:{binding.platform}:{message.user_id}"
+        try:
+            await self.core.approvals.respond(
+                request_id, decision, "once", by=by, choices=choices, action=action)
+        except RpcError as exc:
+            log.info("proposal %s from %s was not applied: %s", request_id, by, exc)
+            if exc.code in (errors.JARVIS_PERSON_ONLY, errors.INVALID_PARAMS):
+                await self.send(binding, message.channel_id, exc.message)
+        except Exception as exc:  # noqa: BLE001 - already answered or gone
+            log.info("proposal %s from %s was not applied: %s", request_id, by, exc)
+
+    def _shown(self, binding: Binding, channel_id: str, request_id: str) -> bool:
+        """The approval was posted in this chat (its own session's, or shared to it)."""
+        own = self._conns.get((binding.id, channel_id))
+        return (own is not None and request_id in own.asked) or (
+            (binding.id, channel_id, request_id) in self._shared
+        )
 
     def _person_only(self, request_id: str) -> bool:
         """The pending approval is a person-only proposal (Jarvis's ``delegation_set``)."""
@@ -1554,11 +1651,14 @@ class GatewayRouter:
         request_id = str(params.get("requestId") or "")
         by = str(params.get("by") or "")
         self.jarvis.resolved(request_id)
+        for key in [key for key in self._proposal_picks if key[2] == request_id]:
+            self._proposal_picks.pop(key, None)
         for key in [key for key in self._shared if key[2] == request_id]:
             shared = self._shared.pop(key)
             binding = shared.binding
             if method == "approval.resolved":
-                text = f"{shared.label}\napproval {request_id}: {params.get('decision')} (by {by})"
+                outcome = params.get("action") or params.get("decision")  # M90: 'later'
+                text = f"{shared.label}\napproval {request_id}: {outcome} (by {by})"
             elif by.startswith(f"gateway:{binding.platform}:"):
                 continue  # answered right here; the last button press says so
             else:

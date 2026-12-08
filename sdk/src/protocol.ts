@@ -412,6 +412,54 @@ export interface ApprovalListResult {
     paths?: string[] | null;
     /** True on a request only a person may answer (1.53.0): Jarvis's delegation_set proposal (tool 'delegation_set', args {scope, target, level, allow, expiresAt, note}, from the Jarvis session). Answered with approval.respond {decision, scope: 'once'}: 'allow' only from a person's connection (else jarvis_person_only); 'deny' from anyone who sees it. 1.61.0: also a blocked call put to the person (blocked); a local browser 0.4.0+ may allow a security ask (blocked or reason set) of its own session with actor 'person' and personConfirm 'window' (capability browserPersonApprovals). */
     personOnly?: boolean | null;
+    /** M90 (jarvisProposals): the request is a Jarvis proposal (tool 'proposal', personOnly true); draw its card from this. A client that does not know it shows the generic person-only card, which still confirms or declines it. Null otherwise. */
+    proposal?: {
+      /** The card's buttons, in order. */
+      actions?: ({
+        /** 'confirm' (approval.respond decision 'allow'), 'decline' (decision 'deny'), 'later' (decision 'deny' with action 'later': not a decline, the proposal may come back), 'open_window' / 'open_remote' (decision 'allow' with that action; the browser login hand-off, P3). */
+        id: "confirm" | "decline" | "later" | "open_window" | "open_remote";
+        /** Button text, server-written in ApprovalProposal.locale. */
+        label: string;
+        /** True for a confirm-like action (only a person: the bound person on a messenger); false for decline and later, which anyone who sees the card may press. */
+        personOnly: boolean;
+      })[];
+      /** When it lapses unanswered (UTC ISO; 24 h after it was made). An expired proposal is neither declined nor confirmed. */
+      expiresAt: string;
+      /** The proposal's id (jarvis.proposal.list), 'pp-…'. */
+      id: string;
+      /** What the proposal changes. */
+      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+      /** Server-written facts: what changes, where. */
+      lines?: string[];
+      /** Only a person at this machine confirms it (an app, the TUI or the local web page): a remote web login and a messenger may decline or press 'later' only (jarvis_person_only, details.reason 'local_only'). */
+      localOnly?: boolean;
+      /** The language of title, lines and labels. */
+      locale?: string;
+      /** Jarvis's own words (at most 300 characters): show as 'Jarvis says: …', quoted, never as markup. */
+      note?: string | null;
+      /** A picker: confirm applies the rows given by approval.respond choices (indexes into this list), or the picked ones when choices is left out. Null: no picker. */
+      options?: ({
+        /** A second, smaller line. */
+        detail?: string | null;
+        /** Server-written row text. */
+        label: string;
+        /** Picked when the card opens; a confirm without choices takes these. */
+        picked?: boolean;
+      })[] | null;
+      /** Where secrets are entered; never in a chat. */
+      secureLink?: {
+        /** Desktop deep link, e.g. snowpea://settings/jarvis/connect/google. */
+        deepLink?: string | null;
+        /** 'settings': a settings page; 'remoteView': the login hand-off view (P3). */
+        kind: "settings" | "remoteView";
+        /** The step can only be finished at the PC. */
+        localOnly?: boolean;
+        /** Web path, e.g. /web/#/settings/jarvis/connect/google; a client prefixes its own origin (the tunnel URL for a remote login). */
+        webPath?: string | null;
+      } | null;
+      /** Server-written heading, in locale. */
+      title: string;
+    } | null;
     /** Why core put this request to the person whatever the mode (1.54.0): 'cannot be checked against your block list' when the security lists are set and part of the call cannot be seen (a program only the shell knows, eval of a variable, a pipe into a shell, a path only the shell knows). Such a request is personOnly, routed to the person, never cached or remembered. Null otherwise. 1.55.0 (security review 6) adds two values: 'acts on snowpea's own controls' (the line runs snowpea's own CLI or code, or changes snowpea's own hooks, plugins, skills, commands or agents: asked in every mode, whatever the lists and settings say) and 'cannot tell what this code changes' (only code the check cannot resolve is in the way; security.unknownCode: 'allow' switches this one off). note carries the sentence for the person. */
     reason?: string | null;
     /** Why a call is asked by what it touches (1.30.0): 'config' (snowpea settings), 'secret' (a credential or key file), 'outside_project' (a write outside the session's project). 1.61.0, with blocked: 'blocked_command' (a command on the block list, the person's own patterns included), 'blocked_path' (a protected path) or 'blocked_control' (snowpea's own control files or the security lists themselves). Null for an ordinary ask. */
@@ -529,6 +577,54 @@ export interface ApprovalRequestParams {
   paths?: string[] | null;
   /** True on a request only a person may answer (1.53.0): Jarvis's delegation_set proposal (tool 'delegation_set', args {scope, target, level, allow, expiresAt, note}, from the Jarvis session). Answered with approval.respond {decision, scope: 'once'}: 'allow' only from a person's connection (else jarvis_person_only); 'deny' from anyone who sees it. 1.61.0: also a blocked call put to the person (blocked); a local browser 0.4.0+ may allow a security ask (blocked or reason set) of its own session with actor 'person' and personConfirm 'window' (capability browserPersonApprovals). */
   personOnly?: boolean | null;
+  /** M90 (jarvisProposals): the request is a Jarvis proposal (tool 'proposal', personOnly true); draw its card from this. A client that does not know it shows the generic person-only card, which still confirms or declines it. Null otherwise. */
+  proposal?: {
+    /** The card's buttons, in order. */
+    actions?: ({
+      /** 'confirm' (approval.respond decision 'allow'), 'decline' (decision 'deny'), 'later' (decision 'deny' with action 'later': not a decline, the proposal may come back), 'open_window' / 'open_remote' (decision 'allow' with that action; the browser login hand-off, P3). */
+      id: "confirm" | "decline" | "later" | "open_window" | "open_remote";
+      /** Button text, server-written in ApprovalProposal.locale. */
+      label: string;
+      /** True for a confirm-like action (only a person: the bound person on a messenger); false for decline and later, which anyone who sees the card may press. */
+      personOnly: boolean;
+    })[];
+    /** When it lapses unanswered (UTC ISO; 24 h after it was made). An expired proposal is neither declined nor confirmed. */
+    expiresAt: string;
+    /** The proposal's id (jarvis.proposal.list), 'pp-…'. */
+    id: string;
+    /** What the proposal changes. */
+    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+    /** Server-written facts: what changes, where. */
+    lines?: string[];
+    /** Only a person at this machine confirms it (an app, the TUI or the local web page): a remote web login and a messenger may decline or press 'later' only (jarvis_person_only, details.reason 'local_only'). */
+    localOnly?: boolean;
+    /** The language of title, lines and labels. */
+    locale?: string;
+    /** Jarvis's own words (at most 300 characters): show as 'Jarvis says: …', quoted, never as markup. */
+    note?: string | null;
+    /** A picker: confirm applies the rows given by approval.respond choices (indexes into this list), or the picked ones when choices is left out. Null: no picker. */
+    options?: ({
+      /** A second, smaller line. */
+      detail?: string | null;
+      /** Server-written row text. */
+      label: string;
+      /** Picked when the card opens; a confirm without choices takes these. */
+      picked?: boolean;
+    })[] | null;
+    /** Where secrets are entered; never in a chat. */
+    secureLink?: {
+      /** Desktop deep link, e.g. snowpea://settings/jarvis/connect/google. */
+      deepLink?: string | null;
+      /** 'settings': a settings page; 'remoteView': the login hand-off view (P3). */
+      kind: "settings" | "remoteView";
+      /** The step can only be finished at the PC. */
+      localOnly?: boolean;
+      /** Web path, e.g. /web/#/settings/jarvis/connect/google; a client prefixes its own origin (the tunnel URL for a remote login). */
+      webPath?: string | null;
+    } | null;
+    /** Server-written heading, in locale. */
+    title: string;
+  } | null;
   /** Why core put this request to the person whatever the mode (1.54.0): 'cannot be checked against your block list' when the security lists are set and part of the call cannot be seen (a program only the shell knows, eval of a variable, a pipe into a shell, a path only the shell knows). Such a request is personOnly, routed to the person, never cached or remembered. Null otherwise. 1.55.0 (security review 6) adds two values: 'acts on snowpea's own controls' (the line runs snowpea's own CLI or code, or changes snowpea's own hooks, plugins, skills, commands or agents: asked in every mode, whatever the lists and settings say) and 'cannot tell what this code changes' (only code the check cannot resolve is in the way; security.unknownCode: 'allow' switches this one off). note carries the sentence for the person. */
   reason?: string | null;
   /** Why a call is asked by what it touches (1.30.0): 'config' (snowpea settings), 'secret' (a credential or key file), 'outside_project' (a write outside the session's project). 1.61.0, with blocked: 'blocked_command' (a command on the block list, the person's own patterns included), 'blocked_path' (a protected path) or 'blocked_control' (snowpea's own control files or the security lists themselves). Null for an ordinary ask. */
@@ -609,8 +705,12 @@ export interface ApprovalRequestResult {
 
 /** `approval.respond` params. Answer a pending approval and unblock the turn. */
 export interface ApprovalRespondParams {
+  /** M90 (jarvisProposals): which of the card's ApprovalProposal.actions was pressed when it is not plain confirm/decline: 'later' (with decision 'deny'), 'open_window' / 'open_remote' (with decision 'allow', person only). Refused (invalid_params) on a request without a proposal or for an action the card does not offer. */
+  action?: "confirm" | "decline" | "later" | "open_window" | "open_remote" | null;
   /** A browser host (clientKind 'browser', clientVersion 0.3.0 or later) must set 'person' (a click) to allow with a scope wider than 'once' (security review 3); ignored for other kinds. 1.61.0: with personConfirm 'window', part of what lets a browser 0.4.0+ allow a personOnly security ask (see personConfirm). */
   actor?: "person" | null;
+  /** M90 (jarvisProposals), a proposal with a picker, decision 'allow': the rows to apply (0-based indexes into ApprovalProposal.options, at least one). Left out: the rows picked when the card opened. Refused (invalid_params) on a request without a picker, with a deny, or out of range. */
+  choices?: number[] | null;
   /** allow runs the tool, deny ends the turn. */
   decision: "allow" | "deny";
   /** 1.56.0, with reauth: when the grant ends (UTC ISO). It may only shorten the proposal; a remote grant ends within 24 h whatever is given (default: 24 h, or the proposal's expiry when sooner). */
@@ -3382,6 +3482,49 @@ export interface JarvisProjectRenameResult {
     /** Absolute project root. */
     root: string;
   };
+}
+
+/** `jarvis.proposal.list` params. Jarvis proposals (M90 §3, capability jarvisProposals): the history from $SNOWPEA_HOME/jarvis/proposals.jsonl, newest first. An open one is answered through its approval (approval.respond on requestId). People only; a remote web login may read it. */
+export interface JarvisProposalListParams {
+  /** Most proposals, newest first. */
+  limit?: number;
+  /** Only proposals in this state; all when left out. */
+  state?: "open" | "confirmed" | "declined" | "later" | "expired" | "cancelled" | "failed" | null;
+}
+
+/** `jarvis.proposal.list` result. */
+export interface JarvisProposalListResult {
+  /** Newest first (from proposals.jsonl). */
+  proposals?: ({
+    /** The card's action that settled it, if not plain confirm/decline. */
+    action?: "confirm" | "decline" | "later" | "open_window" | "open_remote" | null;
+    /** When the state last changed (UTC ISO). */
+    at: string;
+    /** Who settled it: the answering surface ('telegram', 'desktop', …), 'system' for an expiry or a cancel. Null while open. */
+    by?: string | null;
+    /** The picker rows the person confirmed (confirmed only). */
+    choices?: number[] | null;
+    /** When Jarvis made it (UTC ISO). */
+    createdAt: string;
+    /** With 'failed': why. */
+    error?: string | null;
+    /** When it lapses unanswered (UTC ISO). */
+    expiresAt: string;
+    /** 'pp-…'; ApprovalProposal.id. */
+    id: string;
+    /** What it changes. */
+    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+    /** Made outside the person's own turn (a wake): the proactive rate limits apply. */
+    proactive?: boolean;
+    /** The approval request carrying the card while it is open. */
+    requestId?: string | null;
+    /** Where it stands now. */
+    state: "open" | "confirmed" | "declined" | "later" | "expired" | "cancelled" | "failed";
+    /** What it changes, as the rate limits key it (e.g. 'notify', a project root). */
+    target: string;
+    /** The card's heading. */
+    title: string;
+  })[];
 }
 
 /** `jarvis.session.set` params. Jarvis mode (1.56.0, capability jarvisSessionSwitch): turn one session's Jarvis switch on or off. A person only: a local connection or a remote web login (jarvis_person_only for a browser, a connector or an in-process caller; Jarvis has no tool for it). jarvis_disabled while Jarvis mode is off; invalid_params (details.reason project_hidden / jarvis_session / browser_hidden) when the switch is locked. Off hands what waits for Jarvis there to the person at once (route null, reason session_off); on routes what waits as if just asked (session_on). Grants are not touched. Announced as jarvis.session.changed. */
@@ -11333,6 +11476,54 @@ export interface ApprovalPendingPayload {
     paths?: string[] | null;
     /** True on a request only a person may answer (1.53.0): Jarvis's delegation_set proposal (tool 'delegation_set', args {scope, target, level, allow, expiresAt, note}, from the Jarvis session). Answered with approval.respond {decision, scope: 'once'}: 'allow' only from a person's connection (else jarvis_person_only); 'deny' from anyone who sees it. 1.61.0: also a blocked call put to the person (blocked); a local browser 0.4.0+ may allow a security ask (blocked or reason set) of its own session with actor 'person' and personConfirm 'window' (capability browserPersonApprovals). */
     personOnly?: boolean | null;
+    /** M90 (jarvisProposals): the request is a Jarvis proposal (tool 'proposal', personOnly true); draw its card from this. A client that does not know it shows the generic person-only card, which still confirms or declines it. Null otherwise. */
+    proposal?: {
+      /** The card's buttons, in order. */
+      actions?: ({
+        /** 'confirm' (approval.respond decision 'allow'), 'decline' (decision 'deny'), 'later' (decision 'deny' with action 'later': not a decline, the proposal may come back), 'open_window' / 'open_remote' (decision 'allow' with that action; the browser login hand-off, P3). */
+        id: "confirm" | "decline" | "later" | "open_window" | "open_remote";
+        /** Button text, server-written in ApprovalProposal.locale. */
+        label: string;
+        /** True for a confirm-like action (only a person: the bound person on a messenger); false for decline and later, which anyone who sees the card may press. */
+        personOnly: boolean;
+      })[];
+      /** When it lapses unanswered (UTC ISO; 24 h after it was made). An expired proposal is neither declined nor confirmed. */
+      expiresAt: string;
+      /** The proposal's id (jarvis.proposal.list), 'pp-…'. */
+      id: string;
+      /** What the proposal changes. */
+      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+      /** Server-written facts: what changes, where. */
+      lines?: string[];
+      /** Only a person at this machine confirms it (an app, the TUI or the local web page): a remote web login and a messenger may decline or press 'later' only (jarvis_person_only, details.reason 'local_only'). */
+      localOnly?: boolean;
+      /** The language of title, lines and labels. */
+      locale?: string;
+      /** Jarvis's own words (at most 300 characters): show as 'Jarvis says: …', quoted, never as markup. */
+      note?: string | null;
+      /** A picker: confirm applies the rows given by approval.respond choices (indexes into this list), or the picked ones when choices is left out. Null: no picker. */
+      options?: ({
+        /** A second, smaller line. */
+        detail?: string | null;
+        /** Server-written row text. */
+        label: string;
+        /** Picked when the card opens; a confirm without choices takes these. */
+        picked?: boolean;
+      })[] | null;
+      /** Where secrets are entered; never in a chat. */
+      secureLink?: {
+        /** Desktop deep link, e.g. snowpea://settings/jarvis/connect/google. */
+        deepLink?: string | null;
+        /** 'settings': a settings page; 'remoteView': the login hand-off view (P3). */
+        kind: "settings" | "remoteView";
+        /** The step can only be finished at the PC. */
+        localOnly?: boolean;
+        /** Web path, e.g. /web/#/settings/jarvis/connect/google; a client prefixes its own origin (the tunnel URL for a remote login). */
+        webPath?: string | null;
+      } | null;
+      /** Server-written heading, in locale. */
+      title: string;
+    } | null;
     /** Why core put this request to the person whatever the mode (1.54.0): 'cannot be checked against your block list' when the security lists are set and part of the call cannot be seen (a program only the shell knows, eval of a variable, a pipe into a shell, a path only the shell knows). Such a request is personOnly, routed to the person, never cached or remembered. Null otherwise. 1.55.0 (security review 6) adds two values: 'acts on snowpea's own controls' (the line runs snowpea's own CLI or code, or changes snowpea's own hooks, plugins, skills, commands or agents: asked in every mode, whatever the lists and settings say) and 'cannot tell what this code changes' (only code the check cannot resolve is in the way; security.unknownCode: 'allow' switches this one off). note carries the sentence for the person. */
     reason?: string | null;
     /** Why a call is asked by what it touches (1.30.0): 'config' (snowpea settings), 'secret' (a credential or key file), 'outside_project' (a write outside the session's project). 1.61.0, with blocked: 'blocked_command' (a command on the block list, the person's own patterns included), 'blocked_path' (a protected path) or 'blocked_control' (snowpea's own control files or the security lists themselves). Null for an ordinary ask. */
@@ -11400,6 +11591,8 @@ export interface ApprovalPendingPayload {
 
 /** `approval.resolved` notification payload. */
 export interface ApprovalResolvedPayload {
+  /** M90 (jarvisProposals): the proposal card's action that settled it ('later', 'open_window', 'open_remote'); null for a plain confirm or decline. */
+  action?: "confirm" | "decline" | "later" | "open_window" | "open_remote" | null;
   /** Surface or user that answered. Since 1.53.0 also 'jarvis' (the Jarvis session decided within its delegation), 'jarvis:auto' (the delegation engine allowed a safe request without a model call) and 'rerouted' (with outcome 'withdrawn'). */
   by: string;
   /** The decision that was recorded; null only with outcome 'withdrawn' (1.53.0). */
@@ -11822,6 +12015,41 @@ export interface JarvisEscalationPayload {
 export interface JarvisEscalationDismissedPayload {
   /** Dismissed escalation ids. */
   ids: string[];
+}
+
+/** `jarvis.proposal.changed` notification payload. */
+export interface JarvisProposalChangedPayload {
+  /** The proposal as it stands now. */
+  proposal: {
+    /** The card's action that settled it, if not plain confirm/decline. */
+    action?: "confirm" | "decline" | "later" | "open_window" | "open_remote" | null;
+    /** When the state last changed (UTC ISO). */
+    at: string;
+    /** Who settled it: the answering surface ('telegram', 'desktop', …), 'system' for an expiry or a cancel. Null while open. */
+    by?: string | null;
+    /** The picker rows the person confirmed (confirmed only). */
+    choices?: number[] | null;
+    /** When Jarvis made it (UTC ISO). */
+    createdAt: string;
+    /** With 'failed': why. */
+    error?: string | null;
+    /** When it lapses unanswered (UTC ISO). */
+    expiresAt: string;
+    /** 'pp-…'; ApprovalProposal.id. */
+    id: string;
+    /** What it changes. */
+    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+    /** Made outside the person's own turn (a wake): the proactive rate limits apply. */
+    proactive?: boolean;
+    /** The approval request carrying the card while it is open. */
+    requestId?: string | null;
+    /** Where it stands now. */
+    state: "open" | "confirmed" | "declined" | "later" | "expired" | "cancelled" | "failed";
+    /** What it changes, as the rate limits key it (e.g. 'notify', a project root). */
+    target: string;
+    /** The card's heading. */
+    title: string;
+  };
 }
 
 /** `jarvis.session.changed` notification payload. */
@@ -13468,6 +13696,7 @@ export interface MethodMap {
   "jarvis.project.alias": { params: JarvisProjectAliasParams; result: JarvisProjectAliasResult };
   "jarvis.project.list": { params: JarvisProjectListParams; result: JarvisProjectListResult };
   "jarvis.project.rename": { params: JarvisProjectRenameParams; result: JarvisProjectRenameResult };
+  "jarvis.proposal.list": { params: JarvisProposalListParams; result: JarvisProposalListResult };
   "jarvis.session.set": { params: JarvisSessionSetParams; result: JarvisSessionSetResult };
   "jarvis.status": { params: JarvisStatusParams; result: JarvisStatusResult };
   "jarvis.takeover": { params: JarvisTakeoverParams; result: JarvisTakeoverResult };
@@ -13742,6 +13971,7 @@ export type ClientMethod =
   | "jarvis.project.alias"
   | "jarvis.project.list"
   | "jarvis.project.rename"
+  | "jarvis.proposal.list"
   | "jarvis.session.set"
   | "jarvis.status"
   | "jarvis.takeover"
@@ -13952,6 +14182,7 @@ export interface EventMap {
   "jarvis.delegation.changed": JarvisDelegationChangedPayload;
   "jarvis.escalation": JarvisEscalationPayload;
   "jarvis.escalation.dismissed": JarvisEscalationDismissedPayload;
+  "jarvis.proposal.changed": JarvisProposalChangedPayload;
   "jarvis.session.changed": JarvisSessionChangedPayload;
   "jarvis.state": JarvisStatePayload;
   "job.event": JobEventPayload;
@@ -14000,6 +14231,7 @@ export const EVENT_NAMES: readonly EventName[] = [
   "jarvis.delegation.changed",
   "jarvis.escalation",
   "jarvis.escalation.dismissed",
+  "jarvis.proposal.changed",
   "jarvis.session.changed",
   "jarvis.state",
   "job.event",

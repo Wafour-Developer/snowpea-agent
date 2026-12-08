@@ -151,6 +151,8 @@ TABLE: dict[str, tuple[str, ...]] = {
         "feedback.preview", "feedback.send",
         # M90 §17: people read the global guidelines (a remote login too).
         "guidelines.get",
+        # M90 §3: people read Jarvis's proposal history (a remote login too).
+        "jarvis.proposal.list",
     ),
     # A local person only.
     "ynnnnn": (

@@ -148,6 +148,8 @@ def test_pending_capabilities_are_not_advertised() -> None:
     assert set(protocol.PENDING_CAPABILITIES) <= {
         "terminalSessions", "terminalStatus", "cliIntegrations", "externalPty",
         "tuiSessionAttach", "webTunnel",
+        # M90 P2 skeleton: declared until WP2, WP4 and WP5 land.
+        "jarvisOnboarding", "jarvisProjectExposure", "jarvisProjectBriefings",
     }
     assert not (set(protocol.PENDING_CAPABILITIES) & set(protocol.CAPABILITIES))
     # Implemented in WP1, WP2 and WP3, so advertised now.

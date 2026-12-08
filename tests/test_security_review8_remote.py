@@ -198,6 +198,7 @@ JARVIS_ROWS: dict[str, str] = {
     "jarvis.project.alias": "yynnnnn", "jarvis.escalations.dismiss": "yynnnnn",
     "jarvis.handback": "yynnnnn",
     "jarvis.session.set": "yynnnnn",  # 1.56.0: the per-session switch
+    "jarvis.proposal.list": "yynnnnn",  # M90 §3: read only, a remote login too
     "jarvis.briefing.set": "yynnnnn",  # a remote login: only {enabled: false}
     "jarvis.delegation.set": "ynnnnnn",  # review 8, H8-2 (was yynnnn)
     "jarvis.delegation.revoke": "yyyyyyn",  # only takes authority away

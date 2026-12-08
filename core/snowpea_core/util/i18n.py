@@ -482,6 +482,19 @@ MESSAGES: dict[str, dict[str, str]] = {
         "zh-CN": "只有这台机器前的本人才能允许被阻止的调用；远程网页登录只能拒绝。请在这台电脑上的 "
                  "snowpea 应用或终端中允许",
     },
+    "proposal_local_only": {
+        "en": "this proposal is confirmed at this computer only; here you may decline it or "
+              "press later. Confirm it in the snowpea app or the terminal on this computer",
+        "ko": "이 제안은 이 컴퓨터에서만 확인할 수 있습니다. 여기서는 거절하거나 나중에를 누를 수 "
+              "있습니다. 이 컴퓨터의 snowpea 앱이나 터미널에서 확인하세요",
+        "ja": "この提案はこのコンピューターでのみ確認できます。ここでは拒否か「後で」のみです。"
+              "このコンピューターの snowpea アプリかターミナルで確認してください",
+        "es": "esta propuesta solo se confirma en este ordenador; aquí puedes rechazarla o "
+              "dejarla para más tarde. Confírmala en la app de snowpea o en la terminal de este "
+              "ordenador",
+        "zh-CN": "此提议只能在这台电脑上确认；这里只能拒绝或稍后处理。请在这台电脑上的 snowpea "
+                 "应用或终端中确认",
+    },
     "trust_changed": {
         "en": "the project's control files are not what you were shown; look at them again",
         "ko": "프로젝트의 제어 파일이 보여 드린 내용과 다릅니다. 다시 확인해 주세요",

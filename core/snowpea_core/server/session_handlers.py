@@ -1342,6 +1342,8 @@ async def approval_respond_handler(
         reauth=params.reauth,
         grant_expires_at=params.grantExpiresAt,
         person_confirm=params.personConfirm,
+        choices=list(params.choices) if params.choices is not None else None,
+        action=params.action,
     )
     scope = applied.scope if applied is not None and applied.allowed else None
     return ApprovalRespondResult(ok=True, scope=scope)  # type: ignore[arg-type]

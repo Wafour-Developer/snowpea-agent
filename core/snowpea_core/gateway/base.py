@@ -34,6 +34,20 @@ PROJECT_CALLBACK_PREFIX = "prj"
 SESSION_PAGE_CALLBACK_PREFIX = "sesp"
 #: Telegram's cap on ``callback_data``, in bytes; the tightest of the platforms.
 CALLBACK_DATA_BYTES = 64
+#: Prefix of the ``callback_data`` a Jarvis proposal card's button carries (M90 G5).
+PROPOSAL_CALLBACK_PREFIX = "prp"
+#: A proposal button's operation code -> ``(decision, action)`` for approval.respond.
+PROPOSAL_OPS: dict[str, tuple[str, str | None]] = {
+    "c": ("allow", None),
+    "d": ("deny", None),
+    "l": ("deny", "later"),
+    "w": ("allow", "open_window"),
+    "r": ("allow", "open_remote"),
+}
+#: The operation code of each proposal action.
+PROPOSAL_ACTION_OPS: dict[str, str] = {
+    "confirm": "c", "decline": "d", "later": "l", "open_window": "w", "open_remote": "r",
+}
 
 
 class GatewayError(RuntimeError):
@@ -310,6 +324,28 @@ def parse_approval_callback(data: str | None) -> tuple[str, str] | None:
     return request_id, decision
 
 
+def proposal_callback(request_id: str, op: str) -> str:
+    """``prp:<requestId>:<op>``: a proposal card's button (M90 G5).
+
+    ``op`` is a :data:`PROPOSAL_OPS` code, or ``t<row>`` (0-based) to toggle a
+    picker row.
+    """
+    return f"{PROPOSAL_CALLBACK_PREFIX}:{request_id}:{op}"
+
+
+def parse_proposal_callback(data: str | None) -> tuple[str, str] | None:
+    """``(requestId, op)`` of a well-formed proposal button, else ``None``."""
+    if not data:
+        return None
+    parts = data.split(":")
+    if len(parts) != 3 or parts[0] != PROPOSAL_CALLBACK_PREFIX or not parts[1]:
+        return None
+    op = parts[2]
+    if op in PROPOSAL_OPS or (op[:1] == "t" and op[1:].isdigit() and len(op) <= 4):
+        return parts[1], op
+    return None
+
+
 def approval_buttons(request_id: str) -> list[Button]:
     """The allow/deny pair attached to an unattended approval."""
     return [
@@ -330,6 +366,9 @@ __all__ = [
     "CALLBACK_DATA_BYTES",
     "PICKED_MARK",
     "PROJECT_CALLBACK_PREFIX",
+    "PROPOSAL_ACTION_OPS",
+    "PROPOSAL_CALLBACK_PREFIX",
+    "PROPOSAL_OPS",
     "QUESTION_CALLBACK_PREFIX",
     "QUESTION_DONE",
     "QUESTION_OTHER",
@@ -348,10 +387,12 @@ __all__ = [
     "approval_text",
     "parse_approval_callback",
     "parse_project_callback",
+    "parse_proposal_callback",
     "parse_question_callback",
     "parse_session_callback",
     "parse_session_page_callback",
     "project_callback",
+    "proposal_callback",
     "question_buttons",
     "question_callback",
     "question_text",

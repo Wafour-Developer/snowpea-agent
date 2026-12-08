@@ -40,17 +40,21 @@ import contextlib
 import logging
 import uuid
 from collections import OrderedDict
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from snowpea_core.config.paths import utc_now
 from snowpea_core.gateway.base import (
+    PICKED_MARK,
+    PROPOSAL_ACTION_OPS,
     Button,
     InboundMessage,
     approval_buttons,
     approval_callback,
     approval_text,
+    proposal_callback,
 )
 from snowpea_core.gateway.chat import clip, short_id
 
@@ -392,9 +396,20 @@ class MessengerBridge:
         parts.append(short_id(session_id) if session_id else "?")
         return "[" + " · ".join(parts) + "]"
 
-    def approval_message(self, request: dict[str, Any]) -> tuple[str, list[Button]]:
-        """The chat text and buttons for one approval (a grant proposal gets its own)."""
+    def approval_message(
+        self, request: dict[str, Any], picked: Collection[int] | None = None
+    ) -> tuple[str, list[Button]]:
+        """The chat text and buttons for one approval (a grant proposal gets its own).
+
+        A Jarvis proposal (M90 G5) is drawn by its kind's renderer
+        (:data:`PROPOSAL_RENDERERS`, else :func:`proposal_message`);
+        ``picked`` are the picker rows toggled on so far.
+        """
         request_id = str(request.get("requestId", ""))
+        proposal = request.get("proposal")
+        if request.get("personOnly") and isinstance(proposal, dict):
+            renderer = PROPOSAL_RENDERERS.get(str(proposal.get("kind") or ""), proposal_message)
+            return renderer(request, picked)
         if request.get("personOnly") and request.get("tool") == "delegation_set":
             return self._grant_message(request, request_id)
         text = approval_text(
@@ -837,10 +852,122 @@ class MessengerBridge:
         )
 
 
+# -- Jarvis proposals in a chat (M90 G5) ---------------------------------------------
+
+#: Most picker rows a chat card shows (§10.3).
+PROPOSAL_ROWS = 20
+
+ProposalRenderer = Callable[[dict[str, Any], Collection[int] | None], tuple[str, list[Button]]]
+
+
+def literal(text: str) -> str:
+    """Jarvis's own words for a chat, never markup (§3.1): in a code span, with
+    backticks, angle brackets and ``@`` neutralised so no platform formats,
+    links or mentions anything from them."""
+    cleaned = (str(text).replace("`", "'").replace("<", "‹").replace(">", "›")
+               .replace("@", "@​"))
+    return f"`{cleaned}`"
+
+
+def _kind_texts(kind: str, change: Any) -> tuple[Any, Any] | None:
+    """The kind's own card text in Korean and English, from the stored change."""
+    from snowpea_core.jarvis import proposal_tools, proposals
+
+    del proposal_tools  # registers the kinds WP1 ships
+    spec = proposals.KINDS.get(kind)
+    if spec is None or not isinstance(change, dict):
+        return None
+    try:
+        return spec.render(change, "ko"), spec.render(change, "en")
+    except Exception:  # noqa: BLE001 - fall back to the card's own text
+        log.debug("could not render a %s proposal for a chat", kind, exc_info=True)
+        return None
+
+
+def _both(ko: str, en: str) -> str:
+    return ko if ko == en else f"{ko} / {en}"
+
+
+def proposal_message(
+    request: dict[str, Any], picked: Collection[int] | None = None
+) -> tuple[str, list[Button]]:
+    """A proposal card as one chat message: title, lines, picker rows, "Jarvis: …",
+    and its buttons (M90 §3.3, G5).
+
+    The text is the server's (Korean, then English); Jarvis's note is quoted
+    literally.  Picker rows toggle (``prp:<id>:t<row>``); a local-only proposal
+    offers no confirm-like button in a chat (decline and later only).
+    """
+    request_id = str(request.get("requestId", ""))
+    proposal = dict(request.get("proposal") or {})
+    args = request.get("args") if isinstance(request.get("args"), dict) else {}
+    texts = _kind_texts(str(proposal.get("kind") or ""), (args or {}).get("change"))
+    options = [dict(o) for o in (proposal.get("options") or [])][:PROPOSAL_ROWS]
+    if texts is not None:
+        ko, en = texts
+        title = _both(ko.title, en.title)
+        lines = list(ko.lines) + [line for line in en.lines if line not in ko.lines]
+        ko_rows = [o.label for o in (ko.options or [])]
+        en_rows = [o.label for o in (en.options or [])]
+        labels = [_both(k, e) for k, e in zip(ko_rows, en_rows, strict=False)]
+    else:
+        title = str(proposal.get("title") or "Jarvis")
+        lines = [str(line) for line in proposal.get("lines") or []]
+        labels = []
+    if len(labels) != len(options):
+        labels = [str(o.get("label") or "") for o in options]
+    if picked is None:
+        picked = {i for i, o in enumerate(options) if o.get("picked", True)}
+    out = [f"\U0001f514 {title}"] + lines
+    for index, label in enumerate(labels):
+        mark = PICKED_MARK if index in picked else "·"
+        out.append(f"{mark} {index + 1}. {label}")
+    note = str(proposal.get("note") or "").strip()
+    if note:
+        out.append(f"Jarvis: {literal(clip(note, 300))}")
+    local_only = bool(proposal.get("localOnly"))
+    if local_only:
+        out.append(
+            "이 컴퓨터에서만 확인할 수 있습니다 — 여기서는 거절하거나 나중에를 누르세요 / "
+            "confirm this on your PC; here you may decline or press later."
+        )
+    else:
+        out.append(
+            "연결된 사람만 확인할 수 있습니다 / only the bound person can confirm; anyone may "
+            "decline."
+        )
+    buttons = [
+        Button(
+            text=(f"{PICKED_MARK} " if index in picked else "") + f"{index + 1}. {label[:30]}",
+            data=proposal_callback(request_id, f"t{index}"),
+        )
+        for index, label in enumerate(labels)
+        if not local_only  # nothing to confirm here, so nothing to pick
+    ]
+    for action in proposal.get("actions") or []:
+        action_id = str(action.get("id") or "")
+        op = PROPOSAL_ACTION_OPS.get(action_id)
+        if op is None or (local_only and action.get("personOnly")):
+            continue
+        icon = {"confirm": "✅ ", "decline": "⛔ ", "later": "⏰ "}.get(action_id, "")
+        buttons.append(Button(text=f"{icon}{action.get('label') or action_id}",
+                              data=proposal_callback(request_id, op)))
+    return "\n".join(out), buttons
+
+
+#: Per-kind chat renderers (M90 G5); a kind without one gets :func:`proposal_message`.
+#: Work packages whose cards need more than the generic card add theirs here.
+PROPOSAL_RENDERERS: dict[str, ProposalRenderer] = {}
+
+
 __all__ = [
     "COMMANDS_HELP",
     "NOTICE_MIN_GAP_SEC",
     "NOTICE_WINDOW_SEC",
+    "PROPOSAL_RENDERERS",
+    "PROPOSAL_ROWS",
     "MessengerBridge",
     "MessengerConfirmation",
+    "literal",
+    "proposal_message",
 ]

@@ -16,6 +16,9 @@ types:
 ``access``
     Jarvis read or instructed a session (``jarvis.access``): the audit line the
     session's own surfaces show.
+``proposal``
+    M90 §3.1: a Jarvis proposal settled (confirmed, declined, later, expired,
+    cancelled, failed), with its id, kind, target and who settled it.
 
 Lines are only ever appended.  When the file passes ``max_bytes`` it is
 rotated (``ledger.jsonl`` -> ``ledger.1.jsonl`` -> … -> ``ledger.<keep>.jsonl``,
@@ -41,7 +44,7 @@ from snowpea_core.server.protocol import ExternalRef, JarvisDecision, JarvisGran
 
 log = logging.getLogger("snowpea.jarvis.ledger")
 
-EntryType = Literal["decision", "grant", "pause", "access"]
+EntryType = Literal["decision", "grant", "pause", "access", "proposal"]
 DecisionKind = Literal[
     "approval", "question", "continue", "prompt", "interrupt", "escalate", "unrestricted"
 ]
@@ -131,7 +134,7 @@ class Ledger:
     # -- writing -----------------------------------------------------------
     def append(self, record: dict[str, Any]) -> dict[str, Any]:
         """Write one record (``type`` required); returns it with ``id`` and ``ts``."""
-        if record.get("type") not in ("decision", "grant", "pause", "access"):
+        if record.get("type") not in ("decision", "grant", "pause", "access", "proposal"):
             raise ValueError(f"unknown ledger record type {record.get('type')!r}")
         with self._lock:
             self._prime()

@@ -932,6 +932,8 @@ REMOTE_LOGIN_ALLOWED: frozenset[str] = REMOTE_LOGIN_METHODS | frozenset({
     "feedback.preview", "feedback.send",
     # M90 §17: the global guidelines are read-only from a remote web login.
     "guidelines.get",
+    # M90 §3: Jarvis's proposal history (answered through approval.respond).
+    "jarvis.proposal.list",
     # external CLIs (the external manager's own trust and ownership rules apply)
     "external.clis", "external.list", "external.get", "external.read", "external.open",
     "external.send", "external.setMode", "external.interrupt", "external.create",
