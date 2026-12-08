@@ -101,6 +101,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if raw[:1] == ["--run-hook"]:
         # Before anything imports the daemon: a hook child stays small.
         return run_hook_file(raw[1:])
+    if raw[:1] == ["--stop-unresponsive"]:
+        # A client's "force restart" on a wedged daemon: identity-bound, and
+        # it refuses unless the daemon is proven to be that home's and silent.
+        from snowpea_core.server.stop_unresponsive import main as stop_main
+
+        return stop_main(raw[1:])
     if raw[:1] == ["--terminal-holder"]:
         # A frozen core's terminal holder (M37): ``python -m`` is not available there.
         from snowpea_core.terminal.holder import main as holder_main

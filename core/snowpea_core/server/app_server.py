@@ -1150,6 +1150,10 @@ class Daemon:
         # first — and both polled the same Telegram bot (409 Conflict), ran
         # the same schedules and wrote the same state.db.
         self._lock = acquire_home_lock(paths.home)
+        # Taken out of the environment: a core this daemon's update helper or
+        # shell starts later is not that launch.
+        raw_launch = os.environ.pop("SNOWPEA_LAUNCH_ID", "").strip()
+        self._launch_id = raw_launch if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", raw_launch) else None
         _configure_logging(paths)
         settings = Settings.load(paths)
         degraded = settings.degraded_sections()
@@ -1407,6 +1411,11 @@ class Daemon:
         spawned_by = os.environ.get("SNOWPEA_SPAWNED_BY", "").strip()
         if spawned_by:
             payload["spawnedBy"] = spawned_by[:32]
+        # The launching app's id for this one start, so it can tell its own
+        # daemon from one another client won the home with (additive).
+        launch_id = getattr(self, "_launch_id", None)
+        if launch_id:
+            payload["launchId"] = launch_id
         write_advert(self.core.paths.daemon_json, payload)
 
     async def _keep_advert(self) -> None:
