@@ -281,6 +281,9 @@ class QueuedTurn:
     #: Who sent the prompt, as it was when it was accepted (``person_gate.
     #: CallerSnapshot``, security review 7 H-1); ``None`` for an in-process start.
     who: Any = None
+    #: M90 §18.4: a Jarvis status turn — no tools are offered or run, and it is
+    #: never folded into a running turn (it waits for its own).
+    no_tools: bool = False
 
 
 @dataclass(frozen=True)
@@ -2001,6 +2004,7 @@ def start_turn(
     origin_kind: str | None = None,
     show_prompt: bool = False,
     who: Any = None,
+    no_tools: bool = False,
 ) -> str:
     """Schedule a turn, or queue it behind the session's active turn.
 
@@ -2009,7 +2013,9 @@ def start_turn(
     system turn's text as ``message.user`` too (see :func:`run_turn`).
     ``who`` is the caller snapshot of the RPC that sent the prompt
     (:func:`note_caller`); a turn the agent queues for itself inherits the
-    running turn's.
+    running turn's.  ``no_tools`` (M90 §18.4, a Jarvis status turn): the turn
+    is offered no tools and runs none, takes none of the person's staged
+    attachments, and is never folded into a running turn.
 
     A user can keep typing while tools or subagents are running.  Those
     follow-ups must not start overlapping provider loops against the same
@@ -2025,11 +2031,14 @@ def start_turn(
         # What the running turn queued for itself runs for whoever started it.
         who = getattr(session, "turn_callers", {}).get(session.current_turn or "")
     note_caller(session, turn_id, who)
+    if no_tools:
+        session.no_tools_turns.add(turn_id)
+        when_busy = "queue"
     queued = QueuedTurn(
         turn_id=turn_id,
         text=text,
         unattended=unattended,
-        attachments=pending.take(session.id),
+        attachments=[] if no_tools else pending.take(session.id),
         model_text=model_text,
         refs=refs,
         expansion=expansion,
@@ -2040,6 +2049,7 @@ def start_turn(
         surface=surface,
         show_prompt=show_prompt,
         who=who,
+        no_tools=no_tools,
     )
     task = session.turn_task
     if task is not None and not task.done():
@@ -2081,6 +2091,8 @@ async def flush_queued_turns(core: Core, session: Session) -> list[str]:
     """
     dropped = list(session.queued_turns)
     session.queued_turns.clear()
+    for queued in dropped:
+        session.no_tools_turns.discard(queued.turn_id)
     for index, queued in enumerate(dropped):
         remaining = len(dropped) - index - 1
         await core.hub.emit_event(
@@ -2257,7 +2269,7 @@ async def _steer_queued_turns(core: Core, session: Session) -> int:
     # A queued command is never folded in: it runs as a turn of its own.
     steered = [
         q for q in session.queued_turns
-        if q.command is None and (q.when_busy or policy) == "steer"
+        if q.command is None and not q.no_tools and (q.when_busy or policy) == "steer"
     ]
     if not steered:
         return injected
@@ -2379,10 +2391,14 @@ async def _drain_turns(core: Core, session: Session, first: QueuedTurn) -> None:
                 ),
                 **({"show_prompt": True} if queued.show_prompt else {}),
             )
+            session.no_tools_turns.discard(queued.turn_id)
             # The queue is *not* re-flushed here.  ``session.interrupt`` already
             # emptied it synchronously, at the instant Stop was pressed; a
             # prompt that arrived after that is new user intent and must still
             # run, not be swallowed by the interrupt that preceded it.
+            if not session.queued_turns and queued.no_tools:
+                # A Jarvis status turn never continues a goal (M90 §18.4).
+                break
             if not session.queued_turns:
                 # An armed goal goes on to its next round (M16 P1.6).
                 from snowpea_core.agent import goal_driver
@@ -2555,6 +2571,7 @@ async def run_turn(
             reason=reason,
             goal_round=goal.rounds if goal is not None else None,
             goal_id=goal.id if goal is not None else None,
+            no_tools=turn_id in session.no_tools_turns,
         ),
     )
     try:
@@ -3842,6 +3859,16 @@ async def _run_one_call(
     call ended it (a denial).
     """
     hub = core.hub
+    from snowpea_core.tools.registry import tools_off
+
+    if tools_off(session):
+        # A Jarvis status turn (M90 §18.4): it answers, it never acts.
+        await hub.emit_event(session.id, events.tool_call(call.id, call.name, call.arguments))
+        await _fail_call(
+            core, session, call,
+            "tools are off for this status question; answer from what you know",
+        )
+        return None
     tool: Tool | None = core.tools.get(call.name, session)
     if tool is None and call.name.startswith(mcp_client.TOOL_PREFIX):
         # The server may have gained this tool since it was listed: list it

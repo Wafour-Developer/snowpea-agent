@@ -164,6 +164,9 @@ class Session:
     #: M90 WP1 review #8: turns that background notices (``session.notice``,
     #: a Jarvis wake folded into a running turn) joined: not the person's alone.
     noticed_turns: set[str] = field(default_factory=set)
+    #: M90 §18.4: queued or running turns with tools off (a Jarvis status turn,
+    #: ``agent.loop.start_turn(no_tools=True)``); dropped when the turn ends.
+    no_tools_turns: set[str] = field(default_factory=set)
     #: ``turn id -> {"kind", "surface"}``: the ``message.user`` origin
     #: (1.53.0) a turn's prompt is published with, kept beside
     #: :attr:`turn_origins` and trimmed with it.

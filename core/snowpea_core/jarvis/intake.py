@@ -131,6 +131,9 @@ class Digest:
     unfinished_since: float | None = None
     #: A stall was reported for the current stretch of stillness.
     stall_reported: bool = False
+    #: The running turn is Jarvis's own status turn (M90 §18.4, ``noTools``):
+    #: its end never wakes Jarvis by itself (read on the next tick).
+    status_turn: bool = False
 
     def touch(self, ts: str | None) -> None:
         if ts and (self.last_activity is None or ts >= self.last_activity):
@@ -475,6 +478,7 @@ class Intake:
             digest.unfinished_since = None
             # An error belongs to the turn that hit it; the next one starts clean.
             digest.last_error = None
+            digest.status_turn = payload.get("noTools") is True
             self._plan_stall()
         elif kind == "message.user":
             origin = payload.get("origin")
@@ -503,6 +507,11 @@ class Intake:
             if digest.partial.strip() and not digest.last_answer:
                 digest.last_answer = digest.partial.strip()[-ANSWER_TAIL:]
             digest.partial = ""
+            if digest.status_turn:
+                # M90 §18.8: a status turn's answer never wakes Jarvis by itself;
+                # the waiting session_ask or the next tick reads it.
+                digest.status_turn = False
+                return
             if reason == "complete" and _says_work_remains(digest.last_answer):
                 digest.unfinished_since = self.service.clock.monotonic()
                 self._plan_stall()

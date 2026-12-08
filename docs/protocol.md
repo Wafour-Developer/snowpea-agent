@@ -135,6 +135,7 @@ Server capabilities advertised in the `system.hello` result:
 - `securityDefaultOff`
 - `securityLists`
 - `securityMasterSwitch`
+- `sessionAside`
 - `sessionAttachments`
 - `sessionContinue`
 - `sessionEffort`
@@ -7133,7 +7134,7 @@ Set the sidebar order (1.47.0).
 
 | field | type | required | description |
 |---|---|---|---|
-| `action` | `"read" \| "prompt" \| "steer" \| "interrupt" \| "create" \| "approval" \| "question"` | yes | read (transcript or digest), prompt, steer, interrupt, create (a new session), approval or question (answered one). |
+| `action` | `"read" \| "prompt" \| "steer" \| "interrupt" \| "create" \| "approval" \| "question" \| "ask"` | yes | read (transcript or digest), prompt, steer, interrupt, create (a new session), approval or question (answered one). M90 (sessionAside): ask — Jarvis asked the session a status question (session_ask); the summary is 'Jarvis asked: …'. |
 | `external` | `{ cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null` | no | The external session, when it was one. |
 | `hostToolsFrom` | `string \| null` | no | The session's owning client (browser host), when it has one. |
 | `id` | `string` | yes | Ledger record id. |
@@ -8000,6 +8001,7 @@ Every session event carries a monotonically increasing per-session `seq`. After 
 | `goalRound` | `number \| null` | no | A goal round's number, from 1 (reason 'goal', 1.50.0); absent on every other turn. |
 | `initiator` | `"user" \| "system"` | no | Who started the turn (1.8.0). 'system' = session.continue: the input is a [system] note, no message.user is emitted, and surfaces show a status line instead of a user bubble. Exception (1.53.0): a Jarvis wake (reason 'jarvis-intake') emits its text as message.user with origin {kind: 'system', surface: null} right after this event; prompt stays null. |
 | `kind` | `"turn.started"` | no |  |
+| `noTools` | `boolean \| null` | no | True for a Jarvis status turn (M90 sessionAside, session_ask modes idle/queue): the turn was offered no tools and ran none, so it could not start or change work. Null on every other turn. |
 | `prompt` | `string \| null` | no | The prompt that opened it; null when there is none. |
 | `queued` | `boolean` | no | True when this turn waited in the prompt queue first. |
 | `reason` | `string \| null` | no | Why a system turn started, e.g. 'handback' (1.8.0), 'goal' (1.50.0), 'jarvis-intake' (a Jarvis wake, 1.53.0). |

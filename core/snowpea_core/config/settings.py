@@ -1063,6 +1063,10 @@ class JarvisLoopSettings(_Model):
     maxTokensPerTick: int = Field(default=60_000, ge=1000, le=2_000_000)
     #: A request waiting for the person this long is an early trigger.
     waitingNudgeMinutes: int = Field(default=120, ge=1, le=7 * 24 * 60)
+    #: ``session_ask`` (§18.4): at most one status question per session this often.
+    askPerSessionMinutes: int = Field(default=30, ge=1, le=24 * 60)
+    #: ``session_ask``: at most this many status questions per rolling hour, in total.
+    asksPerHour: int = Field(default=12, ge=0, le=200)
 
 
 class JarvisMessengerSettings(_Model):

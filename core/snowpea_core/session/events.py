@@ -536,6 +536,7 @@ def turn_started(
     reason: str | None = None,
     goal_round: int | None = None,
     goal_id: str | None = None,
+    no_tools: bool = False,
 ) -> Event:
     """A turn began running, after any wait in the prompt queue."""
     return _pack(
@@ -547,6 +548,7 @@ def turn_started(
             reason=reason,
             goalRound=goal_round,
             goalId=goal_id,
+            noTools=True if no_tools else None,
         )
     )
 

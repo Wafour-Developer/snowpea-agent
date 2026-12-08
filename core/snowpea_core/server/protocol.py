@@ -7704,6 +7704,14 @@ class TurnStarted(Payload):
     goalId: str | None = Field(
         default=None, description="The goal the round works on (1.50.0); absent otherwise."
     )
+    noTools: bool | None = Field(
+        default=None,
+        description=(
+            "True for a Jarvis status turn (M90 sessionAside, session_ask modes idle/queue): "
+            "the turn was offered no tools and ran none, so it could not start or change "
+            "work. Null on every other turn."
+        ),
+    )
 
 
 class TurnQueued(Payload):
@@ -10334,11 +10342,12 @@ class JarvisAccessNotification(Payload):
         description="The session's owning client (browser host), when it has one.",
     )
     action: Literal[
-        "read", "prompt", "steer", "interrupt", "create", "approval", "question"
+        "read", "prompt", "steer", "interrupt", "create", "approval", "question", "ask"
     ] = Field(
         description=(
             "read (transcript or digest), prompt, steer, interrupt, create (a new session), "
-            "approval or question (answered one)."
+            "approval or question (answered one). M90 (sessionAside): ask — Jarvis asked the "
+            "session a status question (session_ask); the summary is 'Jarvis asked: …'."
         )
     )
     summary: str = Field(default="", description="One short line: what was read or sent.")
@@ -15298,6 +15307,9 @@ CAPABILITIES: list[str] = [
     # jarvis.loop.status/run/pause/resume/reports, jarvis.loop.tick/report,
     # loop_report, JarvisEscalationNotification.kind 'loop' — M90 §18.2 (WP16).
     "jarvisLoop",
+    # session_ask (aside / idle / queue status questions), TurnStarted.noTools,
+    # JarvisAccessNotification.action 'ask' — M90 §18.4 (WP18).
+    "sessionAside",
     # jarvis.status/enable/disable/overview, jarvis.project.*, jarvis.state,
     # jarvis.escalations.*, jarvis.escalation.dismissed, jarvis.access,
     # SessionSummary.role/jarvis — M19 WP3/WP4 (Jarvis service and tools).

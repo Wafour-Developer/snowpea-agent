@@ -106,7 +106,9 @@ Your periodic review. Work through it in this order:
 and a new nextCheckAt, or agenda_close with the outcome. An item you skip is rescheduled \
 by the server and, after three skips, reported to the person.
 2. Update your agenda: agenda_add for follow-ups you own. Read before you act: \
-session_read (digest or trajectory) answers most questions without disturbing anyone.
+session_read (digest or trajectory) answers most questions without disturbing anyone. \
+Ask an agent with session_ask (askMode aside: nothing is written to its session) only when \
+its transcript cannot answer.
 3. Write the summary with report_write, path "{report}".
 4. Decide whether the person needs to hear it: loop_report {{importance, text}}. Report \
 only what changed the person's picture: something finished, broke, is stuck, needs a \

@@ -242,6 +242,11 @@ class JarvisService:
         #: M90 §18.2: the periodic review, driven by the tick loop below.
         self.loop = JarvisLoop(self)
         self.hooks.tools.append(_loop_tools)
+        #: M90 §18.4: status questions to project agents (``session_ask``).
+        from snowpea_core.jarvis.session_ask import AskBook
+
+        self.asks = AskBook(self)
+        self.hooks.tools.append(_ask_tools)
         self.intake: Intake | None = None
         self.running = False
         self.problems: list[str] = []
@@ -610,6 +615,7 @@ class JarvisService:
             await asyncio.gather(self._tick_task, return_exceptions=True)
             self._tick_task = None
         await self.loop.stop()
+        await self.asks.stop()
         if self.intake is not None:
             self.intake.detach()
         self.running = False
@@ -1193,6 +1199,12 @@ class JarvisService:
             # A mode picker (security review 4, C1): before any text rule.
             return "person"
         if is_task_worker(session):
+            return "person"
+        from snowpea_core.tools.registry import tools_off
+
+        if tools_off(session):
+            # M90 §18.8: Jarvis never answers a question raised inside its own
+            # status turn (one cannot raise any: its tools are off).
             return "person"
         project = canonical(session.workdir) if session is not None else None
         text, secret = question_text(request)
@@ -1950,6 +1962,13 @@ def _loop_tools(service: JarvisService) -> list[Any]:
     from snowpea_core.jarvis import loop
 
     return loop.tool_factory(service)
+
+
+def _ask_tools(service: JarvisService) -> list[Any]:
+    """``session_ask`` (M90 §18.4), built with the session's tools."""
+    from snowpea_core.jarvis import session_ask
+
+    return session_ask.tool_factory(service)
 
 
 def service_of(core: Core) -> JarvisService:

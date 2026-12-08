@@ -170,6 +170,8 @@ async def test_tools_exist_only_on_the_jarvis_session(tmp_path: Path) -> None:
             "agenda_close",
             # M90 WP16: the periodic review's report gate.
             "loop_report",
+            # M90 WP18: status questions to project agents.
+            "session_ask",
             # terminal sessions (1.73.0, hooks.tools)
             "terminal_list",
             "terminal_read",

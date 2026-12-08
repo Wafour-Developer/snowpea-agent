@@ -12616,8 +12616,8 @@ export interface IntegrationChangedPayload {
 
 /** `jarvis.access` notification payload. */
 export interface JarvisAccessPayload {
-  /** read (transcript or digest), prompt, steer, interrupt, create (a new session), approval or question (answered one). */
-  action: "read" | "prompt" | "steer" | "interrupt" | "create" | "approval" | "question";
+  /** read (transcript or digest), prompt, steer, interrupt, create (a new session), approval or question (answered one). M90 (sessionAside): ask — Jarvis asked the session a status question (session_ask); the summary is 'Jarvis asked: …'. */
+  action: "read" | "prompt" | "steer" | "interrupt" | "create" | "approval" | "question" | "ask";
   /** The external session, when it was one. */
   external?: {
     /** claude, codex, agy or cursor. */
@@ -14289,6 +14289,8 @@ export interface TurnStartedEventPayload {
   /** Who started the turn (1.8.0). 'system' = session.continue: the input is a [system] note, no message.user is emitted, and surfaces show a status line instead of a user bubble. Exception (1.53.0): a Jarvis wake (reason 'jarvis-intake') emits its text as message.user with origin {kind: 'system', surface: null} right after this event; prompt stays null. */
   initiator?: "user" | "system";
   kind?: "turn.started";
+  /** True for a Jarvis status turn (M90 sessionAside, session_ask modes idle/queue): the turn was offered no tools and ran none, so it could not start or change work. Null on every other turn. */
+  noTools?: boolean | null;
   /** The prompt that opened it; null when there is none. */
   prompt?: string | null;
   /** True when this turn waited in the prompt queue first. */
