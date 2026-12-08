@@ -167,6 +167,50 @@ async def test_h1_a_folded_wake_never_widens_what_a_turn_read(tmp_path: Path) ->
         await rig.stop()
 
 
+async def test_h1_queued_automatic_wakes_are_capped_and_only_get_stricter(
+        tmp_path: Path) -> None:
+    from snowpea_core.jarvis.service import MAX_QUEUED_WAKES
+
+    rig = await _rig(tmp_path)
+    try:
+        service = rig.service
+        jarvis = service.session()
+        running = asyncio.get_running_loop().create_future()
+        jarvis.turn_task = running
+        try:
+            sessions = [f"s-{n}" for n in range(MAX_QUEUED_WAKES + 3)]
+            for sid in sessions:
+                note = _wake_text([], [WakeItem(f"{sid}: finished", session_id=sid)])
+                assert await service.deliver_wake(note) is True
+            # Bounded: never more than the cap of automatic turns.
+            assert len(jarvis.queued_turns) == MAX_QUEUED_WAKES
+            # Past the cap the newest absorbed the rest: its taint is the union, so
+            # it may act toward none of them (stricter, never wider).
+            newest = jarvis.queued_turns[-1]
+            read = taint.of_turn(jarvis, newest.turn_id)
+            assert read.agents == set(sessions[MAX_QUEUED_WAKES - 1:])
+            assert taint.refusal(SimpleNamespace(
+                current_turn=newest.turn_id, tainted_turns=jarvis.tainted_turns,
+                taint_detail=jarvis.taint_detail), "session_prompt", [sessions[-1]])
+            # The earlier ones kept exactly their own session.
+            assert taint.of_turn(jarvis, jarvis.queued_turns[0].turn_id).agents == {"s-0"}
+            # A digest past the cap joins a content turn if there is one, else the newest.
+            digest = jt.fence("scheduled task mail (job-1)", HOSTILE_MAIL)
+            assert await service.deliver_wake(digest) is True
+            assert len(jarvis.queued_turns) == MAX_QUEUED_WAKES
+            assert taint.of_turn(jarvis, jarvis.queued_turns[-1].turn_id).content
+            again = jt.fence("scheduled task news (job-2)", "nothing new")
+            assert await service.deliver_wake(again) is True
+            assert len(jarvis.queued_turns) == MAX_QUEUED_WAKES
+            assert "nothing new" in jarvis.queued_turns[-1].text
+        finally:
+            jarvis.queued_turns.clear()
+            running.set_result(None)
+            jarvis.turn_task = None
+    finally:
+        await rig.stop()
+
+
 # -- H2: untrusted text stays in the turn that read it --------------------------------------
 
 

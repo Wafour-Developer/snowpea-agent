@@ -86,6 +86,9 @@ WAKE_REASON = "jarvis-intake"
 #: ``message.user.origin.kind`` of every wake Jarvis receives (stable; clients
 #: may render these as quiet lines).
 WAKE_ORIGIN_KIND = "system"
+#: Automatic wakes queued behind a running turn at most (P4 review §8); past it a
+#: wake is folded into one of them, whose taint becomes the stricter union.
+MAX_QUEUED_WAKES = 3
 
 
 def _jarvis_own() -> Any:
@@ -827,16 +830,30 @@ class JarvisService:
         wanted = taint_class(text)
         queued = list(getattr(session, "queued_turns", None) or [])
         foldable = getattr(self, "_foldable", set())
-        for index in range(len(queued) - 1, -1, -1):
+        candidates = [index for index in range(len(queued) - 1, -1, -1)
+                      if queued[index].reason == WAKE_REASON
+                      and queued[index].turn_id in foldable]
+
+        def fold(index: int) -> bool:
             waiting = queued[index]
-            if waiting.reason != WAKE_REASON or waiting.turn_id not in foldable:
-                continue
-            if taint_class(waiting.text) != wanted:
-                continue
-            joined = f"{waiting.text}\n\n{text}"
-            session.queued_turns[index] = replace(waiting, text=joined)
+            session.queued_turns[index] = replace(waiting, text=f"{waiting.text}\n\n{text}")
+            # The queued turn's taint becomes the union of both: never less strict.
             taint.note_text(session, text, waiting.turn_id)
             return True
+
+        for index in candidates:
+            if taint_class(queued[index].text) == wanted:
+                return fold(index)
+        if len(candidates) >= MAX_QUEUED_WAKES:
+            # The hard cap (P4 review §8): no further automatic turn is queued.  The
+            # wake joins a content-class one if there is one (content blocks every
+            # action already, so nothing changes for it); else the newest one, whose
+            # taint then becomes the union — stricter, never wider: more agents read
+            # allows acting toward fewer sessions, and content allows nothing.
+            for index in candidates:
+                if taint_class(queued[index].text) == "content":
+                    return fold(index)
+            return fold(candidates[0])
         return False
 
     def _start_wake(self, session: Any, text: str, *, who: Any, queue: bool) -> str:
