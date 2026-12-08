@@ -192,6 +192,54 @@ def role_grant(core: Core, conn: Any, params: Any) -> Any:
     return granted
 
 
+#: ``conn.__dict__`` key of the grant :func:`commit_grant` committed for the
+#: hello being adopted: ``(LaunchRecord | None, next nonce | None)``.
+_COMMITTED = "committed_grant"
+
+
+def commit_grant(core: Core, conn: Any, params: Any) -> Any:
+    """Grant a browser hello's role and rotate its nonce, as the LAST step of a
+    hello every other check accepted (round 2, Medium).
+
+    ``role_grant`` (and ``browser_nonce.verify`` under it) only read; this
+    commits the rotation once (``browser_nonce.commit``, which looks the
+    nonce up again under its lock).  A hello authenticated by the launch's
+    scoped token whose grant does not hold any more is unauthorized: that
+    token never makes a plain browser.
+    """
+    conn.__dict__.pop(_COMMITTED, None)
+    pre = conn.__dict__.pop("pre_grant", None)
+    if getattr(params, "clientKind", None) != "browser":
+        return None
+    claimed = getattr(params, "hostRole", None) or "person"
+    nonce = getattr(params, "launchNonce", None)
+    if claimed == "person" or not nonce:
+        return None
+    from snowpea_core import browser_nonce
+
+    # The scoped-token hello already ran every check of role_grant (exactly once).
+    granted = pre if pre is not None else role_grant(core, conn, params)
+    following: str | None = None
+    if granted is not None and granted.role == claimed:
+        following = browser_nonce.new_nonce()
+        try:
+            committed = browser_nonce.commit(core.paths.home, nonce, following,
+                                             client_id=params.clientId)
+        except Exception:  # noqa: BLE001 - nothing was written: the old nonce keeps working
+            log.warning("could not rotate a browser launch nonce", exc_info=True)
+            committed, following = granted, None
+        if committed is None or committed.role != claimed:
+            granted, following = None, None
+        else:
+            granted = committed
+    else:
+        granted = None
+    if granted is None and getattr(conn, "scoped_token", False):
+        raise RpcError(errors.UNAUTHORIZED, "invalid token")
+    conn.__dict__[_COMMITTED] = (granted, following)
+    return granted
+
+
 def adopt_hello(core: Core, conn: RpcConnection, params: Any) -> None:
     """Record a hello's client identity; re-bind that client's sessions; keep alive.
 
@@ -219,26 +267,17 @@ def adopt_hello(core: Core, conn: RpcConnection, params: Any) -> None:
         conn.launch_nonce = nonce
         conn.host_role = "person"
         if claimed != "person" and nonce:
-            from snowpea_core import browser_nonce
-
-            # The scoped-token hello already checked it (exactly once).
-            pre = conn.__dict__.pop("pre_grant", None)
-            granted = pre if pre is not None else role_grant(core, conn, params)
+            # Granted and rotated by commit_grant, after every hello check
+            # (P3 review, round 2): the used nonce stops working once its
+            # successor is used.
+            if _COMMITTED not in conn.__dict__:
+                commit_grant(core, conn, params)
+            granted, following = conn.__dict__.pop(_COMMITTED, (None, None))
             if granted is not None and granted.role == claimed:
                 conn.host_role = granted.role
                 conn.browser_profile_key = granted.profile_key
                 conn.launch_pid = granted.pid
-                # P3 review (Medium): rotate the reconnect credential; the
-                # used nonce stops working once its successor is used.
-                try:
-                    following = browser_nonce.new_nonce()
-                    browser_nonce.record(
-                        core.paths.home, following, role=granted.role, pid=granted.pid,
-                        client_id=params.clientId, profile_key=granted.profile_key,
-                        previous=nonce)
-                    conn.launch_nonce_next = following
-                except Exception:  # noqa: BLE001 - the old nonce keeps working
-                    log.warning("could not rotate a browser launch nonce", exc_info=True)
+                conn.launch_nonce_next = following
             else:
                 log.info("browser host %s claimed role %s without a valid launch nonce",
                          params.clientId, claimed)

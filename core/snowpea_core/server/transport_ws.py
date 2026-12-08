@@ -144,6 +144,7 @@ async def hello_handler(conn: RpcConnection, params: HelloParams, core: Core) ->
     """``system.hello``: authenticate the socket and agree on the protocol."""
     # A grant is only ever for the hello that checked it.
     conn.__dict__.pop("pre_grant", None)
+    conn.__dict__.pop("committed_grant", None)
     if protocol_major(params.protocolVersion) != protocol_major(PROTOCOL_VERSION):
         raise RpcError(
             errors.PROTOCOL_INCOMPATIBLE,
@@ -205,6 +206,12 @@ async def hello_handler(conn: RpcConnection, params: HelloParams, core: Core) ->
             errors.UNAUTHORIZED,
             "this connection's identity is fixed; open a new connection to say hello again",
         )
+    from snowpea_core.server.host_handlers import commit_grant
+
+    # Round 2 (Medium): the role is granted and the launch nonce rotated only
+    # now, after every check of this hello passed; a refused hello changed
+    # nothing.  A scoped-token hello whose grant no longer holds is refused.
+    commit_grant(core, conn, params)
     conn.authenticated = True
     conn.client_version = params.clientVersion
     conn.protocol_version = params.protocolVersion
