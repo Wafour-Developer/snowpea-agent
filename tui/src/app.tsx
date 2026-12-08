@@ -58,6 +58,8 @@ import { OUTSIDE_CHANGE_NOTE, guidelinesSubCommands, parseGuidelinesCommand } fr
 import { GUIDELINES_CAPABILITY, runGuidelinesCommand } from "./hooks/guidelines.js";
 import { agendaLoopSubCommands, parseAgendaCommand, parseLoopCommand } from "./slash/agendaLoop.js";
 import { runAgendaCommand, runLoopCommand } from "./hooks/agendaLoop.js";
+import { decisionsSubCommands, parseDecisionsCommand } from "./slash/decisions.js";
+import { runDecisionsCommand } from "./hooks/decisions.js";
 import { WebScreen } from "./components/WebScreen.js";
 import { useWebScreen, type WebScreenHook } from "./hooks/useWebScreen.js";
 import { webRemoteSupported } from "./state/web-remote.js";
@@ -282,6 +284,12 @@ const UPDATE_OPTIONS: ConfirmOption<boolean>[] = [
 const GUIDELINES_SAVE_OPTIONS: ConfirmOption<boolean>[] = [
   { label: "Save to my global guidelines", value: true, shortcut: "y" },
   { label: "Don't save", value: false, shortcut: "n", danger: true },
+];
+
+/** `/jarvis decisions revoke`: revoke the record, or not (M90 §18.5). */
+const DECISION_REVOKE_OPTIONS: ConfirmOption<boolean>[] = [
+  { label: "Revoke the decision", value: true, shortcut: "y", danger: true },
+  { label: "Keep it", value: false, shortcut: "n" },
 ];
 
 /** How often the unattended queue is re-read while it is not empty. */
@@ -700,6 +708,11 @@ export function App({
   const [modelPicker, setModelPicker] = useState<ModelOption[] | null>(null);
   /** `/guidelines`: the save waiting for the person's yes (P1 review, H1). */
   const [guidelinesAsk, setGuidelinesAsk] = useState<{
+    question: string;
+    answer: (yes: boolean) => void;
+  } | null>(null);
+  /** `/jarvis decisions revoke`: the question waiting for the person's answer. */
+  const [decisionAsk, setDecisionAsk] = useState<{
     question: string;
     answer: (yes: boolean) => void;
   } | null>(null);
@@ -1585,6 +1598,7 @@ export function App({
       ...voiceSubCommands(draft),
       ...jarvisSubCommands(draft),
       ...agendaLoopSubCommands(draft),
+      ...decisionsSubCommands(draft),
       ...securitySubCommands(draft),
       ...guidelinesSubCommands(draft),
       ...webSubCommands(draft),
@@ -2277,6 +2291,35 @@ export function App({
    * The edit borrows the terminal the way `/skill edit` does.
    */
   /**
+   * `/jarvis decisions …` (M90 §18.5-18.7): the decision records, revoke, and
+   * "Correct this". Tried before the Jarvis screens' own parser.
+   */
+  const decisionsCommand = useCallback(
+    (line: string): boolean => {
+      const command = parseDecisionsCommand(line);
+      if (!command) return false;
+      void runDecisionsCommand(command, {
+        call: (method, params) => client.call(method as any, (params ?? {}) as any),
+        capabilities: client.serverCapabilities?.() ?? [],
+        note: (text, warning) => dispatch({ type: "note", text, ...(warning ? { warning: true } : {}) }),
+        toast: showToast,
+        confirm: (question) =>
+          new Promise<boolean>((resolve) => {
+            setDecisionAsk({
+              question,
+              answer: (yes) => {
+                setDecisionAsk(null);
+                resolve(yes);
+              },
+            });
+          }),
+      }).catch(() => dispatch({ type: "note", text: "/jarvis decisions failed" }));
+      return true;
+    },
+    [client, showToast],
+  );
+
+  /**
    * `/jarvis agenda …` and `/jarvis loop …` (M90 §18): tried before the Jarvis
    * screens' own parser, which does not know them.
    */
@@ -2757,6 +2800,10 @@ export function App({
         return;
       }
       // `/jarvis agenda` and `/jarvis loop` first: the Jarvis screens' parser would call them a usage error.
+      if (decisionsCommand(text)) {
+        history?.add(text, workdir);
+        return;
+      }
       if (agendaLoopCommand(text)) {
         history?.add(text, workdir);
         return;
@@ -3100,6 +3147,7 @@ export function App({
       editSkill,
       guidelinesCommand,
       agendaLoopCommand,
+      decisionsCommand,
       openMcpCatalog,
       openMcpConfigure,
       showToast,
@@ -3349,6 +3397,7 @@ export function App({
       state.pendingApproval ||
       update.phase === "confirm" ||
       guidelinesAsk !== null ||
+      decisionAsk !== null ||
       modelPicker ||
       providers.ui !== null ||
       screens.ui !== null ||
@@ -3700,6 +3749,19 @@ export function App({
         </Box>
       ) : null}
 
+      {decisionAsk !== null ? (
+        <Box flexDirection="column">
+          <Text bold>{decisionAsk.question}</Text>
+          <ConfirmMenu<boolean>
+            options={DECISION_REVOKE_OPTIONS}
+            initialIndex={1}
+            escapeValue={false}
+            onChoose={decisionAsk.answer}
+            isActive={state.pendingApproval === null && state.pendingQuestion === null}
+          />
+        </Box>
+      ) : null}
+
       {update.phase === "confirm" ? (
         <ConfirmMenu<boolean>
           options={UPDATE_OPTIONS}
@@ -3867,7 +3929,7 @@ export function App({
             setFocus(INPUT_FOCUS);
             void client.interrupt(sessionId).catch(() => undefined);
           }}
-          disabled={skillForm || mcpForm !== null || mcpCatalog !== null || mcpConfigure !== null || showHelp || update.phase === "confirm" || guidelinesAsk !== null || update.phase === "running" || update.phase === "done" || approvalActive || queueFocused || !isInput(focus) || openAgent !== null || externalViewOnly !== null && externalOpen !== null || screens.ui !== null || security.ui !== null || web.ui !== null || trust.ui !== null || trust.gate !== null || feedback.ui !== null || providers.ui !== null || disk.open}
+          disabled={skillForm || mcpForm !== null || mcpCatalog !== null || mcpConfigure !== null || showHelp || update.phase === "confirm" || guidelinesAsk !== null || decisionAsk !== null || update.phase === "running" || update.phase === "done" || approvalActive || queueFocused || !isInput(focus) || openAgent !== null || externalViewOnly !== null && externalOpen !== null || screens.ui !== null || security.ui !== null || web.ui !== null || trust.ui !== null || trust.gate !== null || feedback.ui !== null || providers.ui !== null || disk.open}
         />
       )}
     </>

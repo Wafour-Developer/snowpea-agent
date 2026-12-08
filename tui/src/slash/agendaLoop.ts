@@ -240,4 +240,3 @@ export function reportLines(rows: ReportRow[]): string {
 /** The transcript line a status turn (`turn.started.noTools`) leaves. */
 export const STATUS_TURN_LINE = "Status check from Jarvis (tools off)";
 
-// TODO(WP19): `/jarvis decisions` (decision records and correction) hooks in here once its wire lands.
