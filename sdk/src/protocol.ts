@@ -2857,6 +2857,261 @@ export interface IntegrationUninstallResult {
   })[];
 }
 
+/** `jarvis.agenda.close` params. Mark an agenda item done with an optional outcome. Local person only (jarvisAgenda). */
+export interface JarvisAgendaCloseParams {
+  id: string;
+  outcome?: string | null;
+}
+
+/** `jarvis.agenda.close` result. */
+export interface JarvisAgendaCloseResult {
+  action?: "follow_up" | "ask_agent" | "ask_person" | "watch" | "report" | "digest" | "remind" | "prepare" | "person_task" | "run" | "propose";
+  actionable?: boolean;
+  createdAt: string;
+  createdBy: "person" | "jarvis";
+  detail?: string;
+  dueAt?: string | null;
+  editedAt: string;
+  editedBy: "person" | "jarvis";
+  history?: ({
+    /** When the change was recorded, in UTC. */
+    at: string;
+    by: "person" | "jarvis";
+    /** Related ledger records. */
+    ledgerIds?: string[];
+    /** A check, note or outcome. */
+    note?: string | null;
+    operation: "create" | "update" | "close";
+    /** The status after the change. */
+    status: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+  })[];
+  id: string;
+  jobId?: string | null;
+  kind?: "project" | "calendar" | "mail" | "news" | "recurring" | "mcp" | "other";
+  nextCheckAt?: string | null;
+  /** The associated project is hidden from Jarvis. */
+  paused?: boolean;
+  /** Canonical project root. */
+  project?: string | null;
+  sessionId?: string | null;
+  source: "person" | "jarvis" | "loop" | "request" | "briefing" | "schedule" | "calendar" | "mail" | "news" | "mcp";
+  status?: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+  title: string;
+  /** Server-selected tool profile. */
+  tools?: string;
+  watch?: Record<string, unknown> | null;
+}
+
+/** `jarvis.agenda.create` params. Create a person-owned agenda item. Local person only (jarvisAgenda). */
+export interface JarvisAgendaCreateParams {
+  action?: "follow_up" | "ask_agent" | "ask_person" | "watch" | "report" | "digest" | "remind" | "prepare" | "person_task" | "run" | "propose";
+  actionable?: boolean;
+  /** Clipped to 2,000 characters. */
+  detail?: string;
+  dueAt?: string | null;
+  jobId?: string | null;
+  kind?: "project" | "calendar" | "mail" | "news" | "recurring" | "mcp" | "other";
+  ledgerIds?: string[];
+  nextCheckAt?: string | null;
+  note?: string | null;
+  /** Project root, name or alias. */
+  project?: string | null;
+  sessionId?: string | null;
+  /** Clipped to 160 characters. */
+  title: string;
+  watch?: Record<string, unknown> | null;
+}
+
+/** `jarvis.agenda.create` result. */
+export interface JarvisAgendaCreateResult {
+  action?: "follow_up" | "ask_agent" | "ask_person" | "watch" | "report" | "digest" | "remind" | "prepare" | "person_task" | "run" | "propose";
+  actionable?: boolean;
+  createdAt: string;
+  createdBy: "person" | "jarvis";
+  detail?: string;
+  dueAt?: string | null;
+  editedAt: string;
+  editedBy: "person" | "jarvis";
+  history?: ({
+    /** When the change was recorded, in UTC. */
+    at: string;
+    by: "person" | "jarvis";
+    /** Related ledger records. */
+    ledgerIds?: string[];
+    /** A check, note or outcome. */
+    note?: string | null;
+    operation: "create" | "update" | "close";
+    /** The status after the change. */
+    status: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+  })[];
+  id: string;
+  jobId?: string | null;
+  kind?: "project" | "calendar" | "mail" | "news" | "recurring" | "mcp" | "other";
+  nextCheckAt?: string | null;
+  /** The associated project is hidden from Jarvis. */
+  paused?: boolean;
+  /** Canonical project root. */
+  project?: string | null;
+  sessionId?: string | null;
+  source: "person" | "jarvis" | "loop" | "request" | "briefing" | "schedule" | "calendar" | "mail" | "news" | "mcp";
+  status?: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+  title: string;
+  /** Server-selected tool profile. */
+  tools?: string;
+  watch?: Record<string, unknown> | null;
+}
+
+/** `jarvis.agenda.get` params. Get one agenda item and its history. People only, a remote web login too (jarvisAgenda). */
+export interface JarvisAgendaGetParams {
+  id: string;
+}
+
+/** `jarvis.agenda.get` result. */
+export interface JarvisAgendaGetResult {
+  action?: "follow_up" | "ask_agent" | "ask_person" | "watch" | "report" | "digest" | "remind" | "prepare" | "person_task" | "run" | "propose";
+  actionable?: boolean;
+  createdAt: string;
+  createdBy: "person" | "jarvis";
+  detail?: string;
+  dueAt?: string | null;
+  editedAt: string;
+  editedBy: "person" | "jarvis";
+  history?: ({
+    /** When the change was recorded, in UTC. */
+    at: string;
+    by: "person" | "jarvis";
+    /** Related ledger records. */
+    ledgerIds?: string[];
+    /** A check, note or outcome. */
+    note?: string | null;
+    operation: "create" | "update" | "close";
+    /** The status after the change. */
+    status: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+  })[];
+  id: string;
+  jobId?: string | null;
+  kind?: "project" | "calendar" | "mail" | "news" | "recurring" | "mcp" | "other";
+  nextCheckAt?: string | null;
+  /** The associated project is hidden from Jarvis. */
+  paused?: boolean;
+  /** Canonical project root. */
+  project?: string | null;
+  sessionId?: string | null;
+  source: "person" | "jarvis" | "loop" | "request" | "briefing" | "schedule" | "calendar" | "mail" | "news" | "mcp";
+  status?: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+  title: string;
+  /** Server-selected tool profile. */
+  tools?: string;
+  watch?: Record<string, unknown> | null;
+}
+
+/** `jarvis.agenda.list` params. List agenda items, including paused items. People only, a remote web login too (jarvisAgenda). */
+export interface JarvisAgendaListParams {
+  kind?: "project" | "calendar" | "mail" | "news" | "recurring" | "mcp" | "other" | null;
+  /** Project root, name or alias. */
+  project?: string | null;
+  status?: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped" | null;
+}
+
+/** `jarvis.agenda.list` result. */
+export interface JarvisAgendaListResult {
+  items: ({
+    action?: "follow_up" | "ask_agent" | "ask_person" | "watch" | "report" | "digest" | "remind" | "prepare" | "person_task" | "run" | "propose";
+    actionable?: boolean;
+    createdAt: string;
+    createdBy: "person" | "jarvis";
+    detail?: string;
+    dueAt?: string | null;
+    editedAt: string;
+    editedBy: "person" | "jarvis";
+    history?: ({
+      /** When the change was recorded, in UTC. */
+      at: string;
+      by: "person" | "jarvis";
+      /** Related ledger records. */
+      ledgerIds?: string[];
+      /** A check, note or outcome. */
+      note?: string | null;
+      operation: "create" | "update" | "close";
+      /** The status after the change. */
+      status: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+    })[];
+    id: string;
+    jobId?: string | null;
+    kind?: "project" | "calendar" | "mail" | "news" | "recurring" | "mcp" | "other";
+    nextCheckAt?: string | null;
+    /** The associated project is hidden from Jarvis. */
+    paused?: boolean;
+    /** Canonical project root. */
+    project?: string | null;
+    sessionId?: string | null;
+    source: "person" | "jarvis" | "loop" | "request" | "briefing" | "schedule" | "calendar" | "mail" | "news" | "mcp";
+    status?: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+    title: string;
+    /** Server-selected tool profile. */
+    tools?: string;
+    watch?: Record<string, unknown> | null;
+  })[];
+}
+
+/** `jarvis.agenda.update` params. Edit an agenda item or append a note. Local person only (jarvisAgenda). */
+export interface JarvisAgendaUpdateParams {
+  action?: "follow_up" | "ask_agent" | "ask_person" | "watch" | "report" | "digest" | "remind" | "prepare" | "person_task" | "run" | "propose" | null;
+  actionable?: boolean | null;
+  detail?: string | null;
+  dueAt?: string | null;
+  id: string;
+  jobId?: string | null;
+  kind?: "project" | "calendar" | "mail" | "news" | "recurring" | "mcp" | "other" | null;
+  ledgerIds?: string[];
+  nextCheckAt?: string | null;
+  note?: string | null;
+  project?: string | null;
+  sessionId?: string | null;
+  status?: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped" | null;
+  title?: string | null;
+  watch?: Record<string, unknown> | null;
+}
+
+/** `jarvis.agenda.update` result. */
+export interface JarvisAgendaUpdateResult {
+  action?: "follow_up" | "ask_agent" | "ask_person" | "watch" | "report" | "digest" | "remind" | "prepare" | "person_task" | "run" | "propose";
+  actionable?: boolean;
+  createdAt: string;
+  createdBy: "person" | "jarvis";
+  detail?: string;
+  dueAt?: string | null;
+  editedAt: string;
+  editedBy: "person" | "jarvis";
+  history?: ({
+    /** When the change was recorded, in UTC. */
+    at: string;
+    by: "person" | "jarvis";
+    /** Related ledger records. */
+    ledgerIds?: string[];
+    /** A check, note or outcome. */
+    note?: string | null;
+    operation: "create" | "update" | "close";
+    /** The status after the change. */
+    status: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+  })[];
+  id: string;
+  jobId?: string | null;
+  kind?: "project" | "calendar" | "mail" | "news" | "recurring" | "mcp" | "other";
+  nextCheckAt?: string | null;
+  /** The associated project is hidden from Jarvis. */
+  paused?: boolean;
+  /** Canonical project root. */
+  project?: string | null;
+  sessionId?: string | null;
+  source: "person" | "jarvis" | "loop" | "request" | "briefing" | "schedule" | "calendar" | "mail" | "news" | "mcp";
+  status?: "open" | "waiting_person" | "waiting_agent" | "done" | "dropped";
+  title: string;
+  /** Server-selected tool profile. */
+  tools?: string;
+  watch?: Record<string, unknown> | null;
+}
+
 /** `jarvis.briefing.get` params. Jarvis mode (1.53.0, WP8): the periodic briefing's settings and next run. */
 export type JarvisBriefingGetParams = Record<string, unknown>;
 
@@ -12195,6 +12450,13 @@ export interface JarvisAccessPayload {
   ts: string;
 }
 
+/** `jarvis.agenda.changed` notification payload. */
+export interface JarvisAgendaChangedPayload {
+  by: "person" | "jarvis";
+  id: string;
+  operation: "create" | "update" | "close";
+}
+
 /** `jarvis.decision` notification payload. */
 export interface JarvisDecisionPayload {
   /** The decision. */
@@ -14032,6 +14294,11 @@ export interface MethodMap {
   "integration.install": { params: IntegrationInstallParams; result: IntegrationInstallResult };
   "integration.list": { params: IntegrationListParams; result: IntegrationListResult };
   "integration.uninstall": { params: IntegrationUninstallParams; result: IntegrationUninstallResult };
+  "jarvis.agenda.close": { params: JarvisAgendaCloseParams; result: JarvisAgendaCloseResult };
+  "jarvis.agenda.create": { params: JarvisAgendaCreateParams; result: JarvisAgendaCreateResult };
+  "jarvis.agenda.get": { params: JarvisAgendaGetParams; result: JarvisAgendaGetResult };
+  "jarvis.agenda.list": { params: JarvisAgendaListParams; result: JarvisAgendaListResult };
+  "jarvis.agenda.update": { params: JarvisAgendaUpdateParams; result: JarvisAgendaUpdateResult };
   "jarvis.briefing.get": { params: JarvisBriefingGetParams; result: JarvisBriefingGetResult };
   "jarvis.briefing.set": { params: JarvisBriefingSetParams; result: JarvisBriefingSetResult };
   "jarvis.delegation.list": { params: JarvisDelegationListParams; result: JarvisDelegationListResult };
@@ -14314,6 +14581,11 @@ export type ClientMethod =
   | "integration.install"
   | "integration.list"
   | "integration.uninstall"
+  | "jarvis.agenda.close"
+  | "jarvis.agenda.create"
+  | "jarvis.agenda.get"
+  | "jarvis.agenda.list"
+  | "jarvis.agenda.update"
   | "jarvis.briefing.get"
   | "jarvis.briefing.set"
   | "jarvis.delegation.list"
@@ -14543,6 +14815,7 @@ export interface EventMap {
   "guidelines.changed": GuidelinesChangedPayload;
   "integration.changed": IntegrationChangedPayload;
   "jarvis.access": JarvisAccessPayload;
+  "jarvis.agenda.changed": JarvisAgendaChangedPayload;
   "jarvis.decision": JarvisDecisionPayload;
   "jarvis.delegation.changed": JarvisDelegationChangedPayload;
   "jarvis.escalation": JarvisEscalationPayload;
@@ -14594,6 +14867,7 @@ export const EVENT_NAMES: readonly EventName[] = [
   "guidelines.changed",
   "integration.changed",
   "jarvis.access",
+  "jarvis.agenda.changed",
   "jarvis.decision",
   "jarvis.delegation.changed",
   "jarvis.escalation",

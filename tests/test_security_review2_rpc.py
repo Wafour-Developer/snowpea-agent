@@ -62,6 +62,12 @@ TABLE: dict[str, tuple[str, str, str, str]] = {
     "jarvis.session.set": (P, P, R, R),  # 1.56.0: a person's, a remote login too
     "jarvis.briefing.get": (P, P, R, R),
     "jarvis.briefing.set": (P, P, R, R),
+    # M90 WP17: people read the agenda (a remote login too); a local person writes it.
+    "jarvis.agenda.list": (P, P, R, R),
+    "jarvis.agenda.get": (P, P, R, R),
+    "jarvis.agenda.create": (P, R, R, R),
+    "jarvis.agenda.update": (P, R, R, R),
+    "jarvis.agenda.close": (P, R, R, R),
     "mcp.preset.list": (P, P, P, P),
     "mcp.preset.check": (P, P, R, R),
     "mcp.preset.apply": (P, R, R, R),
@@ -182,6 +188,10 @@ async def _params(daemon: Daemon, ide: RpcClient, tmp_path: Path) -> dict[str, d
         "jarvis.handback": {"sessionId": sid},
         "jarvis.session.set": {"sessionId": sid, "enabled": True},
         "jarvis.briefing.get": {}, "jarvis.briefing.set": {"enabled": False},
+        "jarvis.agenda.list": {}, "jarvis.agenda.get": {"id": "ag-nope"},
+        "jarvis.agenda.create": {"title": "t"},
+        "jarvis.agenda.update": {"id": "ag-nope", "note": "n"},
+        "jarvis.agenda.close": {"id": "ag-nope"},
         "mcp.preset.list": {}, "mcp.preset.check": {"id": "nope"},
         "mcp.preset.apply": {"id": "nope"}, "mcp.preset.remove": {"id": "nope"},
         "external.clis": {},

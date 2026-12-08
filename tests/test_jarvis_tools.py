@@ -163,6 +163,11 @@ async def test_tools_exist_only_on_the_jarvis_session(tmp_path: Path) -> None:
             "ask_user",
             # M90 WP4 (jarvis/exposure.py)
             "project_expose_request",
+            # M90 WP17: the agenda store belongs to Jarvis's own session.
+            "agenda_list",
+            "agenda_add",
+            "agenda_update",
+            "agenda_close",
             # terminal sessions (1.73.0, hooks.tools)
             "terminal_list",
             "terminal_read",

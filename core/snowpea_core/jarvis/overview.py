@@ -248,7 +248,9 @@ def _render_context(core: Any, session: Any) -> str:
         return ""
     rows = build_rows(service)
     table = render_table(service, rows[:CONTEXT_ROWS], len(rows))
-    return table + hidden_projects_line(service)
+    open_count, due_count = service.agenda.counts()
+    agenda = f"\nagenda: {open_count} open, {due_count} due (agenda_list)"
+    return table + hidden_projects_line(service) + agenda
 
 
 #: New hidden projects named in one turn's context (M90 §2.4 hint).

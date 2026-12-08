@@ -226,6 +226,14 @@ PERSON_METHODS: dict[str, bool] = {
     "jarvis.project.expose": False,
     "jarvis.escalations.dismiss": False,
     "jarvis.briefing.set": False,
+    # M90 WP17: people read the agenda (a remote web login too, like the other
+    # Jarvis reads); only a local person writes it — an item's action, watch and
+    # actionable flag decide what the loop does unattended.
+    "jarvis.agenda.list": False,
+    "jarvis.agenda.get": False,
+    "jarvis.agenda.create": True,
+    "jarvis.agenda.update": True,
+    "jarvis.agenda.close": True,
     # 1.56.0: a session's Jarvis switch — a person's, a remote web login too
     # (per-session state that grants nothing by itself); never Jarvis, a
     # browser, a connector or an in-process caller.

@@ -81,6 +81,7 @@ Server capabilities advertised in the `system.hello` result:
 - `hostTurnContextCompaction`
 - `improvementFeedback`
 - `jarvis`
+- `jarvisAgenda`
 - `jarvisBriefing`
 - `jarvisDelegation`
 - `jarvisOnboarding`
@@ -250,6 +251,11 @@ Server capabilities advertised in the `system.hello` result:
 | [`integration.install`](#integrationinstall) | client → server | Install the hook entries into a CLI's config; human connection only (1.73.0). |
 | [`integration.list`](#integrationlist) | client → server | Hook integration status per CLI (1.73.0, cliIntegrations). |
 | [`integration.uninstall`](#integrationuninstall) | client → server | Remove exactly what install added; human connection only (1.73.0). |
+| [`jarvis.agenda.close`](#jarvisagendaclose) | client → server | Mark an agenda item done with an optional outcome. Local person only (jarvisAgenda). |
+| [`jarvis.agenda.create`](#jarvisagendacreate) | client → server | Create a person-owned agenda item. Local person only (jarvisAgenda). |
+| [`jarvis.agenda.get`](#jarvisagendaget) | client → server | Get one agenda item and its history. People only, a remote web login too (jarvisAgenda). |
+| [`jarvis.agenda.list`](#jarvisagendalist) | client → server | List agenda items, including paused items. People only, a remote web login too (jarvisAgenda). |
+| [`jarvis.agenda.update`](#jarvisagendaupdate) | client → server | Edit an agenda item or append a note. Local person only (jarvisAgenda). |
 | [`jarvis.briefing.get`](#jarvisbriefingget) | client → server | Jarvis mode (1.53.0, WP8): the periodic briefing's settings and next run. |
 | [`jarvis.briefing.set`](#jarvisbriefingset) | client → server | Jarvis mode (1.53.0, WP8): turn the periodic briefing on or off, or change it. A remote web login may only turn it off ({enabled: false}; anything else is jarvis_person_only, details {reason: local_only, what: 'briefing'}, 1.55.0). |
 | [`jarvis.delegation.list`](#jarvisdelegationlist) | client → server | Jarvis mode (1.53.0, WP2): delegation grants in force. |
@@ -1888,6 +1894,205 @@ Remove exactly what install added; human connection only (1.73.0).
 |---|---|---|---|
 | `changedFiles` | `string[]` | no |  |
 | `integrations` | `({ cli: "claude" \| "codex" \| "cursor" \| "agy"; cliInstalled?: boolean; detail?: string \| null; files?: ({ exists?: boolean; path: string; })[]; label: string; state: "not-installed" \| "current" \| "outdated" \| "modified"; version?: string \| null; })[]` | no |  |
+
+### `jarvis.agenda.close`
+
+*Direction:* client → server
+
+Mark an agenda item done with an optional outcome. Local person only (jarvisAgenda).
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `outcome` | `string \| null` | no |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `action` | `"follow_up" \| "ask_agent" \| "ask_person" \| "watch" \| "report" \| "digest" \| "remind" \| "prepare" \| "person_task" \| "run" \| "propose"` | no |  |
+| `actionable` | `boolean` | no |  |
+| `createdAt` | `string` | yes |  |
+| `createdBy` | `"person" \| "jarvis"` | yes |  |
+| `detail` | `string` | no |  |
+| `dueAt` | `string \| null` | no |  |
+| `editedAt` | `string` | yes |  |
+| `editedBy` | `"person" \| "jarvis"` | yes |  |
+| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; })[]` | no |  |
+| `id` | `string` | yes |  |
+| `jobId` | `string \| null` | no |  |
+| `kind` | `"project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other"` | no |  |
+| `nextCheckAt` | `string \| null` | no |  |
+| `paused` | `boolean` | no | The associated project is hidden from Jarvis. |
+| `project` | `string \| null` | no | Canonical project root. |
+| `sessionId` | `string \| null` | no |  |
+| `source` | `"person" \| "jarvis" \| "loop" \| "request" \| "briefing" \| "schedule" \| "calendar" \| "mail" \| "news" \| "mcp"` | yes |  |
+| `status` | `"open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"` | no |  |
+| `title` | `string` | yes |  |
+| `tools` | `string` | no | Server-selected tool profile. |
+| `watch` | `Record<string, unknown> \| null` | no |  |
+
+### `jarvis.agenda.create`
+
+*Direction:* client → server
+
+Create a person-owned agenda item. Local person only (jarvisAgenda).
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `action` | `"follow_up" \| "ask_agent" \| "ask_person" \| "watch" \| "report" \| "digest" \| "remind" \| "prepare" \| "person_task" \| "run" \| "propose"` | no |  |
+| `actionable` | `boolean` | no |  |
+| `detail` | `string` | no | Clipped to 2,000 characters. |
+| `dueAt` | `string \| null` | no |  |
+| `jobId` | `string \| null` | no |  |
+| `kind` | `"project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other"` | no |  |
+| `ledgerIds` | `string[]` | no |  |
+| `nextCheckAt` | `string \| null` | no |  |
+| `note` | `string \| null` | no |  |
+| `project` | `string \| null` | no | Project root, name or alias. |
+| `sessionId` | `string \| null` | no |  |
+| `title` | `string` | yes | Clipped to 160 characters. |
+| `watch` | `Record<string, unknown> \| null` | no |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `action` | `"follow_up" \| "ask_agent" \| "ask_person" \| "watch" \| "report" \| "digest" \| "remind" \| "prepare" \| "person_task" \| "run" \| "propose"` | no |  |
+| `actionable` | `boolean` | no |  |
+| `createdAt` | `string` | yes |  |
+| `createdBy` | `"person" \| "jarvis"` | yes |  |
+| `detail` | `string` | no |  |
+| `dueAt` | `string \| null` | no |  |
+| `editedAt` | `string` | yes |  |
+| `editedBy` | `"person" \| "jarvis"` | yes |  |
+| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; })[]` | no |  |
+| `id` | `string` | yes |  |
+| `jobId` | `string \| null` | no |  |
+| `kind` | `"project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other"` | no |  |
+| `nextCheckAt` | `string \| null` | no |  |
+| `paused` | `boolean` | no | The associated project is hidden from Jarvis. |
+| `project` | `string \| null` | no | Canonical project root. |
+| `sessionId` | `string \| null` | no |  |
+| `source` | `"person" \| "jarvis" \| "loop" \| "request" \| "briefing" \| "schedule" \| "calendar" \| "mail" \| "news" \| "mcp"` | yes |  |
+| `status` | `"open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"` | no |  |
+| `title` | `string` | yes |  |
+| `tools` | `string` | no | Server-selected tool profile. |
+| `watch` | `Record<string, unknown> \| null` | no |  |
+
+### `jarvis.agenda.get`
+
+*Direction:* client → server
+
+Get one agenda item and its history. People only, a remote web login too (jarvisAgenda).
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `action` | `"follow_up" \| "ask_agent" \| "ask_person" \| "watch" \| "report" \| "digest" \| "remind" \| "prepare" \| "person_task" \| "run" \| "propose"` | no |  |
+| `actionable` | `boolean` | no |  |
+| `createdAt` | `string` | yes |  |
+| `createdBy` | `"person" \| "jarvis"` | yes |  |
+| `detail` | `string` | no |  |
+| `dueAt` | `string \| null` | no |  |
+| `editedAt` | `string` | yes |  |
+| `editedBy` | `"person" \| "jarvis"` | yes |  |
+| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; })[]` | no |  |
+| `id` | `string` | yes |  |
+| `jobId` | `string \| null` | no |  |
+| `kind` | `"project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other"` | no |  |
+| `nextCheckAt` | `string \| null` | no |  |
+| `paused` | `boolean` | no | The associated project is hidden from Jarvis. |
+| `project` | `string \| null` | no | Canonical project root. |
+| `sessionId` | `string \| null` | no |  |
+| `source` | `"person" \| "jarvis" \| "loop" \| "request" \| "briefing" \| "schedule" \| "calendar" \| "mail" \| "news" \| "mcp"` | yes |  |
+| `status` | `"open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"` | no |  |
+| `title` | `string` | yes |  |
+| `tools` | `string` | no | Server-selected tool profile. |
+| `watch` | `Record<string, unknown> \| null` | no |  |
+
+### `jarvis.agenda.list`
+
+*Direction:* client → server
+
+List agenda items, including paused items. People only, a remote web login too (jarvisAgenda).
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `kind` | `"project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other" \| null` | no |  |
+| `project` | `string \| null` | no | Project root, name or alias. |
+| `status` | `"open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped" \| null` | no |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `items` | `({ action?: "follow_up" \| "ask_agent" \| "ask_person" \| "watch" \| "report" \| "digest" \| "remind" \| "prepare" \| "person_task" \| "run" \| "propose"; actionable?: boolean; createdAt: string; createdBy: "person" \| "jarvis"; detail?: string; dueAt?: string \| null; editedAt: string; editedBy: "person" \| "jarvis"; history?: ({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; })[]; id: string; jobId?: string \| null; kind?: "project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other"; nextCheckAt?: string \| null; paused?: boolean; project?: string \| null; sessionId?: string \| null; source: "person" \| "jarvis" \| "loop" \| "request" \| "briefing" \| "schedule" \| "calendar" \| "mail" \| "news" \| "mcp"; status?: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; title: string; tools?: string; watch?: Record<string, unknown> \| null; })[]` | yes |  |
+
+### `jarvis.agenda.update`
+
+*Direction:* client → server
+
+Edit an agenda item or append a note. Local person only (jarvisAgenda).
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `action` | `"follow_up" \| "ask_agent" \| "ask_person" \| "watch" \| "report" \| "digest" \| "remind" \| "prepare" \| "person_task" \| "run" \| "propose" \| null` | no |  |
+| `actionable` | `boolean \| null` | no |  |
+| `detail` | `string \| null` | no |  |
+| `dueAt` | `string \| null` | no |  |
+| `id` | `string` | yes |  |
+| `jobId` | `string \| null` | no |  |
+| `kind` | `"project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other" \| null` | no |  |
+| `ledgerIds` | `string[]` | no |  |
+| `nextCheckAt` | `string \| null` | no |  |
+| `note` | `string \| null` | no |  |
+| `project` | `string \| null` | no |  |
+| `sessionId` | `string \| null` | no |  |
+| `status` | `"open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped" \| null` | no |  |
+| `title` | `string \| null` | no |  |
+| `watch` | `Record<string, unknown> \| null` | no |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `action` | `"follow_up" \| "ask_agent" \| "ask_person" \| "watch" \| "report" \| "digest" \| "remind" \| "prepare" \| "person_task" \| "run" \| "propose"` | no |  |
+| `actionable` | `boolean` | no |  |
+| `createdAt` | `string` | yes |  |
+| `createdBy` | `"person" \| "jarvis"` | yes |  |
+| `detail` | `string` | no |  |
+| `dueAt` | `string \| null` | no |  |
+| `editedAt` | `string` | yes |  |
+| `editedBy` | `"person" \| "jarvis"` | yes |  |
+| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; })[]` | no |  |
+| `id` | `string` | yes |  |
+| `jobId` | `string \| null` | no |  |
+| `kind` | `"project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other"` | no |  |
+| `nextCheckAt` | `string \| null` | no |  |
+| `paused` | `boolean` | no | The associated project is hidden from Jarvis. |
+| `project` | `string \| null` | no | Canonical project root. |
+| `sessionId` | `string \| null` | no |  |
+| `source` | `"person" \| "jarvis" \| "loop" \| "request" \| "briefing" \| "schedule" \| "calendar" \| "mail" \| "news" \| "mcp"` | yes |  |
+| `status` | `"open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"` | no |  |
+| `title` | `string` | yes |  |
+| `tools` | `string` | no | Server-selected tool profile. |
+| `watch` | `Record<string, unknown> \| null` | no |  |
 
 ### `jarvis.briefing.get`
 
@@ -6813,6 +7018,14 @@ Set the sidebar order (1.47.0).
 | `sessionId` | `string` | yes | Session Jarvis read or instructed; 'ext:<cli>:<id>' for an external session (see external). |
 | `summary` | `string` | no | One short line: what was read or sent. |
 | `ts` | `string` | yes | UTC ISO time. |
+
+### `jarvis.agenda.changed`
+
+| field | type | required | description |
+|---|---|---|---|
+| `by` | `"person" \| "jarvis"` | yes |  |
+| `id` | `string` | yes |  |
+| `operation` | `"create" \| "update" \| "close"` | yes |  |
 
 ### `jarvis.decision`
 

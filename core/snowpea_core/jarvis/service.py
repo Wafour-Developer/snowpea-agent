@@ -41,7 +41,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from snowpea_core.agent import named
+from snowpea_core.config.paths import JARVIS_AGENDA_DB
 from snowpea_core.jarvis import overview
+from snowpea_core.jarvis.agenda import AgendaStore
 from snowpea_core.jarvis.classify import ClassifyRequest
 from snowpea_core.jarvis.clock import Clock, iso
 from snowpea_core.jarvis.delegation import (
@@ -55,8 +57,10 @@ from snowpea_core.jarvis.intake import Digest, Intake
 from snowpea_core.jarvis.ports import Hooks, build_engine, is_task_worker
 from snowpea_core.jarvis.projects import ProjectBook
 from snowpea_core.server.protocol import (
+    AgendaItem,
     ApprovalRequest,
     JarvisAccessNotification,
+    JarvisAgendaChangedNotification,
     JarvisDecision,
     JarvisEscalationNotification,
     JarvisStateNotification,
@@ -229,6 +233,10 @@ class JarvisService:
         #: M90 §2: the setup steps (jarvis/onboarding.py), made on first use.
         self.onboarding: Any = None
         self.projects = ProjectBook(core, self.home / "projects.json")
+        self.agenda = AgendaStore(
+            core.paths.home / JARVIS_AGENDA_DB, self.clock,
+            resolve_project=self.projects.resolve, exposed=self._agenda_exposed,
+        )
         self.escalations = EscalationBook(self.home / "escalations.json")
         self.intake: Intake | None = None
         self.running = False
@@ -275,6 +283,13 @@ class JarvisService:
         if gateway is not None:
             # Messenger routing and notices (WP7) follow this service.
             gateway.jarvis.attach(self)
+
+    async def agenda_changed(self, item: AgendaItem) -> None:
+        change = item.history[-1]
+        event = JarvisAgendaChangedNotification(
+            id=item.id, operation=change.operation, by=change.by,
+        )
+        await self.core.hub.notify("jarvis.agenda.changed", event.model_dump(mode="json"))
 
     # -- small reads -----------------------------------------------------
     @property
@@ -1180,6 +1195,11 @@ class JarvisService:
         if session is not None:
             tools.install(self, session)
 
+    def _agenda_exposed(self, project: str | None) -> bool:
+        """An agenda item's project is visible to Jarvis (M90 §5.1a, §18.3): the
+        same rule as every other path Jarvis sees; no project is always visible."""
+        return not project or not self.path_hidden(project)
+
     def path_hidden(self, path: Path | str) -> bool:
         """True when ``path`` lies in a project hidden from Jarvis (M90 §5.1a).
 
@@ -1879,10 +1899,10 @@ class _TurnReply:
 
 
 def _assistant_tools(service: JarvisService) -> list[Any]:
-    """The briefing and schedule tools (WP8), built when the Jarvis session's tools are."""
-    from snowpea_core.jarvis import assist_tools
+    """The briefing, schedule and agenda tools for the Jarvis session."""
+    from snowpea_core.jarvis import agenda_tools, assist_tools
 
-    return assist_tools.factory(service)
+    return [*assist_tools.factory(service), *agenda_tools.factory(service)]
 
 
 def _proposal_tools(service: JarvisService) -> list[Any]:

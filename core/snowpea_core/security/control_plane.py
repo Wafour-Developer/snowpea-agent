@@ -105,6 +105,7 @@ CONTROL: tuple[ControlEntry, ...] = (
     ControlEntry("daemon.lock", "write", "the lock that keeps one daemon per home"),
     ControlEntry("setup-state.json", "write", "what the setup remembers as tested"),
     ControlEntry("trust", "write", "the trusted-projects record"),
+    ControlEntry("jarvis/agenda.db*", "write", "Jarvis's agenda and item history"),
     ControlEntry("jarvis", "write", "Jarvis mode's delegation rules and ledger"),
     ControlEntry("security", "write", "the security check's own records"),
     ControlEntry("state.db*", "write", "the session store",

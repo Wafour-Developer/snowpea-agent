@@ -959,6 +959,8 @@ REMOTE_LOGIN_ALLOWED: frozenset[str] = REMOTE_LOGIN_METHODS | frozenset({
     "jarvis.session.set",
     # jarvis.briefing.set: only {enabled: false} (jarvis_assist_handlers).
     "jarvis.briefing.get", "jarvis.briefing.set", "mcp.preset.list", "mcp.preset.check",
+    # M90 WP17: the agenda, read-only (person_gate keeps its writes a local person's).
+    "jarvis.agenda.list", "jarvis.agenda.get",
 })
 
 #: Security review 8: what a remote web login may no longer call at all — a

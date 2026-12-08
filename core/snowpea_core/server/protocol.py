@@ -10349,6 +10349,114 @@ class JarvisDelegationChangedNotification(Payload):
     grant: JarvisGrant = Field(description="The grant as it is now.")
 
 
+AgendaActor = Literal["person", "jarvis"]
+AgendaKind = Literal["project", "calendar", "mail", "news", "recurring", "mcp", "other"]
+AgendaAction = Literal[
+    "follow_up", "ask_agent", "ask_person", "watch", "report", "digest", "remind", "prepare",
+    "person_task", "run", "propose",
+]
+AgendaSource = Literal[
+    "person", "jarvis", "loop", "request", "briefing", "schedule", "calendar", "mail", "news",
+    "mcp",
+]
+AgendaStatus = Literal["open", "waiting_person", "waiting_agent", "done", "dropped"]
+AgendaOperation = Literal["create", "update", "close"]
+
+
+class AgendaHistoryEntry(Payload):
+    at: str = Field(description="When the change was recorded, in UTC.")
+    by: AgendaActor
+    operation: AgendaOperation
+    status: AgendaStatus = Field(description="The status after the change.")
+    note: str | None = Field(default=None, description="A check, note or outcome.")
+    ledgerIds: list[str] = Field(default_factory=list, description="Related ledger records.")
+
+
+class AgendaItem(Payload):
+    id: str
+    title: str
+    detail: str = ""
+    kind: AgendaKind = "other"
+    action: AgendaAction = "follow_up"
+    source: AgendaSource
+    project: str | None = Field(default=None, description="Canonical project root.")
+    sessionId: str | None = None
+    status: AgendaStatus = "open"
+    dueAt: str | None = None
+    nextCheckAt: str | None = None
+    jobId: str | None = None
+    watch: dict[str, Any] | None = None
+    tools: str = Field(default="none", description="Server-selected tool profile.")
+    actionable: bool = True
+    paused: bool = Field(default=False, description="The associated project is hidden from Jarvis.")
+    createdAt: str
+    createdBy: AgendaActor
+    editedAt: str
+    editedBy: AgendaActor
+    history: list[AgendaHistoryEntry] = Field(default_factory=list)
+
+
+class JarvisAgendaListParams(Payload):
+    status: AgendaStatus | None = None
+    project: str | None = Field(default=None, description="Project root, name or alias.")
+    kind: AgendaKind | None = None
+
+
+class JarvisAgendaListResult(Payload):
+    items: list[AgendaItem]
+
+
+class JarvisAgendaGetParams(Payload):
+    id: str
+
+
+class JarvisAgendaCreateParams(Payload):
+    title: str = Field(min_length=1, description="Clipped to 160 characters.")
+    detail: str = Field(default="", description="Clipped to 2,000 characters.")
+    kind: AgendaKind = "other"
+    action: AgendaAction = "follow_up"
+    project: str | None = Field(default=None, description="Project root, name or alias.")
+    sessionId: str | None = None
+    dueAt: str | None = None
+    nextCheckAt: str | None = None
+    jobId: str | None = None
+    watch: dict[str, Any] | None = None
+    actionable: bool = True
+    note: str | None = None
+    ledgerIds: list[str] = Field(default_factory=list, max_length=20)
+
+
+class JarvisAgendaUpdateParams(Payload):
+    id: str
+    title: str | None = None
+    detail: str | None = None
+    kind: AgendaKind | None = None
+    action: AgendaAction | None = None
+    project: str | None = None
+    sessionId: str | None = None
+    status: AgendaStatus | None = None
+    dueAt: str | None = None
+    nextCheckAt: str | None = None
+    jobId: str | None = None
+    watch: dict[str, Any] | None = None
+    actionable: bool | None = None
+    note: str | None = None
+    ledgerIds: list[str] = Field(default_factory=list, max_length=20)
+
+
+class JarvisAgendaCloseParams(Payload):
+    id: str
+    outcome: str | None = None
+
+
+class JarvisAgendaChangedNotification(Payload):
+    """An agenda item was written. Fetch the current item by id."""
+
+    id: str
+    operation: AgendaOperation
+    by: AgendaActor
+
+
 class JarvisProject(Payload):
     """What a project is called in conversation (1.53.0), kept in the Jarvis store."""
 
@@ -14276,6 +14384,38 @@ METHODS: dict[str, RpcMethod] = {
             ),
         ),
         _m(
+            "jarvis.agenda.list",
+            JarvisAgendaListParams,
+            JarvisAgendaListResult,
+            "List agenda items, including paused items. People only, a remote web login too "
+            "(jarvisAgenda).",
+        ),
+        _m(
+            "jarvis.agenda.get",
+            JarvisAgendaGetParams,
+            AgendaItem,
+            "Get one agenda item and its history. People only, a remote web login too "
+            "(jarvisAgenda).",
+        ),
+        _m(
+            "jarvis.agenda.create",
+            JarvisAgendaCreateParams,
+            AgendaItem,
+            "Create a person-owned agenda item. Local person only (jarvisAgenda).",
+        ),
+        _m(
+            "jarvis.agenda.update",
+            JarvisAgendaUpdateParams,
+            AgendaItem,
+            "Edit an agenda item or append a note. Local person only (jarvisAgenda).",
+        ),
+        _m(
+            "jarvis.agenda.close",
+            JarvisAgendaCloseParams,
+            AgendaItem,
+            "Mark an agenda item done with an optional outcome. Local person only (jarvisAgenda).",
+        ),
+        _m(
             "jarvis.delegation.list",
             JarvisDelegationListParams,
             JarvisDelegationListResult,
@@ -14905,6 +15045,7 @@ EVENTS: dict[str, type[BaseModel]] = {
     "jarvis.decision": JarvisDecisionNotification,
     "jarvis.escalation": JarvisEscalationNotification,
     "jarvis.delegation.changed": JarvisDelegationChangedNotification,
+    "jarvis.agenda.changed": JarvisAgendaChangedNotification,
     "jarvis.escalation.dismissed": JarvisEscalationsDismissedNotification,
     "jarvis.access": JarvisAccessNotification,
     # 1.56.0: a session's Jarvis switch changed (jarvisSessionSwitch).
@@ -15019,6 +15160,7 @@ CAPABILITIES: list[str] = [
     # jarvis.decision/escalation/delegation.changed, ApprovalRequest.route —
     # M19 WP2 (delegation engine).
     "jarvisDelegation",
+    "jarvisAgenda",
     # jarvis.status/enable/disable/overview, jarvis.project.*, jarvis.state,
     # jarvis.escalations.*, jarvis.escalation.dismissed, jarvis.access,
     # SessionSummary.role/jarvis — M19 WP3/WP4 (Jarvis service and tools).

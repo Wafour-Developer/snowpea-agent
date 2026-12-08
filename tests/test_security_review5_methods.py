@@ -48,7 +48,8 @@ TABLE: dict[str, tuple[str, ...]] = {
         "session.create", "session.prompt", "session.steer", "session.interrupt",
         "session.close", "session.rename", "session.setMode", "session.setModel",
         "session.setEffort", "session.setAgent", "session.setActive", "session.pin",
-        "session.archive", "session.deleteSaved", "session.delete", "session.fork", "session.lineage",
+        "session.archive", "session.deleteSaved", "session.delete", "session.fork",
+        "session.lineage",
         "session.compact", "session.continue", "session.notice", "session.artifacts",
         "session.paths",
         "session.attachments",
@@ -135,6 +136,7 @@ TABLE: dict[str, tuple[str, ...]] = {
         "jarvis.project.rename", "jarvis.project.alias", "jarvis.escalations.list",
         "jarvis.escalations.dismiss", "jarvis.ledger", "jarvis.delegation.list",
         "jarvis.handback", "jarvis.briefing.get",
+        "jarvis.agenda.list", "jarvis.agenda.get",
         # 1.56.0: the per-session Jarvis switch (grants nothing by itself).
         "jarvis.session.set",
         # jarvis.briefing.set: a remote login only turns it off (review 8, H8-2).
@@ -166,6 +168,8 @@ TABLE: dict[str, tuple[str, ...]] = {
         "guidelines.set",
         # state.db growth control rewrites and drops stored history.
         "storage.stats", "storage.compact", "storage.vacuum",
+        # M90 WP17: the agenda's writes; its reads are with the Jarvis reads.
+        "jarvis.agenda.create", "jarvis.agenda.update", "jarvis.agenda.close",
         # Security review 8, H8-2 (was yynnnn): a grant persists; a remote login
         # still revokes, takes over and hands back.
         "jarvis.delegation.set",

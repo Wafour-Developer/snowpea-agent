@@ -29,7 +29,7 @@ _NOT_SNOWPEA_HOME = {
 
 
 def _classified(name: str) -> bool:
-    return cp.entry_for((name,)) is not None or name in cp.WORKING
+    return cp.entry_for(tuple(name.split("/"))) is not None or name in cp.WORKING
 
 
 def test_every_declared_home_entry_is_classified(tmp_path: Path) -> None:
@@ -65,6 +65,7 @@ def test_no_source_builds_a_home_file_that_is_not_declared() -> None:
     (".mcp.json", "write"),
     ("state.db", "write"), ("state.db-wal", "write"),
     ("jarvis/delegation.db", "write"), ("jarvis/jobs.json", "write"),
+    ("jarvis/agenda.db", "write"), ("jarvis/agenda.db-journal", "write"),
     ("trust/projects.json", "write"), ("trust/migrated.json", "write"),
     ("daemon.lock", "write"), ("setup-state.json", "write"),
     (".codex/auth.json", "all"), (".claude/.credentials.json", "all"),
