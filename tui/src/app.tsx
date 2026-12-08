@@ -117,6 +117,7 @@ import {
   createLiveEventThrottle,
   type ChildEventBuffer,
 } from "./state/coalesce.js";
+import { EARLIER_LEFT_OUT, resumeParams } from "./resumeLimit.js";
 import { useSpinner } from "./hooks/useSpinner.js";
 import { useKnownAgents } from "./hooks/useKnownAgents.js";
 import { clampFocus, focusDown, focusUp, isInput, INPUT_FOCUS, type Focus } from "./state/focus.js";
@@ -398,7 +399,14 @@ export interface AppProps {
   /** Delegation mode as `session.create` reported it. */
   initialDelegation?: boolean;
   /** `--session <id>`: the `session.resume` answer for the session this TUI attached to. */
-  attached?: { events: SessionEvent[]; mode?: string; autoAfterPlan?: boolean; delegation?: boolean };
+  attached?: {
+    events: SessionEvent[];
+    mode?: string;
+    autoAfterPlan?: boolean;
+    delegation?: boolean;
+    /** The bounded replay (capability resumeLimit) left older events out. */
+    more?: boolean;
+  };
   /** OSC 7501 status emitter (terminal sessions); absent in plain terminals. */
   osc?: OscEmitter;
   /**
@@ -929,6 +937,7 @@ export function App({
   useEffect(() => {
     if (!attached) return;
     if (attached.events.length > 0) dispatch({ type: "session/replay", events: attached.events });
+    if (attached.more) showToast(EARLIER_LEFT_OUT);
     if (typeof attached.mode === "string") {
       dispatch({ type: "mode", mode: attached.mode as Mode, autoAfterPlan: attached.autoAfterPlan === true });
     }
@@ -1439,7 +1448,7 @@ export function App({
         resumingRef.current = true;
       }
       void client
-        .call("session.resume", { sessionId: target, afterSeq: 0 })
+        .call("session.resume", resumeParams(target, client.serverCapabilities?.()))
         .then((result) => {
           if (into === "main") {
             activeSessionRef.current = target;
@@ -1474,6 +1483,7 @@ export function App({
             if (into === "child") dispatch({ type: "child/replay", sessionId: target, events });
             else dispatch({ type: "session/replay", events });
           }
+          if (into === "main" && result?.more === true) showToast(EARLIER_LEFT_OUT);
           // The daemon restored the session's own mode; the HUD must say the
           // one the next turn will actually run under, not the launch flag.
           if (into === "main" && typeof result?.mode === "string") {

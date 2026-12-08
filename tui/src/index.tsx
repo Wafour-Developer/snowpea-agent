@@ -38,6 +38,7 @@ import { installAltScreen } from "./layout/screen.js";
 import { splitKeypresses } from "./input/keys.js";
 import { TuiClient } from "./rpc/client.js";
 import type { Mode } from "./rpc/sdk.js";
+import { resumeParams } from "./resumeLimit.js";
 import { rpcCode, rpcErrorText } from "./state/errors.js";
 import { TUI_VERSION } from "./version.js";
 
@@ -276,12 +277,13 @@ export class AttachError extends Error {}
  * a lost connection stays a plain error so the caller can say so.
  */
 export async function attachSession(
-  client: Pick<TuiClient, "call">,
+  client: Pick<TuiClient, "call"> & Partial<Pick<TuiClient, "serverCapabilities">>,
   id: string,
 ): Promise<{ sessionId: string; attached: NonNullable<AppProps["attached"]> }> {
   let result: any;
   try {
-    result = await client.call("session.resume", { sessionId: id, afterSeq: 0 });
+    // A core that can bound the replay is asked for the newest events only.
+    result = await client.call("session.resume", resumeParams(id, client.serverCapabilities?.()));
   } catch (error) {
     const raw = error as { code?: unknown; data?: unknown } | null;
     if (!raw || (raw.code === undefined && raw.data === undefined)) throw error;
@@ -297,6 +299,7 @@ export async function attachSession(
       mode: typeof result.mode === "string" ? result.mode : undefined,
       autoAfterPlan: result.autoAfterPlan === true,
       delegation: result.delegation === true,
+      ...(result.more === true ? { more: true } : {}),
     },
   };
 }
