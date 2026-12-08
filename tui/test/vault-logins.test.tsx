@@ -1,7 +1,7 @@
 /**
  * `/jarvis logins` (M90 §9.6, capability `jarvisVault`): list and revoke the
- * logins Jarvis may fill in, and the masked prompt for a 2FA code. A password is
- * never typed in the TUI; a code goes to one call and is never echoed.
+ * logins Jarvis may fill in. A password or a code is never typed here: codes go
+ * through the login-step card (`/browser login code`).
  */
 
 import React from "react";
@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 
 import { App } from "../src/app.js";
 import { runLoginsCommand, type VaultDeps } from "../src/hooks/vaultLogins.js";
-import { ADD_NOTE, codeRequestNote, loginsSubCommands, parseLoginsCommand, readVault, vaultLines } from "../src/slash/vaultLogins.js";
+import { ADD_NOTE, loginsSubCommands, parseLoginsCommand, readVault, vaultLines } from "../src/slash/vaultLogins.js";
 import { fakeStdin, fakeStdout, sleep, type } from "./tty.js";
 
 const CRED = { id: "cred-1", handle: "github-com", label: "GitHub", origins: ["https://github.com"], userHint: "ab***@gmail.com", state: "suspect", confirmEachUse: true, failures: 2 };
@@ -19,16 +19,15 @@ const LIST = {
   enabled: true,
   keySource: "file",
   warning: null,
-  codeRequests: [{ requestId: "req-1", handle: "github-com", origin: "https://github.com", sessionId: "s", expiresAt: "z" }],
 };
 
 describe("parseLoginsCommand", () => {
-  it("reads list, revoke, code and add, and nothing else", () => {
+  it("reads list, revoke and add, and nothing else (a code is not entered here)", () => {
     expect(parseLoginsCommand("/jarvis logins")).toEqual({ kind: "list" });
     expect(parseLoginsCommand("/jarvis logins list")).toEqual({ kind: "list" });
     expect(parseLoginsCommand("/jarvis logins revoke 1")).toEqual({ kind: "revoke", ref: "1", logout: false });
     expect(parseLoginsCommand("/jarvis logins revoke github-com logout")).toEqual({ kind: "revoke", ref: "github-com", logout: true });
-    expect(parseLoginsCommand("/jarvis logins code 1")).toEqual({ kind: "code", ref: "1" });
+    expect(parseLoginsCommand("/jarvis logins code 1")?.kind).toBe("invalid");
     expect(parseLoginsCommand("/jarvis logins add")).toEqual({ kind: "add" });
     expect(parseLoginsCommand("/jarvis logins wipe")?.kind).toBe("invalid");
     expect(parseLoginsCommand("/jarvis logins code 1 482913")?.kind).toBe("invalid");
@@ -49,12 +48,7 @@ describe("lines", () => {
     expect(text).toContain("1. GitHub (github-com) ab***@gmail.com — https://github.com [suspect, asks each time, 2 wrong password(s)]");
     expect(text).not.toContain("gone");
     expect(text).toContain("Warning: the vault's key is a file");
-    expect(text).toContain("Code wanted 1: github-com at https://github.com — /jarvis logins code 1");
-  });
-
-  it("notes a code request without a code or an origin path", () => {
-    expect(codeRequestNote({ handle: "github-com", origin: "https://github.com" })).toContain("github-com needs a one-time code at https://github.com");
-    expect(codeRequestNote({})).toBeNull();
+    expect(text).not.toContain("Code wanted");
   });
 });
 
@@ -65,7 +59,6 @@ function deps(over: Partial<VaultDeps> & { answers?: Record<string, any> } = {})
   const answers: Record<string, any> = {
     "jarvis.vault.list": LIST,
     "jarvis.vault.revoke": { credential: CRED },
-    "jarvis.vault.code": { accepted: true },
     ...over.answers,
   };
   const value: VaultDeps = {
@@ -79,7 +72,6 @@ function deps(over: Partial<VaultDeps> & { answers?: Record<string, any> } = {})
     note: (t) => notes.push(t),
     toast: (t) => toasts.push(t),
     confirm: async () => true,
-    askCode: async () => "482913",
     ...over,
   };
   return { value, calls, notes, toasts };
@@ -107,36 +99,19 @@ describe("runLoginsCommand", () => {
     expect(nobody.notes[0]).toContain("no saved login");
   });
 
-  it("the code goes through the masked prompt to one call and is never echoed", async () => {
-    const env = deps();
-    await runLoginsCommand({ kind: "code", ref: "1" }, env.value);
-    expect(env.calls.at(-1)).toEqual({ method: "jarvis.vault.code", params: { requestId: "req-1", code: "482913" } });
-    expect(JSON.stringify([env.notes, env.toasts])).not.toContain("482913");
-    expect(env.notes[0]).toContain("Code sent");
-  });
-
-  it("sends no code when the prompt is cancelled or missing", async () => {
-    const cancelled = deps({ askCode: async () => null });
-    await runLoginsCommand({ kind: "code", ref: "1" }, cancelled.value);
-    expect(cancelled.calls.map((c) => c.method)).toEqual(["jarvis.vault.list"]);
-    const none = deps({ askCode: undefined });
-    await runLoginsCommand({ kind: "code", ref: "1" }, none.value);
-    expect(none.calls.map((c) => c.method)).toEqual(["jarvis.vault.list"]);
-  });
-
-  it("a refusal never repeats what the daemon quoted", async () => {
-    const locked = Object.assign(new Error("code 482913 refused"), { data: { code: "terminal_locked" } });
-    const env = deps({ answers: { "jarvis.vault.code": locked } });
-    await runLoginsCommand({ kind: "code", ref: "1" }, env.value);
-    expect(env.notes.at(-1)).toContain("unlock");
-    expect(JSON.stringify(env.notes)).not.toContain("482913");
-  });
-
   it("add points at the desktop app and calls nothing", async () => {
     const env = deps();
     await runLoginsCommand({ kind: "add" }, env.value);
     expect(env.calls).toEqual([]);
     expect(env.notes[0]).toBe(ADD_NOTE);
+  });
+
+  it("a refused revoke is worded by its code only, never by the daemon's text", async () => {
+    const locked = Object.assign(new Error("could not remove ab***@gmail.com"), { data: { code: "terminal_locked" } });
+    const env = deps({ answers: { "jarvis.vault.revoke": locked } });
+    await runLoginsCommand({ kind: "revoke", ref: "1", logout: false }, env.value);
+    expect(env.notes.at(-1)).toContain("unlock");
+    expect(JSON.stringify(env.notes)).not.toContain("could not remove");
   });
 
   it("is gated on the capability", async () => {
@@ -199,25 +174,5 @@ describe("/jarvis logins in the app", () => {
     expect(client.calls.map((c) => c.method)).toContain("jarvis.vault.list");
     expect(client.calls.map((c) => c.method)).not.toContain("command.run");
     expect(text).toContain("ab***@gmail.com");
-  });
-
-  it("a code request leaves a note, and the masked prompt never shows the digits", async () => {
-    const client = fakeClient({ "jarvis.vault.list": LIST, "jarvis.vault.code": { accepted: true } });
-    const { stdin, stdout, instance } = await open(client);
-    client.listeners().onJarvisVaultCodeRequested({ requestId: "req-1", handle: "github-com", origin: "https://github.com" });
-    await sleep(200);
-    expect(stdout.text()).toContain("github-com needs a one-time code");
-    await type(stdin, "/jarvis logins code 1 ", 8);
-    stdin.write("\r");
-    await sleep(500);
-    stdin.write("482913");
-    await sleep(200);
-    const shown = stdout.text();
-    expect(shown).toContain("••••••");
-    stdin.write("\r");
-    await sleep(400);
-    instance.unmount();
-    expect(shown.slice(shown.lastIndexOf("Code for"))).not.toContain("482913");
-    expect(client.calls.find((c) => c.method === "jarvis.vault.code")?.params).toEqual({ requestId: "req-1", code: "482913" });
   });
 });

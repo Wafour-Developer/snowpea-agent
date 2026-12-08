@@ -1,9 +1,9 @@
 /**
  * `/jarvis logins` (M90 §9.6, capability `jarvisVault`): the logins Jarvis may
- * fill in for the person. List and revoke, and the masked prompt for a 2FA code
- * request. Pure parts: the parser, the readers and the lines.
+ * fill in for the person. List and revoke. Pure parts: the parser, the readers and the lines.
  *
- * Adding a login is NOT done here: a password typed in a terminal can end up in
+ * Codes for a login step go through the login-step card's code prompt
+ * (`/browser login code`), not here. Adding a login is NOT done here: a password typed in a terminal can end up in
  * history, scrollback or a log. `/jarvis logins add` points at the desktop
  * app's secure form. A password or a code never goes through a note.
  */
@@ -15,14 +15,13 @@ export const VAULT_CAPABILITY = "jarvisVault";
 export type LoginsCommand =
   | { kind: "list" }
   | { kind: "revoke"; ref: string; logout: boolean }
-  | { kind: "code"; ref: string }
   | { kind: "add" }
   | { kind: "invalid"; usage: string };
 
-export const LOGINS_USAGE = "/jarvis logins [revoke <n> [logout] | code <n>]";
+export const LOGINS_USAGE = "/jarvis logins [revoke <n> [logout]]";
 
 export const LOGINS_ACTIONS: ReadonlyArray<{ action: string; summary: string }> = [
-  { action: "logins", summary: "The logins Jarvis may fill in: /jarvis logins [revoke <n> | code <n>]." },
+  { action: "logins", summary: "The logins Jarvis may fill in: /jarvis logins [revoke <n>]." },
 ];
 
 /** `null` when the line is not `/jarvis logins …` (so the Jarvis screens' own parser sees it). */
@@ -33,7 +32,6 @@ export function parseLoginsCommand(line: string): LoginsCommand | null {
   const [action, ref, ...rest] = words;
   if (action === undefined || (action === "list" && ref === undefined)) return { kind: "list" };
   if (action === "add" && ref === undefined) return { kind: "add" };
-  if (action === "code" && ref !== undefined && rest.length === 0) return { kind: "code", ref };
   if (action === "revoke" && ref !== undefined) {
     if (rest.length === 0) return { kind: "revoke", ref, logout: false };
     if (rest.length === 1 && rest[0] === "logout") return { kind: "revoke", ref, logout: true };
@@ -66,15 +64,8 @@ export interface LoginRow {
   lastUsedAt: string | null;
 }
 
-export interface CodeRequestRow {
-  requestId: string;
-  handle: string;
-  origin: string;
-}
-
 export interface Vault {
   logins: LoginRow[];
-  codeRequests: CodeRequestRow[];
   enabled: boolean;
   keySource: string | null;
   warning: string | null;
@@ -104,10 +95,6 @@ export function readVault(raw: unknown): Vault | null {
         },
       ];
     }),
-    codeRequests: (Array.isArray(r.codeRequests) ? r.codeRequests : []).flatMap((row) => {
-      const c = record(row);
-      return typeof c.requestId === "string" ? [{ requestId: c.requestId, handle: text(c.handle) ?? "", origin: text(c.origin) ?? "" }] : [];
-    }),
   };
 }
 
@@ -123,16 +110,8 @@ export function vaultLines(vault: Vault): string {
     const flags = [l.state !== "active" ? l.state : null, l.confirmEachUse ? "asks each time" : null, l.failures > 0 ? `${l.failures} wrong password(s)` : null].filter(Boolean).join(", ");
     lines.push(`${i + 1}. ${l.label ?? l.handle} (${l.handle}) ${l.userHint} — ${l.origins.join(" ")}${flags ? ` [${flags}]` : ""}`);
   });
-  vault.codeRequests.forEach((c, i) => lines.push(`Code wanted ${i + 1}: ${c.handle} at ${c.origin} — /jarvis logins code ${i + 1}`));
   return lines.join("\n");
 }
 
 export const ADD_NOTE =
   "Add a login in the desktop app (Settings › Jarvis › Logins). A password is not typed in the terminal: it could end up in history or scrollback.";
-
-export function codeRequestNote(payload: unknown): string | null {
-  const p = record(payload);
-  const handle = text(p.handle);
-  if (!handle) return null;
-  return `${handle} needs a one-time code${text(p.origin) ? ` at ${text(p.origin)}` : ""}. /jarvis logins code lists it.`;
-}

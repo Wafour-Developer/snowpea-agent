@@ -1,9 +1,7 @@
 /**
- * `/jarvis logins` (M90 §9.6, capability `jarvisVault`): list, revoke (after a
- * confirmation) and the masked code prompt, through `jarvis.vault.list`,
- * `jarvis.vault.revoke` and `jarvis.vault.code`. No password is ever typed or
- * stored here; a code goes through the masked prompt to one call and is not
- * echoed in a note, a toast or an error line. Written against small
+ * `/jarvis logins` (M90 §9.6, capability `jarvisVault`): list and revoke (after a
+ * confirmation), through `jarvis.vault.list` and `jarvis.vault.revoke`. No
+ * password or code is ever typed or stored here. Written against small
  * dependencies so the tests drive it without a terminal.
  */
 
@@ -24,7 +22,6 @@ export interface VaultDeps {
   note(text: string, warning?: boolean): void;
   toast(text: string): void;
   confirm?: (question: string) => Promise<boolean>;
-  askCode?: (question: string) => Promise<string | null>;
 }
 
 const REFUSED: Record<string, string> = {
@@ -93,26 +90,5 @@ export async function runLoginsCommand(command: LoginsCommand, deps: VaultDeps):
       deps.note(`removing the login failed: ${why(error)}`, true);
     }
     return;
-  }
-  // code
-  const request = pick(vault.codeRequests, command.ref, (c) => [c.requestId, c.handle]);
-  if (!request) {
-    deps.note("no code is being asked for; /jarvis logins lists what waits");
-    return;
-  }
-  if (!deps.askCode) {
-    deps.note("this terminal cannot take a code safely; nothing was sent", true);
-    return;
-  }
-  const code = await deps.askCode(`Code for ${request.handle}${request.origin ? ` at ${request.origin}` : ""}:`);
-  if (code === null || code === "") {
-    deps.toast("login code: none sent");
-    return;
-  }
-  try {
-    const answer = await deps.call("jarvis.vault.code", { requestId: request.requestId, code });
-    deps.note(answer?.accepted === true ? `Code sent to ${request.handle}.` : "The code was not accepted; the request may have expired.");
-  } catch (error: unknown) {
-    deps.note(`sending the code failed: ${why(error)}`, true);
   }
 }

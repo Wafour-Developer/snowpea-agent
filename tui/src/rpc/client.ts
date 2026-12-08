@@ -157,8 +157,7 @@ export interface TuiClientListeners {
   onBrowserModuleProgress?: (params: unknown) => void;
   /** A browser waits on the person (capability `browserLoginHandoff`, M90 §9). */
   onBrowserLoginPending?: (params: unknown) => void;
-  /** The login vault asks for a 2FA code, or says something (capability `jarvisVault`, M90 §9.6). */
-  onJarvisVaultCodeRequested?: (params: unknown) => void;
+  /** The login vault says something (capability `jarvisVault`, M90 §9.6). */
   onJarvisVaultChanged?: (params: unknown) => void;
 }
 
@@ -249,7 +248,6 @@ export class TuiClient {
     untypedOn("guidelines.changed", (params) => this.listeners.onGuidelinesChanged?.(params));
     untypedOn("browser.module.progress", (params) => this.listeners.onBrowserModuleProgress?.(params));
     untypedOn("browser.login.pending", (params) => this.listeners.onBrowserLoginPending?.(params));
-    untypedOn("jarvis.vault.codeRequested", (params) => this.listeners.onJarvisVaultCodeRequested?.(params));
     untypedOn("jarvis.vault.changed", (params) => this.listeners.onJarvisVaultChanged?.(params));
     untypedOn("sessions.changed", (params) => this.listeners.onSessionsChanged?.(params));
     untypedOn("settings.changed", (params: any) => {

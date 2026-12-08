@@ -59,7 +59,7 @@ import { GUIDELINES_CAPABILITY, runGuidelinesCommand } from "./hooks/guidelines.
 import { BROWSER_CAPABILITY, runBrowserCommand } from "./hooks/browser.js";
 import { ProgressPrinter, browserSubCommands, parseBrowserCommand } from "./slash/browser.js";
 import { pendingNote } from "./slash/browserLogin.js";
-import { codeRequestNote, loginsSubCommands, parseLoginsCommand } from "./slash/vaultLogins.js";
+import { loginsSubCommands, parseLoginsCommand } from "./slash/vaultLogins.js";
 import { runLoginsCommand } from "./hooks/vaultLogins.js";
 import { CodePrompt } from "./components/CodePrompt.js";
 import { WebScreen } from "./components/WebScreen.js";
@@ -1056,10 +1056,6 @@ export function App({
         }
       },
       // The browser module's install job (started by `/browser install|update`).
-      onJarvisVaultCodeRequested: (params) => {
-        const note = codeRequestNote(params);
-        if (note) dispatch({ type: "note", text: note, warning: true });
-      },
       onJarvisVaultChanged: (params) => {
         const p = params as { action?: unknown; message?: unknown } | null;
         if (p?.action === "notice" && typeof p.message === "string") dispatch({ type: "note", text: p.message, warning: true });
@@ -2344,16 +2340,6 @@ export function App({
               answer: (yes) => {
                 setVaultAsk(null);
                 resolve(yes);
-              },
-            });
-          }),
-        askCode: (question) =>
-          new Promise<string | null>((resolve) => {
-            setCodeAsk({
-              question,
-              answer: (code) => {
-                setCodeAsk(null);
-                resolve(code);
               },
             });
           }),
