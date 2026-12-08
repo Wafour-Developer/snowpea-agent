@@ -869,7 +869,9 @@ async def test_writes_stay_in_the_jarvis_folder(tmp_path: Path) -> None:
         assert done.ok
         assert (await _call(core, "todo_list", {})).output == "the to-do list is empty"
         assert "[x]" in (await _call(core, "todo_list", {"includeDone": True})).output
-        assert json.loads((folder / "todos.json").read_text())["todos"][0]["done"] is True
+        # M90 §18.11.4: the to-do lives in the agenda; the old file is not written any more.
+        assert not (folder / "todos.json").exists()
+        assert core.jarvis.agenda.get(added.meta["id"], actor="person").status == "done"
     finally:
         await daemon.stop()
 

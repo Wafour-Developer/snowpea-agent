@@ -222,6 +222,10 @@ PLAIN: dict[str, str] = {
     "context": "autoCompact autoCompactPercent keepLastMessages",
     "daemon": "idleTimeoutSec keepAwake",
     "jarvis": (
+        "agenda.calendar.enabled agenda.calendar.prepareLeadMinutes "
+        "agenda.calendar.remindLeadMinutes agenda.calendar.syncMinutes agenda.mail.enabled "
+        "agenda.mail.syncMinutes agenda.mail.workingHours agenda.news.schedule "
+        "agenda.news.source agenda.news.topics "
         "briefing.enabled briefing.instructions briefing.schedule briefing.sections "
         "briefing.timezone briefings.projects.[].enabled briefings.projects.[].instructions "
         "briefings.projects.[].project briefings.projects.[].schedule "

@@ -40,7 +40,6 @@ import json
 import os
 import re
 import secrets
-import uuid
 from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -1450,12 +1449,21 @@ def _next_due(item: dict[str, Any]) -> str | None:
             return due.isoformat()
 
 
+def _todo_actor(ctx: ToolContext) -> Any:
+    """The person's own request makes a person's to-do; anything else is Jarvis's item."""
+    return "person" if human_turn(ctx.session) else "jarvis"
+
+
 async def todo_add(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+    """An alias of an agenda person_task (M90 §18.11.4)."""
+    from snowpea_core.jarvis import agenda_fold
+    from snowpea_core.jarvis.agenda import AgendaError
+    from snowpea_core.server.protocol import JarvisAgendaCreateParams
+
     service = _service(ctx)
     text = _text(args, "text", limit=500)
-    book = TodoBook(service.folder())
-    items = book.load()
-    if len([i for i in items if not i.get("done")]) >= TODO_MAX:
+    agenda_fold.import_todos(service)
+    if len(agenda_fold.todo_items(service)) >= TODO_MAX:
         raise Refused(f"the list holds at most {TODO_MAX} open items")
     due = _text(args, "due", required=False, limit=40) or None
     repeat = _text(args, "repeat", required=False, limit=10) or None
@@ -1464,56 +1472,61 @@ async def todo_add(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
             raise Refused("repeat is daily, weekly or monthly")
         if due is None or _due_date(due) is None:
             raise Refused("a repeating to-do needs a due date, YYYY-MM-DD")
-    item = {
-        "id": f"t-{uuid.uuid4().hex[:6]}",
-        "text": text,
-        "due": due,
-        "repeat": repeat,
-        "project": _text(args, "project", required=False, limit=200) or None,
-        "done": False,
-        "createdAt": service.now_iso(),
-    }
-    items.append(item)
-    book.save(items)
-    return _result(f"added {item['id']}: {text}", id=item["id"])
+    project = _text(args, "project", required=False, limit=200) or None
+    due_at = agenda_fold.due_at(due) if due and _due_date(due) is not None else None
+    detail = text if len(text) > 160 else ""
+    if due and due_at is None:
+        detail = f"{detail}\ndue: {due}".strip()
+    params = JarvisAgendaCreateParams(
+        title=text[:160], detail=detail, kind="project" if project else "other",
+        action="person_task", project=project, dueAt=due_at,
+        watch={"repeat": repeat} if repeat else None,
+    )
+    actor = _todo_actor(ctx)
+    try:
+        item = service.agenda.create(params, actor=actor, source=actor)
+    except AgendaError as exc:
+        raise Refused(str(exc)) from exc
+    await service.agenda_changed(item)
+    return _result(f"added {item.id}: {text}", id=item.id)
 
 
 async def todo_list(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+    from snowpea_core.jarvis import agenda_fold
+
     service = _service(ctx)
-    items = TodoBook(service.folder()).load()
-    if not args.get("includeDone"):
-        items = [i for i in items if not i.get("done")]
+    agenda_fold.import_todos(service)
+    items = agenda_fold.todo_items(service, include_done=bool(args.get("includeDone")))
     if not items:
         return _result("the to-do list is empty")
-    lines = [
-        f"{'[x]' if i.get('done') else '[ ]'} {i.get('id')} {i.get('text')}"
-        + (f" (due {i['due']}" + (f", {i['repeat']}" if i.get("repeat") else "") + ")"
-           if i.get("due") else "")
-        + (f" [{i['project']}]" if i.get("project") else "")
-        for i in items
-    ]
+    lines = [agenda_fold.todo_line(service, item) for item in items]
     return _result("\n".join(lines), count=len(items))
 
 
 async def todo_done(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+    from snowpea_core.jarvis import agenda_fold
+    from snowpea_core.jarvis.agenda import AgendaError
+
     service = _service(ctx)
     todo_id = _text(args, "id", limit=40)
-    book = TodoBook(service.folder())
-    items = book.load()
-    for item in items:
-        if item.get("id") == todo_id:
-            moved = _next_due(item)
-            if moved is not None:
-                # A repeating to-do stays open, due on its next day.
-                item["due"] = moved
-                item["lastDoneAt"] = service.now_iso()
-                book.save(items)
-                return _result(f"done: {item.get('text')} (next due {moved})")
-            item["done"] = True
-            item["doneAt"] = service.now_iso()
-            book.save(items)
-            return _result(f"done: {item.get('text')}")
-    raise Refused(f"no to-do {todo_id}")
+    agenda_fold.import_todos(service)
+    item = agenda_fold.find_todo(service, todo_id)
+    if item is None or item.status in ("done", "dropped"):
+        raise Refused(f"no to-do {todo_id}")
+    moved = _next_due(
+        {"repeat": (item.watch or {}).get("repeat"), "due": agenda_fold.due_day(item)}
+    )
+    try:
+        # A repeating to-do stays open, due on its next day.
+        after = service.agenda.step_task(
+            item.id, actor=_todo_actor(ctx),
+            note=f"done (next due {moved})" if moved else "done",
+            next_due=agenda_fold.due_at(moved) if moved else None,
+        )
+    except AgendaError as exc:
+        raise Refused(str(exc)) from exc
+    await service.agenda_changed(after)
+    return _result(f"done: {item.title}" + (f" (next due {moved})" if moved else ""))
 
 
 # ---------------------------------------------------------------------------

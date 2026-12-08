@@ -1197,6 +1197,41 @@ class JarvisOnboardingSettings(_Model):
     remindDays: int = Field(default=3, ge=1, le=90)
 
 
+class JarvisAgendaCalendarSettings(_Model):
+    """Calendar items (M90 §18.11.1, L9): on once Calendar is connected."""
+
+    enabled: bool = True
+    syncMinutes: int = Field(default=30, ge=5, le=24 * 60)
+    remindLeadMinutes: int = Field(default=10, ge=1, le=24 * 60)
+    prepareLeadMinutes: int = Field(default=60, ge=1, le=24 * 60)
+
+
+class JarvisAgendaMailSettings(_Model):
+    """Mail items (M90 §18.11.1): on once the mail server is connected."""
+
+    enabled: bool = True
+    syncMinutes: int = Field(default=60, ge=5, le=24 * 60)
+    #: ``HH:MM-HH:MM`` in the daemon's local time; ``None`` is any hour.
+    workingHours: str | None = None
+
+
+class JarvisAgendaNewsSettings(_Model):
+    """News topics (M90 §18.11.1, L12): none until the person adds some."""
+
+    topics: list[str] = Field(default_factory=list, max_length=10)
+    #: Cron expression, daemon-local time.
+    schedule: str = "0 8 * * *"
+    source: Literal["search"] = "search"
+
+
+class JarvisAgendaSettings(_Model):
+    """What fills the agenda besides Jarvis's own items (M90 §18.11)."""
+
+    calendar: JarvisAgendaCalendarSettings = Field(default_factory=JarvisAgendaCalendarSettings)
+    mail: JarvisAgendaMailSettings = Field(default_factory=JarvisAgendaMailSettings)
+    news: JarvisAgendaNewsSettings = Field(default_factory=JarvisAgendaNewsSettings)
+
+
 class JarvisSettings(_Model):
     """Jarvis mode (M19, beta, 1.53.0): one supervising session per daemon.
 
@@ -1227,6 +1262,8 @@ class JarvisSettings(_Model):
     proactive: JarvisProactiveSettings = Field(default_factory=JarvisProactiveSettings)
     briefing: JarvisBriefingSettings = Field(default_factory=JarvisBriefingSettings)
     briefings: JarvisBriefingsSettings = Field(default_factory=JarvisBriefingsSettings)
+    #: M90 §18.11: calendar, mail and news items.
+    agenda: JarvisAgendaSettings = Field(default_factory=JarvisAgendaSettings)
     budget: JarvisBudgetSettings = Field(default_factory=JarvisBudgetSettings)
     #: M90 §18.2: the periodic review (jarvis/loop.py).
     loop: JarvisLoopSettings = Field(default_factory=JarvisLoopSettings)

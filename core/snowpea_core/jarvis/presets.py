@@ -551,9 +551,20 @@ async def apply(core: Core, params: McpPresetApplyParams) -> McpPresetApplyResul
     }
 
     async with _LOCK:
-        return await _apply_locked(
+        result = await _apply_locked(
             core, params, preset, named, entries, permissions, secret_values, wanted_jobs, by_suffix
         )
+    await _agenda_follows(core)
+    return result
+
+
+async def _agenda_follows(core: Core) -> None:
+    """A connected or removed preset starts or stops the agenda's sync jobs (M90 §18.11)."""
+    from snowpea_core.jarvis.service import service_of
+
+    service = service_of(core)
+    if service.running:
+        await service.sync_agenda()
 
 
 async def _apply_locked(
@@ -794,7 +805,9 @@ async def remove(core: Core, preset_id: str) -> McpPresetRemoveResult:
                 "server's logout command, or revoke the app's access in your Microsoft "
                 "account settings."
             )
-        return McpPresetRemoveResult(removed=True, servers=servers, jobs=jobs, notice=notice)
+        result = McpPresetRemoveResult(removed=True, servers=servers, jobs=jobs, notice=notice)
+    await _agenda_follows(core)
+    return result
 
 
 def applied_servers(core: Core) -> dict[str, dict[str, Any]]:

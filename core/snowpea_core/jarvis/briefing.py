@@ -603,7 +603,12 @@ def _loop_reports_text(service: Any, since: datetime) -> str:
 
 
 def _todos_text(service: Any, project: str | None = None) -> str:
-    items = [i for i in jarvis_tools.TodoBook(service.folder()).load() if not i.get("done")]
+    from snowpea_core.jarvis import agenda_fold
+
+    agenda_fold.import_todos(service)  # once; the to-dos are agenda items now (§18.11.4)
+    items = [
+        {"text": i.title, "due": agenda_fold.due_day(i)} for i in agenda_fold.todo_items(service)
+    ]
     if project is not None:
         # A to-do has no project of its own: the ones that name this project (or an alias).
         names = {_project_name(service, project).casefold()}

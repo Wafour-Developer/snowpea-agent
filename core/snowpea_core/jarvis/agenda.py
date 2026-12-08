@@ -8,9 +8,10 @@ import sqlite3
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
@@ -37,6 +38,17 @@ CLOSED = ("done", "dropped")
 JARVIS_SOURCES = ("jarvis", "loop", "request")
 JARVIS_UPDATES = frozenset({"status", "dueAt", "nextCheckAt"})
 TOOL_PROFILES = {"calendar": "read:calendar", "mail": "read:mail", "news": "search"}
+#: Sources only Jarvis itself may use through its tools (§18.3).
+JARVIS_OWN_SOURCES = "('jarvis', 'loop', 'request')"
+#: Sources the server writes by deterministic sync and mirrors (§18.11): they do not
+#: count toward Jarvis's caps and have their own (``OPEN_SOURCE_CAPS``).
+SERVER_SOURCES = ("schedule", "briefing", "calendar", "mail", "news")
+#: Sources whose items come from content other people wrote (§18.11.3): never actionable.
+DERIVED_SOURCES = ("calendar", "mail", "news", "mcp")
+DERIVED_ACTIONS = frozenset({"remind", "report", "follow_up", "ask_person", "digest", "prepare"})
+OPEN_SOURCE_CAPS = {"calendar": 50, "mail": 30}
+#: What a person-edited mirror still takes from the server.
+MIRROR_SOURCES = ("schedule", "briefing")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS agenda_items (
@@ -67,7 +79,19 @@ CREATE TABLE IF NOT EXISTS agenda_history (
     entry TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS agenda_history_item ON agenda_history(itemId, seq);
+CREATE TABLE IF NOT EXISTS agenda_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
+
+
+@dataclass
+class SyncOutcome:
+    """What a server write to the agenda did (§18.11)."""
+
+    item: AgendaItem | None
+    what: Literal["created", "updated", "unchanged", "closed", "person_owned", "capped"]
 
 
 class AgendaError(ValueError):
@@ -103,6 +127,14 @@ class AgendaStore:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys = ON")
             db.executescript(_SCHEMA)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(agenda_items)")}
+            if "ref" not in columns:
+                # An older store: the server's dedupe key for derived and mirrored items.
+                db.execute("ALTER TABLE agenda_items ADD COLUMN ref TEXT")
+            db.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS agenda_ref ON agenda_items(ref) "
+                "WHERE ref IS NOT NULL"
+            )
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
 
@@ -114,6 +146,7 @@ class AgendaStore:
 
     def _item(self, db: sqlite3.Connection, row: sqlite3.Row) -> AgendaItem:
         values = dict(row)
+        values.pop("ref", None)
         values["watch"] = json.loads(values["watch"]) if values["watch"] is not None else None
         history = db.execute(
             "SELECT entry FROM agenda_history WHERE itemId = ? ORDER BY seq", (row["id"],)
@@ -198,7 +231,10 @@ class AgendaStore:
 
     @staticmethod
     def _check_open_caps(db: sqlite3.Connection, item: AgendaItem) -> None:
-        active = "status NOT IN ('done', 'dropped') AND createdBy = 'jarvis'"
+        active = (
+            "status NOT IN ('done', 'dropped') AND createdBy = 'jarvis' "
+            f"AND source IN {JARVIS_OWN_SOURCES}"
+        )
         opened = db.execute(f"SELECT count(*) FROM agenda_items WHERE {active}").fetchone()[0]
         if opened >= OPEN_LIMIT:
             raise AgendaError(f"Jarvis may have at most {OPEN_LIMIT} open agenda items")
@@ -239,8 +275,9 @@ class AgendaStore:
 
     def create(
         self, params: JarvisAgendaCreateParams, *, actor: AgendaActor,
-        source: AgendaSource | None = None,
+        source: AgendaSource | None = None, ref: str | None = None,
     ) -> AgendaItem:
+        """``ref`` is the server's own dedupe key (the todo import); never on the wire."""
         source = actor if source is None else source
         if actor == "jarvis" and source not in JARVIS_SOURCES:
             raise AgendaError("Jarvis cannot create agenda items with that source")
@@ -265,6 +302,7 @@ class AgendaStore:
                 tomorrow = iso(now + timedelta(days=1))[:10]
                 created = db.execute(
                     "SELECT count(*) FROM agenda_items WHERE createdBy = 'jarvis' "
+                    f"AND source IN {JARVIS_OWN_SOURCES} "
                     "AND createdAt >= ? AND createdAt < ?", (day, tomorrow),
                 ).fetchone()[0]
                 if created >= DAILY_LIMIT:
@@ -272,7 +310,147 @@ class AgendaStore:
                         f"Jarvis may create at most {DAILY_LIMIT} agenda items per UTC day"
                     )
             self._save(db, item, "create", params.note, params.ledgerIds)
+            if ref is not None:
+                db.execute("UPDATE agenda_items SET ref = ? WHERE id = ?", (ref, item.id))
             return item
+
+    # -- server writes: derived items, mirrors, the todo import (§18.11) ---------
+
+    def by_ref(self, ref: str) -> AgendaItem | None:
+        with self._transaction() as db:
+            row = db.execute("SELECT * FROM agenda_items WHERE ref = ?", (ref,)).fetchone()
+            return self._item(db, row) if row is not None else None
+
+    def refs(self, prefix: str, *, open_only: bool = True) -> dict[str, AgendaItem]:
+        """Items whose server key starts with ``prefix``, by key."""
+        clause = " AND status NOT IN ('done', 'dropped')" if open_only else ""
+        like = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        with self._transaction() as db:
+            rows = db.execute(
+                f"SELECT * FROM agenda_items WHERE ref LIKE ? ESCAPE '\\'{clause}", (like,)
+            ).fetchall()
+            return {row["ref"]: self._item(db, row) for row in rows}
+
+    def state_get(self, key: str) -> Any:
+        with self._transaction() as db:
+            row = db.execute("SELECT value FROM agenda_state WHERE key = ?", (key,)).fetchone()
+        return json.loads(row[0]) if row is not None else None
+
+    def state_set(self, key: str, value: Any) -> None:
+        with self._transaction(write=True) as db:
+            db.execute(
+                "INSERT INTO agenda_state (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, json.dumps(value, ensure_ascii=False)),
+            )
+
+    def sync_item(
+        self, ref: str, *, source: AgendaSource, kind: str, action: str, title: str,
+        detail: str = "", project: str | None = None, dueAt: str | None = None,
+        nextCheckAt: str | None = None, jobId: str | None = None,
+        watch: dict[str, Any] | None = None, note: str | None = None,
+    ) -> SyncOutcome:
+        """Create or bring in line the one item the server keeps for ``ref``.
+
+        The server's deterministic sync and the scheduler mirrors write here, not
+        Jarvis (so they do not count toward its caps, §18.3).  Items from other
+        people's content (``DERIVED_SOURCES``) are always ``actionable: false`` and
+        may only be ``DERIVED_ACTIONS``.  A closed item stays closed, and an item the
+        person edited is left alone (a mirror still takes a new ``nextCheckAt``).
+        """
+        if source not in SERVER_SOURCES:
+            raise AgendaError("not a server agenda source")
+        derived = source in DERIVED_SOURCES
+        if derived and action not in DERIVED_ACTIONS:
+            raise AgendaError("an item from mail, calendar or news cannot be that action")
+        fields: dict[str, Any] = {
+            "title": title, "detail": detail, "project": project, "dueAt": dueAt,
+            "nextCheckAt": nextCheckAt, "jobId": jobId, "watch": watch,
+        }
+        with self._transaction(write=True) as db:
+            now = self.clock.now()
+            # The 10-minute floor binds Jarvis's own checks, not the server's.
+            self._normalize(fields, now, "person")
+            row = db.execute("SELECT * FROM agenda_items WHERE ref = ?", (ref,)).fetchone()
+            if row is None:
+                cap = OPEN_SOURCE_CAPS.get(source)
+                if cap is not None and db.execute(
+                    "SELECT count(*) FROM agenda_items WHERE source = ? "
+                    "AND status NOT IN ('done', 'dropped')", (source,),
+                ).fetchone()[0] >= cap:
+                    return SyncOutcome(None, "capped")
+                item = AgendaItem(
+                    **fields, id=f"ag-{uuid.uuid4().hex}", kind=kind, action=action,
+                    source=source, paused=not self._exposed(fields["project"]),
+                    tools=TOOL_PROFILES.get(kind, "none"), actionable=not derived,
+                    createdAt=iso(now), editedAt=iso(now), createdBy="jarvis", editedBy="jarvis",
+                )
+                self._save(db, item, "create", note, [])
+                db.execute("UPDATE agenda_items SET ref = ? WHERE id = ?", (ref, item.id))
+                return SyncOutcome(item, "created")
+            before = self._item(db, row)
+            if before.status in CLOSED:
+                return SyncOutcome(before, "closed")
+            changes = {name: value for name, value in fields.items()
+                       if getattr(before, name) != value}
+            if any(entry.by == "person" for entry in before.history):
+                if source not in MIRROR_SOURCES:
+                    return SyncOutcome(before, "person_owned")
+                changes = {name: value for name, value in changes.items()
+                           if name == "nextCheckAt"}
+            if not changes and note is None:
+                return SyncOutcome(before, "unchanged")
+            values = before.model_dump()
+            values.update(changes, editedAt=iso(now), editedBy="jarvis")
+            after = AgendaItem.model_validate(values)
+            self._save(db, after, "update", note, [])
+            return SyncOutcome(after, "updated")
+
+    def step_task(
+        self, item_id: str, *, actor: AgendaActor, note: str, next_due: str | None = None,
+    ) -> AgendaItem:
+        """Check off a person's to-do (``todo_done``): closed, or due again on ``next_due``.
+
+        The to-do tools always let Jarvis check off the person's own to-do, which
+        :meth:`update` would refuse for a person-owned item, so this is its own
+        door: it touches only a ``person_task`` and only its status and due day,
+        with the honest ``editedBy``.
+        """
+        with self._transaction(write=True) as db:
+            before = self._get(db, item_id, actor)
+            if before.action != "person_task":
+                raise AgendaError("not a to-do")
+            now = self.clock.now()
+            values = before.model_dump()
+            values.update(editedAt=iso(now), editedBy=actor)
+            if next_due is None:
+                values["status"] = "done"
+            else:
+                values["dueAt"] = next_due
+            after = AgendaItem.model_validate(values)
+            self._save(db, after, "close" if next_due is None else "update", note, [])
+            return after
+
+    def finish_ref(
+        self, ref: str, *, status: Literal["done", "dropped"], note: str,
+        even_if_person_edited: bool = False,
+    ) -> AgendaItem | None:
+        """Close the server-kept item for ``ref`` (an event that is gone, a removed job)."""
+        with self._transaction(write=True) as db:
+            row = db.execute("SELECT * FROM agenda_items WHERE ref = ?", (ref,)).fetchone()
+            if row is None:
+                return None
+            before = self._item(db, row)
+            if before.status in CLOSED:
+                return None
+            if not even_if_person_edited and any(e.by == "person" for e in before.history):
+                return None
+            now = self.clock.now()
+            values = before.model_dump()
+            values.update(status=status, editedAt=iso(now), editedBy="jarvis")
+            after = AgendaItem.model_validate(values)
+            self._save(db, after, "close", note, [])
+            return after
 
     def update(self, params: JarvisAgendaUpdateParams, *, actor: AgendaActor) -> AgendaItem:
         return self._edit(params, actor, "update")

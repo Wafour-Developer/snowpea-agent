@@ -216,6 +216,7 @@ async def run_isolated(
     prompt: str,
     tools: list[str],
     context: dict[str, Any] | None = None,
+    system_prompt: str | None = None,
 ) -> WorkerResult:
     """The read-only worker over ``tools``; an error when none of them is connected."""
     present = available(core, tools)
@@ -235,6 +236,7 @@ async def run_isolated(
             workdir=work,
             tools=present,
             context=context,
+            system_prompt=system_prompt,
         )
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -320,6 +322,10 @@ async def run_job(
         from snowpea_core.jarvis import briefing
 
         return await briefing.run(core, service, job, context)
+    if kind in ("calendar_sync", "mail_sync", "news_digest"):
+        from snowpea_core.jarvis import agenda_sync
+
+        return await agenda_sync.run_sync(core, job, context)
     if kind in ("mail", "calendar"):
         tools = [str(t) for t in data.get("tools") or []]
         result = await run_isolated(

@@ -472,6 +472,16 @@ class JarvisService:
             await briefing.sync(self.core)
         except Exception:  # noqa: BLE001 - a bad briefing setting must not stop Jarvis
             log.warning("could not sync the Jarvis briefing job", exc_info=True)
+        await self.sync_agenda()
+
+    async def sync_agenda(self) -> None:
+        """Keep the agenda's sync jobs, job mirrors and news items in step (M90 §18.11)."""
+        from snowpea_core.jarvis import agenda_fold
+
+        try:
+            await agenda_fold.sync_agenda(self)
+        except Exception:  # noqa: BLE001 - the agenda must not stop Jarvis
+            log.warning("could not sync the Jarvis agenda", exc_info=True)
 
     async def _save_settings(self) -> None:
         core = self.core
@@ -603,6 +613,8 @@ class JarvisService:
         if self.intake is not None:
             self.intake.detach()
         self.running = False
+        # M90 §18.11: the sync jobs only exist while Jarvis runs.
+        await self.sync_agenda()
         # M90 §3: open proposals are withdrawn (their cards close; nothing changes).
         desk = getattr(self, "proposals", None)
         if desk is not None:
