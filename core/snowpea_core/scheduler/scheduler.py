@@ -195,6 +195,8 @@ class _Collector:
         self.asked: dict[str, tuple[str, str]] = {}
         #: Approvals nobody answered: ``(tool, summary, waited seconds)``.
         self.unanswered: list[tuple[str, str, int]] = []
+        #: Model tokens the run used (usage events), input and output.
+        self.tokens = 0
 
     async def notify(self, method: str, params: dict[str, Any]) -> None:
         if method != "session.event":
@@ -209,6 +211,9 @@ class _Collector:
             self.error_codes.append(str(payload.get("code") or ""))
         elif kind == "turn.done":
             self.reason = str(payload.get("reason") or "")
+        elif kind == "usage":
+            self.tokens += int(payload.get("inputTokens") or 0) + int(
+                payload.get("outputTokens") or 0)
         elif kind == "approval.asked":
             self.asked[str(payload.get("requestId") or "")] = (
                 str(payload.get("tool") or ""), str(payload.get("summary") or ""))

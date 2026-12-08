@@ -6,7 +6,7 @@ import json
 import os
 import sqlite3
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 
+from snowpea_core.jarvis import watch_spec
 from snowpea_core.jarvis.clock import Clock, iso, parse_iso
 from snowpea_core.server.protocol import (
     AgendaActor,
@@ -215,6 +216,11 @@ class AgendaStore:
         if fields.get("watch") is not None and len(
                 json.dumps(fields["watch"], ensure_ascii=False)) > WATCH_LIMIT:
             raise AgendaError(f"watch is longer than {WATCH_LIMIT} characters")
+        if fields.get("watch") is not None:
+            try:
+                watch_spec.check(fields["watch"])
+            except watch_spec.WatchError as exc:
+                raise AgendaError(str(exc)) from exc
         for key in ("dueAt", "nextCheckAt"):
             if fields.get(key) is None:
                 continue
@@ -315,6 +321,76 @@ class AgendaStore:
             return item
 
     # -- server writes: derived items, mirrors, the todo import (§18.11) ---------
+
+    # -- watches (§18.11.5) ---------------------------------------------------------
+
+    def watched(self) -> Sequence[AgendaItem]:
+        """Open items Jarvis may see that carry a condition to evaluate (no model)."""
+        with self._transaction() as db:
+            rows = db.execute(
+                "SELECT * FROM agenda_items WHERE watch IS NOT NULL "
+                "AND (watch LIKE '%\"session\"%' OR watch LIKE '%\"item\"%' "
+                "OR watch LIKE '%\"probe\"%') "
+                "AND status NOT IN ('done', 'dropped') ORDER BY createdAt, id"
+            ).fetchall()
+            return [self._item(db, row) for row in rows if self._exposed(row["project"])]
+
+    def watch_touch(
+        self, item_id: str, *, watch: dict[str, Any], note: str | None = None, due: bool = False,
+    ) -> AgendaItem | None:
+        """Record what a watch learned; with ``due`` the item is due now.
+
+        Only the ``watch`` column and ``nextCheckAt`` change.  ``editedAt`` and
+        ``editedBy`` stay, so a person's edit is still the latest edit and still wins.
+        The history gets a line only when there is a ``note``.
+        """
+        if len(json.dumps(watch, ensure_ascii=False)) > WATCH_LIMIT:
+            raise AgendaError(f"watch is longer than {WATCH_LIMIT} characters")
+        with self._transaction(write=True) as db:
+            row = db.execute("SELECT * FROM agenda_items WHERE id = ?", (item_id,)).fetchone()
+            if row is None or row["status"] in CLOSED:
+                return None
+            now = iso(self.clock.now())
+            db.execute(
+                "UPDATE agenda_items SET watch = ?, nextCheckAt = ? WHERE id = ?",
+                (json.dumps(watch, ensure_ascii=False), now if due else row["nextCheckAt"],
+                 item_id),
+            )
+            if note is not None:
+                entry = AgendaHistoryEntry(
+                    at=now, by="jarvis", operation="update", status=row["status"],
+                    note=note[:2000], ledgerIds=[],
+                )
+                db.execute("INSERT INTO agenda_history (itemId, entry) VALUES (?, ?)",
+                           (item_id, entry.model_dump_json()))
+            return self._item(
+                db, db.execute("SELECT * FROM agenda_items WHERE id = ?", (item_id,)).fetchone())
+
+    def note_open(self, sources: tuple[str, ...], note: str, *, once_key: str) -> int:
+        """Add ``note`` to the history of every open item of ``sources``, once per ``once_key``.
+
+        The sync that fills them is paused (the loop's token share is spent): the
+        items say so.  ``once_key`` (a day, say) keeps one line per pause.
+        """
+        key = f"noted.{once_key}"
+        if self.state_get(key):
+            return 0
+        placeholders = ", ".join("?" for _ in sources)
+        with self._transaction(write=True) as db:
+            rows = db.execute(
+                f"SELECT id, status FROM agenda_items WHERE source IN ({placeholders}) "
+                "AND status NOT IN ('done', 'dropped')", sources,
+            ).fetchall()
+            now = iso(self.clock.now())
+            for row in rows:
+                entry = AgendaHistoryEntry(
+                    at=now, by="jarvis", operation="update", status=row["status"],
+                    note=note[:2000], ledgerIds=[],
+                )
+                db.execute("INSERT INTO agenda_history (itemId, entry) VALUES (?, ?)",
+                           (row["id"], entry.model_dump_json()))
+        self.state_set(key, True)
+        return len(rows)
 
     def by_ref(self, ref: str) -> AgendaItem | None:
         with self._transaction() as db:

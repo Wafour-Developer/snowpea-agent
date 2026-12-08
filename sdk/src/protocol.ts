@@ -430,7 +430,7 @@ export interface ApprovalListResult {
       /** The proposal's id (jarvis.proposal.list), 'pp-…'. */
       id: string;
       /** What the proposal changes. */
-      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "mcp_probe";
       /** Server-written facts: what changes, where. */
       lines?: string[];
       /** Only a person at this machine confirms it (an app, the TUI or the local web page): a remote web login and a messenger may decline or press 'later' only (jarvis_person_only, details.reason 'local_only'). */
@@ -595,7 +595,7 @@ export interface ApprovalRequestParams {
     /** The proposal's id (jarvis.proposal.list), 'pp-…'. */
     id: string;
     /** What the proposal changes. */
-    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "mcp_probe";
     /** Server-written facts: what changes, where. */
     lines?: string[];
     /** Only a person at this machine confirms it (an app, the TUI or the local web page): a remote web login and a messenger may decline or press 'later' only (jarvis_person_only, details.reason 'local_only'). */
@@ -4148,7 +4148,7 @@ export interface JarvisProposalListResult {
     /** 'pp-…'; ApprovalProposal.id. */
     id: string;
     /** What it changes. */
-    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "mcp_probe";
     /** Made outside the person's own turn (a wake): the proactive rate limits apply. */
     proactive?: boolean;
     /** The approval request carrying the card while it is open. */
@@ -12234,7 +12234,7 @@ export interface ApprovalPendingPayload {
       /** The proposal's id (jarvis.proposal.list), 'pp-…'. */
       id: string;
       /** What the proposal changes. */
-      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "mcp_probe";
       /** Server-written facts: what changes, where. */
       lines?: string[];
       /** Only a person at this machine confirms it (an app, the TUI or the local web page): a remote web login and a messenger may decline or press 'later' only (jarvis_person_only, details.reason 'local_only'). */
@@ -12870,7 +12870,7 @@ export interface JarvisProposalChangedPayload {
     /** 'pp-…'; ApprovalProposal.id. */
     id: string;
     /** What it changes. */
-    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "mcp_probe";
     /** Made outside the person's own turn (a wake): the proactive rate limits apply. */
     proactive?: boolean;
     /** The approval request carrying the card while it is open. */

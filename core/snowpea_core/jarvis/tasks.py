@@ -83,6 +83,8 @@ class WorkerResult:
     status: JobStatus
     text: str
     session_id: str | None
+    #: Model tokens the worker used (counted toward the loop's share, §18.11.5).
+    tokens: int = 0
 
 
 def _clip(text: str, limit: int = RESULT_MAX_CHARS) -> str:
@@ -157,7 +159,8 @@ async def run_worker(
         with contextlib.suppress(Exception):
             session.interrupt.set()
         return WorkerResult(
-            "error", f"the worker ran longer than {int(timeout)}s and was stopped", session.id
+            "error", f"the worker ran longer than {int(timeout)}s and was stopped", session.id,
+            collector.tokens,
         )
     finally:
         session.turn_jobs.pop(turn_id, None)
@@ -166,7 +169,7 @@ async def run_worker(
             await core.sessions.close(session.id)
         core.lifecycle.set_counter("sessions", len(core.sessions))
         await _purge_worker(core, session.id, job_id)
-    return WorkerResult(collector.status(), collector.final_text, session.id)
+    return WorkerResult(collector.status(), collector.final_text, session.id, collector.tokens)
 
 
 async def _purge_worker(core: Core, session_id: str, job_id: str) -> None:

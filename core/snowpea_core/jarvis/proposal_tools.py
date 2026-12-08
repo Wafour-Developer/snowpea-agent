@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from snowpea_core.jarvis import briefing_proposals, connect, proposals
 from snowpea_core.jarvis import tools as jt
+from snowpea_core.jarvis import watches as _watches  # noqa: F401 - registers mcp_probe
 from snowpea_core.jarvis.proposals import Draft, ProposalKindSpec, ProposalRefused, Rendered
 from snowpea_core.server.protocol import ProposalOption
 from snowpea_core.tools.registry import Tool, ToolContext, ToolResult

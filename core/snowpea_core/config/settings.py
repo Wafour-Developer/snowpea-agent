@@ -1228,12 +1228,20 @@ class JarvisAgendaNewsSettings(_Model):
     source: Literal["search"] = "search"
 
 
+class JarvisAgendaMcpSettings(_Model):
+    """Read probes of other MCP servers (M90 §18.11.5, L14)."""
+
+    #: At most this many probe calls per loop tick (0 turns probes off).
+    probesPerTick: int = Field(default=5, ge=0, le=20)
+
+
 class JarvisAgendaSettings(_Model):
     """What fills the agenda besides Jarvis's own items (M90 §18.11)."""
 
     calendar: JarvisAgendaCalendarSettings = Field(default_factory=JarvisAgendaCalendarSettings)
     mail: JarvisAgendaMailSettings = Field(default_factory=JarvisAgendaMailSettings)
     news: JarvisAgendaNewsSettings = Field(default_factory=JarvisAgendaNewsSettings)
+    mcp: JarvisAgendaMcpSettings = Field(default_factory=JarvisAgendaMcpSettings)
 
 
 class JarvisSettings(_Model):

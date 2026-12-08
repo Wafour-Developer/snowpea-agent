@@ -354,6 +354,32 @@ def _status_line(title: str, what: str) -> tuple[JobStatus, str, str | None]:
     return ("ok", f"{title}: {what}", None)
 
 
+def _count(service: Any, tokens: int) -> None:
+    loop = getattr(service, "loop", None)
+    if loop is not None:
+        loop.count_tokens(tokens)
+
+
+SYNC_SOURCES = {"calendar_sync": "calendar", "mail_sync": "mail", "news_digest": "news"}
+
+
+def _budget_paused(service: Any, kind: str, title: str) -> tuple[JobStatus, str, str | None] | None:
+    """The sync workers' tokens count toward the loop's share; spent, the syncs pause (§18.11.5).
+
+    The open items of the source get one history line a day saying ``paused: budget``.
+    """
+    loop = getattr(service, "loop", None)
+    if loop is None or not loop.share_spent():
+        return None
+    source = SYNC_SOURCES[kind]
+    service.agenda.state_set(f"{source}.sync", {"at": iso(service.clock.now()),
+                                                "status": "paused: budget"})
+    service.agenda.note_open(
+        (source,), "paused: budget (the loop's share of today's tokens is spent)",
+        once_key=f"budget.{source}.{loop._today()}")  # noqa: SLF001
+    return _status_line(title, "paused: budget")
+
+
 async def run_sync(
     core: Core, job: Job, context: dict[str, Any] | None = None,
 ) -> tuple[JobStatus, str, str | None]:
@@ -364,6 +390,9 @@ async def run_sync(
     title = str(data.get("title") or job.title or kind)
     if not _enabled(core, kind):
         return _status_line(title, "skipped (turned off or not connected)")
+    paused = _budget_paused(service, kind, title)
+    if paused is not None:
+        return paused
     if kind == "news_digest":
         return await _run_news(core, service, job, title, context)
     agenda = core.settings.jarvis.agenda
@@ -376,6 +405,7 @@ async def run_sync(
         prompt=CALENDAR_TASK if name == "calendar" else MAIL_TASK,
         tools=connected_tools(core, name), context=context, system_prompt=structured_prompt(),
     )
+    _count(service, result.tokens)
     store = service.agenda
     if result.status != "ok":
         store.state_set(f"{name}.sync", {"at": iso(now), "status": "error"})
@@ -457,6 +487,7 @@ async def _run_news(
         core, service, job_id=job.id, title=title, prompt=prompt,
         tools=search_tools(core), context=context,
     )
+    _count(service, result.tokens)
     if result.status != "ok":
         return (result.status, f"{title}: {result.text}"[:300], result.session_id)
     line = await tasks.hand_over(

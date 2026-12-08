@@ -2693,6 +2693,7 @@ ProposalKind = Literal[
     "browser_login",
     "onboarding_notify",
     "browser_private_host",
+    "mcp_probe",
 ]
 
 #: The buttons a proposal card may carry besides confirm/decline (M90 §3.1).

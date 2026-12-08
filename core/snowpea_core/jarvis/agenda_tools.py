@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import ValidationError
 
 from snowpea_core.jarvis import tools as jt
+from snowpea_core.jarvis import watch_spec, watches
 from snowpea_core.jarvis.agenda import AgendaError
 from snowpea_core.server.protocol import (
     AgendaItem,
@@ -54,9 +55,38 @@ async def agenda_list(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
 async def agenda_add(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     service = jt._service(ctx)
     params = _AddParams.model_validate(args)
+    probe = _probe_of(params.watch)
+    if probe is not None and not watches.is_read_tool(service.core, probe.server, probe.tool):
+        raise jt.Refused(
+            f"{probe.server}/{probe.tool} is not tagged read in mcp.permissions; only read "
+            "tools can be probed, and only the person tags a tool read")
     item = service.agenda.create(params, actor="jarvis", source=params.source)
     await service.agenda_changed(item)
-    return _item_result(item)
+    result = _item_result(item)
+    if probe is None or probe.server in watches.confirmed_servers(service):
+        return result
+    # The first probe of a server needs the person's one press (L14, §18.11.5).
+    from snowpea_core.jarvis import proposal_tools
+
+    try:
+        await proposal_tools._propose(ctx, "mcp_probe", {
+            "server": probe.server, "tool": probe.tool, "args": probe.args,
+            "path": probe.path, "title": item.title,
+        })
+        said = (f"The probe waits until the person confirms reading {probe.server} (a card was "
+                "put to them); it does not run before.")
+    except jt.Refused as exc:
+        said = (f"The probe does not run until the person confirms reading {probe.server}; "
+                f"no card could be raised now ({exc}). The loop asks again later.")
+    return jt._result(f"{result.output}\n{said}", **(result.meta or {}))
+
+
+def _probe_of(watch: dict[str, Any] | None) -> watch_spec.ProbeWatch | None:
+    try:
+        cond = watch_spec.parse(watch)
+    except watch_spec.WatchError as exc:
+        raise jt.Refused(str(exc)) from exc
+    return cond if isinstance(cond, watch_spec.ProbeWatch) else None
 
 
 async def agenda_update(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
@@ -101,7 +131,12 @@ def factory(_service: JarvisService) -> list[Tool]:
             "to read that item's details and history.", _ListParams, agenda_list,
         ),
         _tool(
-            "Add to your agenda with UTC ISO timestamps. A request item needs a sessionId.",
+            "Add to your agenda with UTC ISO timestamps. A request item needs a sessionId. A "
+            "watch makes the server check a condition every tick without a model and wake you "
+            "only when it changed: {\"session\": id, \"until\": idle|error|stalled|waiting|"
+            "closed}, {\"item\": agenda id} (true once it is closed), or a read probe "
+            "{\"probe\": {\"server\", \"tool\", \"args\", \"path\"?}} of a read-tagged MCP "
+            "tool (kind mcp; the person confirms each server once).",
             _AddParams, agenda_add, write=True,
         ),
         _tool(

@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from snowpea_core.jarvis.clock import iso, parse_iso
+from snowpea_core.jarvis.watches import Watches, WatchReport
 from snowpea_core.server.protocol import (
     AgendaItem,
     JarvisAgendaListParams,
@@ -93,6 +94,8 @@ REPORT_MAX = 2000
 REPORTS_PER_HOUR = 10
 #: Escalation summary of a report (the full text is in the Loop tab).
 SUMMARY_MAX = 300
+#: The agenda's sync jobs, job mirrors and news items are brought in step at most this often.
+AGENDA_SYNC_SEC = 300.0
 #: Trigger keys and nudged request ids remembered (oldest dropped).
 KEYS_KEPT = 500
 #: History notes the server writes on an untouched item start with this.
@@ -314,6 +317,10 @@ class JarvisLoop:
         self._tick_keys: list[str] = []
         #: The fingerprints before the running tick (restored when its wake fails).
         self._previous: dict[str, str] = {}
+        #: Deterministic watches and read probes of the agenda (§18.11.5).
+        self.watches = Watches(service)
+        #: Monotonic time of the last ``service.sync_agenda()`` the tick made.
+        self._agenda_synced: float | None = None
 
     # -- files ------------------------------------------------------------
     @property
@@ -413,6 +420,12 @@ class JarvisLoop:
         if self._state.day != today:
             self._state.day, self._state.tokens = today, 0
         self._state.tokens += max(0, count)
+
+    def count_tokens(self, count: int) -> None:
+        """Tokens a sync worker used count toward the loop's share (§18.11.5)."""
+        if count > 0:
+            self._add_tokens(count)
+            self._save()
 
     def share_spent(self) -> bool:
         cap = int(self.service.core.settings.jarvis.budget.dailyTokens)
@@ -537,6 +550,7 @@ class JarvisLoop:
             return  # the review wake of the last tick still runs
         now = self.now()
         state = self._state
+        await self._sync_agenda()
         if not state.quietSeen and self.quiet_now():
             state.quietSeen = True
             self._save()
@@ -546,6 +560,7 @@ class JarvisLoop:
         if state.nextTickAt is None:
             state.nextTickAt = iso(self._first_tick(now))
             self._save()
+        self._watch_events(now)
         triggers = [t for t in self.triggers(now) if t.key not in state.consumed]
         last = parse_iso(state.lastTickAt)
         retry = parse_iso(state.retryAt)
@@ -566,6 +581,23 @@ class JarvisLoop:
         self._run_requested = False
         state.retryAt = None
         await self._run_tick(now, reason, triggers)
+
+    async def _sync_agenda(self) -> None:
+        """Bring the agenda's jobs, mirrors and news items in step (servers that signed in
+        after a preset was applied get their sync jobs here), at most every 5 minutes."""
+        service = self.service
+        mono = service.clock.monotonic()
+        if self._agenda_synced is not None and mono - self._agenda_synced < AGENDA_SYNC_SEC:
+            return
+        self._agenda_synced = mono
+        await service.sync_agenda()
+
+    def _watch_events(self, now: datetime) -> None:
+        """Step 2 of §18.11.5: conditions the server can read without a call out."""
+        try:
+            self.watches.events(now)
+        except Exception:  # noqa: BLE001 - a broken watch never stops the loop
+            log.warning("could not evaluate the agenda watches", exc_info=True)
 
     def triggers(self, now: datetime) -> list[Trigger]:
         """Early triggers as of ``now`` (no model; consumed ones included)."""
@@ -626,6 +658,15 @@ class JarvisLoop:
         await self._release_held(now)
         last = parse_iso(state.lastTickAt)
         since = last if last is not None else now - self.interval()
+        # §18.11.5: time (the due items below), then data in hand, then the read probes.
+        self._watch_events(now)
+        probed = WatchReport()
+        try:
+            probed = await self.watches.probes(now)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a broken probe never stops the review
+            log.warning("could not run the agenda probes", exc_info=True)
         review = await build_review(service, since, state.fingerprints, now)
         nudge = 60.0 * int(settings.waitingNudgeMinutes)
         waiting_long = waiting_requests(service, nudge)
@@ -645,6 +686,8 @@ class JarvisLoop:
             "at": iso(now), "reason": reason, "quiet": quiet, "rows": len(review.rows),
             "hidden": review.hidden, "due": len(review.due), "waiting": len(waiting_long),
         }
+        if probed.probed:
+            record["probes"] = probed.probed
         if quiet:
             self._save()
             await self._ticked(record)
@@ -1057,6 +1100,7 @@ def render_table(review: Review) -> str:
 
 
 def _agenda_line(service: JarvisService, item: AgendaItem) -> str:
+    """One item of a wake: at most three lines and a pointer to the full item (§18.11.5)."""
     project = service.projects.name_of(item.project) if item.project else "-"
     parts = [
         f"{item.id} [{item.kind}/{item.action}, {item.status}, by {item.createdBy}] "
@@ -1067,11 +1111,26 @@ def _agenda_line(service: JarvisService, item: AgendaItem) -> str:
         parts.append(f"due {item.dueAt}")
     if item.nextCheckAt:
         parts.append(f"check {item.nextCheckAt}")
+    lines = ["- " + "; ".join(parts)]
     if item.detail:
-        parts.append(f"detail: {_cell(item.detail, 300)}")
+        lines.append(f"  detail: {_cell(item.detail, 300)}")
     if item.history and item.history[-1].note:
-        parts.append(f"last note: {_cell(item.history[-1].note, 200)}")
-    return "- " + "; ".join(parts)
+        lines.append(f"  last note: {_cell(item.history[-1].note, 200)}")
+    lines.append(f"  (agenda_list {{\"id\": \"{item.id}\"}})")
+    return "\n".join(lines)
+
+
+def _agenda_block(service: JarvisService, items: list[AgendaItem], shown: int) -> str:
+    """The items grouped by kind, ``shown`` of them in full and the rest counted."""
+    chosen = items[:shown]
+    out: list[str] = []
+    for kind in dict.fromkeys(item.kind for item in chosen):
+        group = [item for item in chosen if item.kind == kind]
+        out.append(f"{kind} ({len(group)}):")
+        out.extend(_agenda_line(service, item) for item in group)
+    if len(items) > shown:
+        out.append(f"- … and {len(items) - shown} more (agenda_list)")
+    return "\n".join(out)
 
 
 def render_wake(
@@ -1094,17 +1153,13 @@ def render_wake(
     if review.hidden:
         parts.append(f"hidden projects: {review.hidden} (not shown; nothing about them is yours)")
     if review.due:
-        lines = [_agenda_line(service, item) for item in review.due[:DUE_SHOWN]]
-        if len(review.due) > DUE_SHOWN:
-            lines.append(f"- … and {len(review.due) - DUE_SHOWN} more due (agenda_list)")
         parts.append(f"Due agenda items ({len(review.due)} of {open_count} open):")
-        parts.append(fence("agenda", "\n".join(lines)))
+        parts.append(fence("agenda", _agenda_block(service, review.due, DUE_SHOWN)))
     else:
         parts.append(f"No agenda item is due ({open_count} open).")
     if review.person_changed:
-        lines = [_agenda_line(service, item) for item in review.person_changed[:DUE_SHOWN]]
         parts.append("Agenda items the person (or a sync) changed since the last review:")
-        parts.append(fence("agenda", "\n".join(lines)))
+        parts.append(fence("agenda", _agenda_block(service, review.person_changed, DUE_SHOWN)))
     signals = [t.text for t in triggers if t.kind in ("error", "stall")]
     if signals:
         parts.append("Errors and stalls in sessions you do not run for the person:")
