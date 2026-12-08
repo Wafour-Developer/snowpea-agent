@@ -159,6 +159,8 @@ TABLE: dict[str, tuple[str, ...]] = {
         "jarvis.project.expose",
         # M90 §16: the browser module's status (a remote login too).
         "browser.module.status",
+        # M90 §7.2: Jarvis's browser's status, and stopping it (a remote login too).
+        "jarvis.browser.status", "jarvis.browser.stop",
     ),
     # A local person only.
     "ynnnnn": (
@@ -172,6 +174,8 @@ TABLE: dict[str, tuple[str, ...]] = {
         # the AppArmor step is root's, run by the person at a terminal.
         "browser.module.install", "browser.module.update", "browser.module.uninstall",
         "browser.module.apparmor",
+        # M90 §7.2: starting Jarvis's browser runs an executable.
+        "jarvis.browser.start",
         # Security review 8, H8-2 (was yynnnn): a grant persists; a remote login
         # still revokes, takes over and hands back.
         "jarvis.delegation.set",

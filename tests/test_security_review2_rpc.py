@@ -54,6 +54,9 @@ TABLE: dict[str, tuple[str, str, str, str]] = {
     "jarvis.onboarding.restart": (P, P, R, R),
     "jarvis.onboarding.set": (P, P, R, R),
     "jarvis.project.expose": (P, P, R, R),  # M90 §5: a person's, a remote login too
+    "jarvis.browser.status": (P, P, R, R),  # M90 §7.2: a remote login reads and stops it
+    "jarvis.browser.start": (P, R, R, R),  # it runs an executable: a local person only
+    "jarvis.browser.stop": (P, P, R, R),
     "jarvis.delegation.list": (P, P, R, R),
     "jarvis.delegation.set": (P, R, R, R),  # security review 8, H8-2 (was P for remote)
     "jarvis.delegation.revoke": (P, P, P, P),  # an unknown id: not_found for anyone

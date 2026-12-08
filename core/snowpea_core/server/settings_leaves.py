@@ -105,6 +105,9 @@ COMMAND_LIKE: dict[str, tuple[str, frozenset[str]]] = {
     "browser.module.feed": (ENDPOINT, NOBODY),
     "browser.module.autoUpdate": (DAEMON, NOBODY),
     "browser.module.allowNoSandbox": (DAEMON, NOBODY),
+    # M90 §12 (WP6): the executable core launches as the Jarvis browser.
+    "jarvis.browser.path": (PROGRAM, NOBODY),
+    "jarvis.browser.provider": (DAEMON, NOBODY),
     # 1.56.0: lets a remote web login give Jarvis grants (with its password
     # again): authority of the daemon itself, a local person's switch only.
     "jarvis.delegation.remoteGrant": (DAEMON, NOBODY),

@@ -494,7 +494,14 @@ def owns_session(conn: Any, host: Any, surface: Any, creator: Any) -> bool:
     connected; with two connected, the one that created the session.  It used
     to be any browser's: the alias and ``originSurface: "browser"`` (which the
     caller supplied) matched every browser.
+
+    A browser process core launched (``hostRole`` jarvis / agents, M90 §7.3)
+    owns no session: it serves sessions core routes to it, nothing more.
     """
+    from snowpea_core.tools.host_tools import core_role
+
+    if core_role(conn) is not None:
+        return False
     mine = getattr(conn, "client_id", None)
     if host and host in (mine, getattr(conn, "surface_id", None)):
         return True
@@ -952,6 +959,8 @@ REMOTE_LOGIN_ALLOWED: frozenset[str] = REMOTE_LOGIN_METHODS | frozenset({
     # M90 §16: the browser module's status (install/update/remove stay local: they
     # download and run an executable; "install it from the app on your PC").
     "browser.module.status",
+    # M90 §7.2: Jarvis's browser's status, and stopping it (starting it is local).
+    "jarvis.browser.status", "jarvis.browser.stop",
     # external CLIs (the external manager's own trust and ownership rules apply)
     "external.clis", "external.list", "external.get", "external.read", "external.open",
     "external.send", "external.setMode", "external.interrupt", "external.create",

@@ -496,7 +496,16 @@ async def _browser_available(service: Any) -> bool:
 
     if not bool(getattr(service.core.settings.jarvis, "exposeBrowser", True)):
         return False
-    return bool(HOST_TOOLS.browser_hosts())
+    if HOST_TOOLS.browser_hosts():
+        return True
+    # M90 §7.2: Jarvis's own headless browser counts once it can be launched.
+    from snowpea_core import browser_agents
+
+    try:
+        browser_agents.discover(service.core, "jarvis")
+    except Exception:  # noqa: BLE001 - not installed, incompatible, a bad path
+        return False
+    return True
 
 
 _CHECKS: dict[str, Any] = {

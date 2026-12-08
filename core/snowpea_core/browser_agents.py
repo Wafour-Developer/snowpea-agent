@@ -1,0 +1,975 @@
+"""The headless snowpea browser processes core launches (M90 §7.2, §7.8; WP6, WP28).
+
+Two roles share one launcher, :class:`AgentBrowserService` (``core.browser_agents``):
+
+``jarvis``
+    One instance per daemon on Jarvis's persistent profile
+    (``$SNOWPEA_HOME/jarvis/browser/profile``).  Started on demand by
+    ``session_create {browser: true}`` (``hostToolsFrom: "jarvis-browser"``),
+    kept while a Jarvis browser session is open, stopped
+    ``jarvis.browser.idleMinutes`` after the last one closed.
+``agents``
+    One process per profile key (a root session id, or ``job-<id>`` for a
+    routine; §7.8.9) on ``$SNOWPEA_HOME/browser/sessions/<key>/profile``.
+    Started on a session's first built-in ``browser_*`` call (the ``snowpea``
+    provider), stopped after ``browser.agents.sessionIdleMinutes`` without a
+    call; at most ``browser.agents.maxSessions`` run (more: ``agents_busy``).
+
+Discovery (§7.2, §16.3): ``jarvis.browser.path`` (a local person's setting) →
+the module core installed (``browser_module.usable_record``) → the full
+browser's locator file ``$SNOWPEA_HOME/browser-install.json`` with
+``headlessAgent: true``.  The OS default paths of §7.2 are not probed: an
+executable without the locator gives no sign that it knows the headless
+agent mode, and an older browser would open a window on the person's desktop.
+A build whose ``roles`` lack ``agents`` (no B10) serves Jarvis only.
+
+Launch: an argument list, never a shell (B1 flags); the nonce, the home and
+the token only in the environment, never on the command line; a new session
+(process group) on POSIX.  The nonce's SHA-256 is recorded with the child's
+pid and start time (``browser_nonce``), so only that process's host gets the
+role in ``system.hello``.
+
+Stop: only processes this service started, through their own handles: SIGTERM
+to the group the child leads, SIGKILL to the group after
+:data:`STOP_GRACE_SEC`, then the nonce is revoked.  No pid is ever read from a
+file and signalled.
+
+Profiles: created 0700, never through a link.  A clear (``host.profile.clear``,
+a deleted session) stops the key's process first, then removes exactly
+``$SNOWPEA_HOME/browser/sessions/<validated key>`` (the guarded delete of
+``browser_module``).  A profile whose Chromium lock is held by another live
+process is ``profile_busy``; the lock is never deleted.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import logging
+import os
+import re
+import signal
+import socket
+import stat
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from snowpea_core import __version__ as CORE_VERSION
+from snowpea_core import browser_module, browser_nonce
+
+log = logging.getLogger("snowpea.browser_agents")
+
+ROLES = ("jarvis", "agents")
+JARVIS_CLIENT_ID = "snowpea-browser-jarvis"
+AGENTS_CLIENT_PREFIX = "snowpea-browser-agents-"
+#: A profile key: a session id or ``job-<id>`` (§7.8.9).
+KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+#: The locator file every full browser start writes (browser B1).
+LOCATOR_FILE = "browser-install.json"
+MAX_LOCATOR_BYTES = 64 * 1024
+
+#: Seconds a launched process has to connect and register its tools (§7.2).
+READY_TIMEOUT_SEC = 30.0
+#: SIGTERM, then SIGKILL of the group after this many seconds (§7.2).
+STOP_GRACE_SEC = 5.0
+#: A second crash inside this window leaves the instance failed (§7.2).
+CRASH_WINDOW_SEC = 600.0
+#: How often idle instances are looked for.
+REAP_INTERVAL_SEC = 30.0
+
+#: The tool a role's host must have registered to count as ready.
+READY_TOOL = {"jarvis": "repl", "agents": "browser_navigate"}
+#: The built-in tools forwarded to an agents (or jarvis) host by the
+#: ``snowpea`` provider: the eight ``browser_*`` plus ``browser_fill``
+#: (§7.8.3, A6; R7).  ``repl`` and the tab tools never are.
+FORWARDED_TOOLS: frozenset[str] = frozenset({
+    "browser_navigate", "browser_click", "browser_type", "browser_press",
+    "browser_scroll", "browser_snapshot", "browser_screenshot", "browser_console",
+    "browser_fill",
+})
+
+#: Environment a launched browser gets besides :func:`browser_module.probe_env`:
+#: what a GUI process needs to start (mac windowless, a headed Linux run).
+DISPLAY_ENV_KEYS = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+                    "XDG_SESSION_TYPE")
+
+#: Why a role cannot be used now; the ``snowpea`` provider falls back to
+#: Chromium with a notice for each.
+REASONS = (
+    "not_installed", "incompatible", "no_agents_role", "agents_busy", "failed", "off",
+    "chromium", "profile_busy", "not_ready", "launch_failed", "bad_path", "unavailable",
+)
+
+
+class BrowserUnavailable(RuntimeError):
+    """The role's browser cannot be used now (``code`` is one of :data:`REASONS`)."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+# ---------------------------------------------------------------------------
+# keys and paths
+# ---------------------------------------------------------------------------
+
+
+def valid_key(key: Any) -> bool:
+    return isinstance(key, str) and bool(KEY_RE.fullmatch(key)) and key not in (".", "..")
+
+
+def key_of(text: str) -> str:
+    """``text`` as a profile key: itself when it fits :data:`KEY_RE`, else a digest."""
+    if valid_key(text):
+        return text
+    return "k-" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:40]
+
+
+def client_id_for(role: str, key: str | None) -> str:
+    if role == "jarvis":
+        return JARVIS_CLIENT_ID
+    assert key is not None and valid_key(key)
+    return AGENTS_CLIENT_PREFIX + key
+
+
+def sessions_dir(home: Path) -> Path:
+    return Path(home) / "browser" / "sessions"
+
+
+def profile_dir(home: Path, role: str, key: str | None) -> Path:
+    """Jarvis: ``jarvis/browser/profile``; agents: ``browser/sessions/<key>/profile``."""
+    if role == "jarvis":
+        return Path(home) / "jarvis" / "browser" / "profile"
+    if not valid_key(key):
+        raise BrowserUnavailable("bad_path", f"not a profile key: {key!r}")
+    return sessions_dir(home) / str(key) / "profile"
+
+
+def _make_private_dirs(base: Path, parts: tuple[str, ...]) -> Path:
+    """``base/parts...`` made 0700, none of them a link (``base`` must exist)."""
+    current = base
+    for part in parts:
+        current = current / part
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError:
+            current.mkdir(mode=0o700)
+            info = os.lstat(current)
+        if browser_module._is_link(info, current) or not stat.S_ISDIR(info.st_mode):
+            raise BrowserUnavailable("bad_path", f"{current} is a link or not a folder")
+    return current
+
+
+def ensure_profile(home: Path, role: str, key: str | None) -> Path:
+    home = Path(home)
+    if role == "jarvis":
+        return _make_private_dirs(home, ("jarvis", "browser", "profile"))
+    profile_dir(home, role, key)  # validates the key
+    return _make_private_dirs(home, ("browser", "sessions", str(key), "profile"))
+
+
+def profile_lock_holder(profile: Path) -> int | None:
+    """The live local pid holding Chromium's ``SingletonLock`` in ``profile``.
+
+    Read only (the link's text ``<host>-<pid>``); the lock is never removed,
+    and nothing is signalled: a live holder makes the profile busy.
+    """
+    lock = profile / "SingletonLock"
+    try:
+        target = os.readlink(lock)
+    except OSError:
+        return None
+    host, _, pid_text = target.rpartition("-")
+    if host and host != socket.gethostname():
+        return None
+    try:
+        pid = int(pid_text)
+    except ValueError:
+        return None
+    return pid if browser_nonce.process_start(pid) is not None else None
+
+
+def _size_mb(path: Path, cap_files: int = 200_000) -> float:
+    total = 0
+    count = 0
+    for root, dirs, files in os.walk(path, followlinks=False):
+        for name in files:
+            count += 1
+            if count > cap_files:
+                return round(total / (1024 * 1024), 1)
+            with contextlib.suppress(OSError):
+                total += os.lstat(os.path.join(root, name)).st_size
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
+    return round(total / (1024 * 1024), 1)
+
+
+# ---------------------------------------------------------------------------
+# discovery
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Executable:
+    path: Path
+    #: ``path`` (jarvis.browser.path), ``module`` or ``locator``.
+    source: str
+    version: str | None = None
+    roles: tuple[str, ...] = ("jarvis",)
+
+
+def check_executable(raw: str | Path) -> Path:
+    """A launchable file: absolute, regular, not world- or group-writable,
+    executable, owned by this user or root.  Its real path is returned."""
+    path = Path(str(raw)).expanduser()
+    if not path.is_absolute():
+        raise BrowserUnavailable("bad_path", f"{raw} is not an absolute path")
+    real = Path(os.path.realpath(path))
+    try:
+        info = os.stat(real)
+    except OSError as exc:
+        raise BrowserUnavailable("bad_path", f"{raw} does not exist") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise BrowserUnavailable("bad_path", f"{raw} is not a regular file")
+    if os.name != "nt":
+        if info.st_mode & (stat.S_IWOTH | stat.S_IWGRP):
+            raise BrowserUnavailable("bad_path", f"{raw} is writable by others")
+        if info.st_uid not in (0, os.getuid()):
+            raise BrowserUnavailable("bad_path", f"{raw} belongs to another user")
+        if not os.access(real, os.X_OK):
+            raise BrowserUnavailable("bad_path", f"{raw} is not executable")
+    return real
+
+
+def _read_locator(home: Path) -> dict[str, Any] | None:
+    path = Path(home) / LOCATOR_FILE
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_LOCATOR_BYTES:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _roles(raw: Any) -> tuple[str, ...]:
+    if isinstance(raw, list):
+        found = tuple(r for r in raw if r in ROLES)
+        if found:
+            return found
+    return ("jarvis",)
+
+
+def discover(core: Any, role: str) -> Executable:
+    """The executable for ``role``, or :class:`BrowserUnavailable` saying why not."""
+    settings = core.settings
+    override = getattr(getattr(settings.jarvis, "browser", None), "path", None)
+    if override:
+        return Executable(check_executable(override), "path", None, ROLES)
+    reason = "not_installed"
+    message = "the snowpea browser module is not installed (snowpea install browser)"
+    try:
+        ctx = browser_module.service_of(core).context()
+        found = browser_module.status(ctx)
+        record = browser_module.usable_record(ctx)
+    except Exception:  # noqa: BLE001 - a broken module record is "not usable"
+        log.debug("browser module status failed", exc_info=True)
+        found, record = {}, None
+    if record is not None:
+        roles = _roles(record.get("roles"))
+        if role in roles:
+            return Executable(Path(record["path"]), "module", str(record.get("version")), roles)
+        reason, message = ("no_agents_role",
+                           "the installed browser module serves Jarvis only (update it)")
+    elif found.get("installed"):
+        reason = "incompatible"
+        message = (f"the installed browser module cannot be used with this core "
+                   f"({found.get('reason') or 'incompatible'})")
+    locator = _read_locator(core.paths.home)
+    if locator is not None and locator.get("headlessAgent") is True and locator.get("path"):
+        min_core = browser_module.semver(str(locator.get("minCore") or "0.0.0"))
+        here = browser_module.semver(CORE_VERSION)
+        roles = _roles(locator.get("roles"))
+        if min_core is not None and here is not None and here >= min_core and role in roles:
+            try:
+                exe = check_executable(str(locator["path"]))
+            except BrowserUnavailable as exc:
+                log.info("browser locator ignored: %s", exc)
+            else:
+                return Executable(exe, "locator", str(locator.get("version") or "") or None, roles)
+    raise BrowserUnavailable(reason, message)
+
+
+def launch_argv(exe: Path, role: str, profile: Path, client_id: str,
+                platform: str = sys.platform) -> list[str]:
+    """B1 / B10 flags.  The nonce and the token are never here (environment only)."""
+    argv = [str(exe), "--snowpea-headless-agent", f"--snowpea-host-role={role}",
+            f"--user-data-dir={profile}", f"--snowpea-host-client-id={client_id}"]
+    if platform != "darwin":
+        # Linux and Windows run true headless; macOS a windowless process (§7.2).
+        argv.append("--headless=new")
+    return argv
+
+
+def launch_env(home: Path, nonce: str, token: str | None) -> dict[str, str]:
+    env = browser_module.probe_env()
+    env.update({k: v for k, v in os.environ.items() if k in DISPLAY_ENV_KEYS})
+    env["SNOWPEA_HOME"] = str(home)
+    env["SNOWPEA_LAUNCH_NONCE"] = nonce
+    if token:
+        env["SNOWPEA_CORE_TOKEN"] = token
+    return env
+
+
+# ---------------------------------------------------------------------------
+# the service
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Instance:
+    role: str
+    key: str | None
+    client_id: str
+    profile: Path
+    exe: Executable
+    proc: Any = None
+    state: str = "starting"
+    reason: str | None = None
+    started_at: float = 0.0
+    last_used: float = 0.0
+    surface: str | None = None
+    stop_requested: bool = False
+    sessions: set[str] = field(default_factory=set)
+    watcher: asyncio.Task[None] | None = None
+
+    @property
+    def pid(self) -> int | None:
+        return getattr(self.proc, "pid", None)
+
+    @property
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.returncode is None
+
+
+class AgentBrowserService:
+    """One per daemon (:func:`service_of`)."""
+
+    def __init__(self, core: Any) -> None:
+        self.core = core
+        self.instances: dict[tuple[str, str | None], Instance] = {}
+        self._locks: dict[tuple[str, str | None], asyncio.Lock] = {}
+        self._crashes: dict[tuple[str, str | None], list[float]] = {}
+        #: Instances left failed after a second crash (until start or restart).
+        self.failed: dict[tuple[str, str | None], str] = {}
+        #: ``session id -> (role, key)`` of sessions an instance served.
+        self._served: dict[str, tuple[str, str | None]] = {}
+        self.clock: Callable[[], float] = time.monotonic
+        self.ready_timeout = READY_TIMEOUT_SEC
+        self.stop_grace = STOP_GRACE_SEC
+        self.reap_interval = REAP_INTERVAL_SEC
+        self._reaper: asyncio.Task[None] | None = None
+        self._attached = False
+        self._closing = False
+        #: Agents launches in flight (counted against ``maxSessions``).
+        self._reserved = 0
+
+    # -- wiring ----------------------------------------------------------------
+    def attach(self) -> None:
+        """Daemon start: the module's busy probe, the approval hook, session ends."""
+        if self._attached:
+            return
+        self._attached = True
+        from snowpea_core.tools.host_tools import HOST_TOOLS
+
+        browser_module.service_of(self.core).busy_probe = self.module_busy
+        HOST_TOOLS.servers.append(self.serving_surface)
+        sessions = getattr(self.core, "sessions", None)
+        if sessions is not None:
+            sessions.on_close.append(self._session_closed)
+
+    def _ensure_reaper(self) -> None:
+        if self._reaper is None or self._reaper.done():
+            self._reaper = asyncio.ensure_future(self._reap_loop())
+
+    async def shutdown(self) -> None:
+        """Daemon stop: every process this service launched, by its own handle."""
+        self._closing = True
+        if self._reaper is not None:
+            self._reaper.cancel()
+            with contextlib.suppress(BaseException):
+                await self._reaper
+        await asyncio.gather(*(self.stop_instance(inst, reason="daemon_stop")
+                               for inst in list(self.instances.values())),
+                             return_exceptions=True)
+        from snowpea_core.tools.host_tools import HOST_TOOLS
+
+        with contextlib.suppress(ValueError):
+            HOST_TOOLS.servers.remove(self.serving_surface)
+        sessions = getattr(self.core, "sessions", None)
+        if sessions is not None:
+            with contextlib.suppress(ValueError):
+                sessions.on_close.remove(self._session_closed)
+        self._attached = False
+
+    # -- what others ask -------------------------------------------------------
+    def module_busy(self) -> bool:
+        """``browser_module`` asks: does any module process run (an update waits)."""
+        return any(inst.alive and inst.exe.source == "module"
+                   for inst in self.instances.values())
+
+    def running(self, role: str) -> list[Instance]:
+        return [inst for inst in self.instances.values() if inst.role == role and inst.alive]
+
+    def instance(self, role: str, key: str | None = None) -> Instance | None:
+        return self.instances.get((role, key))
+
+    def serving_surface(self, session: Any) -> str | None:
+        """The surface of the core-launched host serving ``session`` (``HOST_TOOLS.servers``)."""
+        sessions = getattr(self.core, "sessions", None)
+        sid = getattr(session, "id", None)
+        if sessions is None or sid is None or sessions.get(sid) is not session:
+            return None
+        slot = self._served.get(sid)
+        if slot is None:
+            return None
+        inst = self.instances.get(slot)
+        if inst is None:
+            return self._adoptable(*slot)
+        return self._live_surface(inst) if inst.alive else None
+
+    def instances_info(self) -> list[dict[str, Any]]:
+        """``browser.module.status.instances`` (§16.7)."""
+        return [
+            {"role": inst.role, "state": inst.state, "pid": inst.pid,
+             "sessions": len(inst.sessions)}
+            for inst in self.instances.values() if inst.alive
+        ]
+
+    # -- the host connection of an instance --------------------------------------
+    def _live_surface(self, inst: Instance) -> str | None:
+        from snowpea_core.tools.host_tools import HOST_TOOLS
+
+        for surface_id, conn in HOST_TOOLS.role_hosts(inst.role, inst.client_id):
+            if inst.role == "agents" and getattr(conn, "browser_profile_key", None) != inst.key:
+                continue
+            if HOST_TOOLS.tool_on(surface_id, READY_TOOL[inst.role]) is None:
+                continue
+            return surface_id
+        return None
+
+    def _adoptable(self, role: str, key: str | None) -> str | None:
+        """The surface of a granted host of ``role``/``key`` this service has no handle for."""
+        probe = Instance(role=role, key=key, client_id=client_id_for(role, key),
+                         profile=Path("."), exe=Executable(Path("."), "adopted"))
+        return self._live_surface(probe)
+
+    # -- launch --------------------------------------------------------------------
+    def _lock(self, slot: tuple[str, str | None]) -> asyncio.Lock:
+        lock = self._locks.get(slot)
+        if lock is None:
+            lock = self._locks[slot] = asyncio.Lock()
+        return lock
+
+    def _check_role_enabled(self, role: str) -> None:
+        if role != "jarvis":
+            return
+        provider = getattr(getattr(self.core.settings.jarvis, "browser", None), "provider",
+                           "auto")
+        if provider == "off":
+            raise BrowserUnavailable("off", "the Jarvis browser is off (jarvis.browser.provider)")
+        if provider == "chromium":
+            raise BrowserUnavailable(
+                "chromium", "jarvis.browser.provider is chromium, which this core does not "
+                "offer for Jarvis yet")
+
+    async def ensure(self, role: str, key: str | None = None, *,
+                     session_id: str | None = None) -> str:
+        """The surface id of a ready host of ``role`` (and ``key``), launching it if needed."""
+        if role not in ROLES:
+            raise ValueError(f"unknown role {role!r}")
+        if role == "jarvis":
+            key = None
+        elif not valid_key(key):
+            raise BrowserUnavailable("bad_path", f"not a profile key: {key!r}")
+        if self._closing:
+            raise BrowserUnavailable("unavailable", "the daemon is stopping")
+        slot = (role, key)
+        async with self._lock(slot):
+            inst = self.instances.get(slot)
+            if inst is not None and inst.alive and inst.state == "ready":
+                surface = self._live_surface(inst) or await self._wait_ready(inst)
+                if surface is not None:
+                    inst.surface = surface
+                    inst.last_used = self.clock()
+                    if session_id:
+                        inst.sessions.add(session_id)
+                        self._served[session_id] = slot
+                    return surface
+                # The process lives but its host never came back: replace it.
+                await self.stop_instance(inst, reason="host_lost")
+            elif inst is not None and inst.alive:
+                # Still starting or stopping (not through this lock): finish the stop.
+                await self.stop_instance(inst, reason=inst.reason or "replaced")
+            if inst is None:
+                adopted = self._adoptable(role, key)
+                if adopted is not None:
+                    # A process an earlier run of this daemon launched still runs
+                    # and its host came back with its valid nonce: use it (it
+                    # cannot be stopped from here: no handle; it ends with its
+                    # own idle rule or the person's restart of the browser).
+                    if session_id:
+                        self._served[session_id] = slot
+                    return adopted
+            if slot in self.failed:
+                raise BrowserUnavailable("failed", self.failed[slot])
+            self._check_role_enabled(role)
+            reserved = False
+            if role == "agents":
+                cap = int(self.core.settings.browser.agents.maxSessions)
+                # Launches of other keys in flight count too (no await in between).
+                up = [i for i in self.running("agents") if i.state != "starting"]
+                if len(up) + self._reserved >= cap:
+                    raise BrowserUnavailable(
+                        "agents_busy", f"{cap} sessions already use the snowpea browser "
+                        "(browser.agents.maxSessions)")
+                self._reserved += 1
+                reserved = True
+            try:
+                exe = discover(self.core, role)
+                inst = await self._launch(role, key, exe)
+            finally:
+                if reserved:
+                    self._reserved -= 1
+            if session_id:
+                inst.sessions.add(session_id)
+                self._served[session_id] = slot
+            assert inst.surface is not None
+            return inst.surface
+
+    async def _launch(self, role: str, key: str | None, exe: Executable) -> Instance:
+        home = Path(self.core.paths.home)
+        profile = ensure_profile(home, role, key)
+        holder = profile_lock_holder(profile)
+        if holder is not None:
+            raise BrowserUnavailable(
+                "profile_busy", f"another process ({holder}) holds this browser profile")
+        client_id = client_id_for(role, key)
+        nonce = browser_nonce.new_nonce()
+        argv = launch_argv(exe.path, role, profile, client_id)
+        env = launch_env(home, nonce, getattr(self.core, "token", None))
+        kwargs: dict[str, Any] = {}
+        if os.name != "nt":
+            kwargs["start_new_session"] = True
+        else:  # pragma: no cover - Windows
+            import subprocess
+
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        inst = Instance(role=role, key=key, client_id=client_id, profile=profile, exe=exe)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL, env=env, cwd=str(profile.parent), **kwargs)
+        except OSError as exc:
+            self._report_launch(exe, ok=False)
+            raise BrowserUnavailable("launch_failed", f"could not start the browser: {exc}") \
+                from exc
+        inst.proc = proc
+        inst.started_at = inst.last_used = self.clock()
+        try:
+            browser_nonce.record(home, nonce, role=role, pid=proc.pid, client_id=client_id,
+                                 profile_key=key)
+        except Exception as exc:  # noqa: BLE001 - no record: the host could never be granted
+            await self._kill(inst)
+            self._report_launch(exe, ok=False)
+            raise BrowserUnavailable("launch_failed", f"could not record the launch: {exc}") \
+                from exc
+        del nonce
+        self.instances[(role, key)] = inst
+        inst.watcher = asyncio.ensure_future(self._watch(inst))
+        self._ensure_reaper()
+        self._record(inst, "launched")
+        await self._announce(inst)
+        surface = await self._wait_ready(inst)
+        if surface is None:
+            gone = not inst.alive
+            reason = "exited before it connected" if gone else "did not connect in time"
+            inst.reason = reason
+            if not gone:
+                await self.stop_instance(inst, reason="not_ready")
+            self._report_launch(exe, ok=False)
+            self._record(inst, "failed", reason=reason)
+            raise BrowserUnavailable("not_ready", f"the snowpea browser {reason}")
+        inst.surface = surface
+        inst.state = "ready"
+        inst.reason = None
+        self._report_launch(exe, ok=True)
+        self._record(inst, "ready")
+        await self._announce(inst)
+        return inst
+
+    async def _wait_ready(self, inst: Instance) -> str | None:
+        deadline = self.clock() + self.ready_timeout
+        while True:
+            surface = self._live_surface(inst)
+            if surface is not None:
+                return surface
+            if not inst.alive or self.clock() >= deadline:
+                return None
+            await asyncio.sleep(0.05)
+
+    def _report_launch(self, exe: Executable, *, ok: bool) -> None:
+        if exe.source != "module":
+            return
+        try:
+            browser_module.service_of(self.core).report_launch(ok=ok)
+        except Exception:  # noqa: BLE001 - the module's record never fails a launch
+            log.debug("browser module report_launch failed", exc_info=True)
+
+    # -- watching and stopping -------------------------------------------------------
+    async def _watch(self, inst: Instance) -> None:
+        proc = inst.proc
+        try:
+            await proc.wait()
+        except asyncio.CancelledError:
+            return
+        self._sweep_group(proc)
+        with contextlib.suppress(Exception):
+            browser_nonce.revoke(Path(self.core.paths.home), pid=proc.pid)
+        slot = (inst.role, inst.key)
+        if self.instances.get(slot) is inst:
+            del self.instances[slot]
+        for sid in list(inst.sessions):
+            if self._served.get(sid) == slot:
+                self._served.pop(sid, None)
+        if inst.stop_requested:
+            inst.state = "stopped"
+            self._record(inst, "stopped", reason=inst.reason)
+        else:
+            now = self.clock()
+            crashes = [t for t in self._crashes.get(slot, []) if now - t < CRASH_WINDOW_SEC]
+            crashes.append(now)
+            self._crashes[slot] = crashes
+            if len(crashes) >= 2:
+                inst.state = "failed"
+                inst.reason = "crashed twice in 10 minutes"
+                self.failed[slot] = ("the snowpea browser crashed twice in 10 minutes; "
+                                     "start it again from Settings or restart snowpea")
+            else:
+                inst.state = "crashed"
+                inst.reason = f"exited with code {proc.returncode}"
+            self._record(inst, inst.state, reason=inst.reason)
+        await self._announce(inst)
+        if inst.exe.source == "module" and not self.module_busy():
+            await self._module_stopped()
+
+    async def _module_stopped(self) -> None:
+        """The last module process is gone: a staged update may switch now (§16.5)."""
+        try:
+            await asyncio.to_thread(browser_module.service_of(self.core).processes_stopped)
+        except Exception:  # noqa: BLE001 - the switch is retried at the next start
+            log.debug("browser module processes_stopped failed", exc_info=True)
+
+    @staticmethod
+    def _sweep_group(proc: Any) -> None:
+        """Nothing the stopped child started may outlive it (its own group)."""
+        if os.name == "nt" or proc is None:  # pragma: no cover - Windows: job/tree kill
+            return
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+
+    async def _kill(self, inst: Instance) -> None:
+        proc = inst.proc
+        if proc is None:
+            return
+        inst.stop_requested = True
+        if os.name == "nt":  # pragma: no cover - Windows
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(
+                    __import__("subprocess").run,
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    capture_output=True, timeout=10, check=False)
+        else:
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(proc.wait(), timeout=10)
+
+    async def stop_instance(self, inst: Instance, *, reason: str = "stopped") -> None:
+        """SIGTERM to the instance's group, SIGKILL after the grace (§7.2)."""
+        proc = inst.proc
+        if proc is None or proc.returncode is not None:
+            if inst.watcher is not None:
+                with contextlib.suppress(BaseException):
+                    await inst.watcher
+            return
+        inst.stop_requested = True
+        inst.reason = reason
+        inst.state = "stopping"
+        if os.name == "nt":  # pragma: no cover - Windows
+            with contextlib.suppress(Exception):
+                proc.terminate()
+        else:
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            await asyncio.wait_for(asyncio.shield(proc.wait()), timeout=self.stop_grace)
+        except TimeoutError:
+            await self._kill(inst)
+        if inst.watcher is not None:
+            with contextlib.suppress(BaseException):
+                await asyncio.wait_for(asyncio.shield(inst.watcher), timeout=10)
+
+    async def stop(self, role: str, key: str | None = None, *, reason: str = "stopped") -> bool:
+        inst = self.instances.get((role, None if role == "jarvis" else key))
+        if inst is None:
+            return False
+        await self.stop_instance(inst, reason=reason)
+        return True
+
+    def reset_failed(self, role: str, key: str | None = None) -> None:
+        slot = (role, None if role == "jarvis" else key)
+        self.failed.pop(slot, None)
+        self._crashes.pop(slot, None)
+
+    # -- idle -------------------------------------------------------------------------
+    def _jarvis_sessions_open(self) -> bool:
+        from snowpea_core.tools.host_tools import JARVIS_BROWSER_ALIAS
+
+        sessions = getattr(self.core, "sessions", None)
+        if sessions is None:
+            return False
+        return any(
+            getattr(s, "origin_surface", None) == "jarvis"
+            and getattr(s, "host_tools_from", None) == JARVIS_BROWSER_ALIAS
+            and getattr(s, "closed_at", None) is None
+            for s in sessions.all()
+        )
+
+    async def reap_idle(self) -> list[Instance]:
+        """Stop the instances idle past their limit; returns them."""
+        now = self.clock()
+        stopped: list[Instance] = []
+        for inst in list(self.instances.values()):
+            if not inst.alive or inst.state != "ready":
+                continue
+            if inst.role == "jarvis":
+                if self._jarvis_sessions_open():
+                    inst.last_used = now
+                    continue
+                limit = float(self.core.settings.jarvis.browser.idleMinutes) * 60
+            else:
+                limit = float(self.core.settings.browser.agents.sessionIdleMinutes) * 60
+            if now - inst.last_used < limit:
+                continue
+            async with self._lock((inst.role, inst.key)):
+                # A call may have used it while this waited for the lock.
+                if inst.alive and self.clock() - inst.last_used >= limit:
+                    await self.stop_instance(inst, reason="idle")
+                    stopped.append(inst)
+        return stopped
+
+    async def _reap_loop(self) -> None:
+        while not self._closing:
+            await asyncio.sleep(self.reap_interval)
+            try:
+                await self.reap_idle()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - the reaper keeps going
+                log.warning("browser idle check failed", exc_info=True)
+
+    def touch(self, role: str, key: str | None) -> None:
+        inst = self.instances.get((role, None if role == "jarvis" else key))
+        if inst is not None:
+            inst.last_used = self.clock()
+
+    # -- sessions ---------------------------------------------------------------------
+    async def _session_closed(self, session_id: str) -> None:
+        """``host.session.end {sessionId}`` to the agents process that served it (B10)."""
+        slot = self._served.pop(session_id, None)
+        if slot is None or slot[0] != "agents":
+            return
+        inst = self.instances.get(slot)
+        if inst is not None:
+            inst.sessions.discard(session_id)
+            surface = self._live_surface(inst) if inst.alive else None
+        else:
+            surface = self._adoptable(*slot)
+        await self.end_session(surface, session_id)
+
+    async def end_session(self, surface: str | None, session_id: str) -> None:
+        from snowpea_core.tools.host_tools import HOST_TOOLS
+
+        conn = HOST_TOOLS.connection(surface) if surface else None
+        if conn is None:
+            return
+        try:
+            await conn.notify("host.session.end", {"sessionId": session_id})
+        except Exception:  # noqa: BLE001 - a dead host ends its children itself
+            log.debug("host.session.end not delivered", exc_info=True)
+
+    async def clear_profile(self, key: str) -> bool:
+        """``host.profile.clear``: stop the key's process, then delete its folder.
+
+        Exactly ``$SNOWPEA_HOME/browser/sessions/<key>`` (validated key, not a
+        link, a direct child; ``browser_module._guarded_rmtree``).  Returns
+        whether a folder was deleted.
+        """
+        if not valid_key(key):
+            raise BrowserUnavailable("bad_path", f"not a profile key: {key!r}")
+        async with self._lock(("agents", key)):
+            inst = self.instances.get(("agents", key))
+            if inst is not None:
+                await self.stop_instance(inst, reason="profile_cleared")
+            parent = sessions_dir(Path(self.core.paths.home))
+            try:
+                return await asyncio.to_thread(
+                    browser_module._guarded_rmtree, parent, key, KEY_RE)
+            except browser_module.ModuleError as exc:
+                raise BrowserUnavailable("bad_path", str(exc)) from exc
+
+    # -- status, events, records ----------------------------------------------------------
+    def jarvis_status(self, *, with_size: bool = True) -> dict[str, Any]:
+        """``jarvis.browser.status`` (§11)."""
+        home = Path(self.core.paths.home)
+        inst = self.instances.get(("jarvis", None))
+        profile = profile_dir(home, "jarvis", None)
+        out: dict[str, Any] = {"provider": "none", "state": "stopped",
+                               "profile": {"path": str(profile), "sizeMB": 0.0}, "logins": []}
+        if with_size and profile.is_dir() and not profile.is_symlink():
+            out["profile"]["sizeMB"] = _size_mb(profile)
+        if inst is not None:
+            out.update(provider="snowpea", state=inst.state, pid=inst.pid if inst.alive else None,
+                       version=inst.exe.version, source=inst.exe.source)
+            if inst.reason:
+                out["reason"] = inst.reason
+            return out
+        if ("jarvis", None) in self.failed:
+            out.update(state="failed", reason=self.failed[("jarvis", None)])
+            return out
+        if self._adoptable("jarvis", None) is not None:
+            out.update(provider="snowpea", state="ready",
+                       reason="started by an earlier run of this daemon")
+            return out
+        try:
+            self._check_role_enabled("jarvis")
+            exe = discover(self.core, "jarvis")
+        except BrowserUnavailable as exc:
+            out.update(state="unavailable", reason=exc.code)
+        else:
+            out.update(provider="snowpea", version=exe.version, source=exe.source)
+        return out
+
+    async def _announce(self, inst: Instance) -> None:
+        hub = getattr(self.core, "hub", None)
+        if hub is None:
+            return
+        payload: dict[str, Any] = {"state": inst.state}
+        if inst.alive and inst.pid is not None:
+            payload["pid"] = inst.pid
+        if inst.reason:
+            payload["reason"] = inst.reason
+        if inst.role == "jarvis":
+            method = "jarvis.browser.state"
+            payload["provider"] = "snowpea"
+        else:
+            method = "browser.agents.state"
+            payload["profileKey"] = inst.key
+            payload["running"] = len(self.running("agents"))
+        try:
+            await hub.notify(method, payload)
+        except Exception:  # noqa: BLE001 - a dead socket never fails a launch
+            log.debug("%s not delivered", method, exc_info=True)
+
+    def _record(self, inst: Instance, action: str, *, reason: str | None = None) -> None:
+        """``logs/browser-module.jsonl`` for both roles; Jarvis's ledger for jarvis."""
+        home = Path(self.core.paths.home)
+        with contextlib.suppress(Exception):
+            browser_module.write_log(
+                browser_module.Layout(home), f"instance_{action}", role=inst.role,
+                key=inst.key, pid=inst.pid, source=inst.exe.source, version=inst.exe.version,
+                reason=reason)
+        if inst.role != "jarvis":
+            return
+        try:
+            from snowpea_core.jarvis.delegation import engine_for
+
+            engine_for(self.core).ledger.record_browser(
+                action, pid=inst.pid, reason=reason, version=inst.exe.version,
+                source=inst.exe.source)
+        except Exception:  # noqa: BLE001 - the ledger never fails a launch
+            log.debug("jarvis ledger browser line failed", exc_info=True)
+
+
+def service_of(core: Any) -> AgentBrowserService:
+    found = getattr(core, "browser_agents", None)
+    if not isinstance(found, AgentBrowserService):
+        found = AgentBrowserService(core)
+        core.browser_agents = found
+    return found
+
+
+# ---------------------------------------------------------------------------
+# which instance a session uses
+# ---------------------------------------------------------------------------
+
+
+def jarvis_worker(core: Any, session: Any) -> bool:
+    """A session whose browsing is Jarvis's (§7.8.9): a Jarvis task worker, or
+    Jarvis's own session and the sub-agents below it."""
+    from snowpea_core.jarvis.ports import TASK_WORKER_SURFACE
+    from snowpea_core.tools.host_tools import root_session
+
+    root = root_session(core, session) or session
+    if getattr(root, "origin_surface", None) == TASK_WORKER_SURFACE:
+        return True
+    jarvis = getattr(core, "jarvis", None)
+    try:
+        return bool(jarvis is not None and jarvis.in_jarvis_family(session))
+    except Exception:  # noqa: BLE001 - unknown: not Jarvis's
+        return False
+
+
+def profile_key_for(core: Any, session: Any) -> str:
+    """The session's profile key: its root session id, or ``job-<id>`` for a routine."""
+    from snowpea_core.tools.host_tools import root_session
+
+    root = root_session(core, session) or session
+    job = getattr(root, "job_id", None)
+    if getattr(root, "kind", None) == "scheduled" and job:
+        return key_of(f"job-{job}")
+    return key_of(str(getattr(root, "id", "") or getattr(session, "id", "")))
+
+
+__all__ = [
+    "AGENTS_CLIENT_PREFIX",
+    "FORWARDED_TOOLS",
+    "JARVIS_CLIENT_ID",
+    "KEY_RE",
+    "AgentBrowserService",
+    "BrowserUnavailable",
+    "Executable",
+    "Instance",
+    "check_executable",
+    "client_id_for",
+    "discover",
+    "ensure_profile",
+    "jarvis_worker",
+    "launch_argv",
+    "launch_env",
+    "profile_dir",
+    "profile_key_for",
+    "profile_lock_holder",
+    "service_of",
+    "valid_key",
+]

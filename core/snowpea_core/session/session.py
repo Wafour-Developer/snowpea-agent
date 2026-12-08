@@ -357,6 +357,10 @@ class Session:
     #: ``None``/``"host"`` means only the Snowpea browser, never core's own;
     #: ``"local"`` is the user's explicit opt-in (``session.setBrowserProvider``).
     browser_provider: str | None = None
+    #: M90 §7.8: the ``snowpea`` provider's sticky choice for this session's
+    #: built-in ``browser_*`` calls: ``"module"`` (the headless snowpea browser)
+    #: or ``"chromium"`` (Playwright, after one notice); ``None`` before the first.
+    agent_browser: str | None = None
     #: True once :mod:`agent.session_agent` applied ``agent``'s definition
     #: (prompt, tools, rounds) to this human session (addendum 17).
     agent_applied: bool = False
@@ -452,6 +456,8 @@ class Session:
             turnStartedAt=self.turn_started_at,
             hostToolsFrom=self.host_tools_from,
             browserProvider=browser_provider_of(self),  # type: ignore[arg-type]
+            agentBrowser=_agent_browser_of(self),  # type: ignore[arg-type]
+            jarvisBrowser=_jarvis_browser_of(self),
             origin=origin_of(self),
         )
 
@@ -613,6 +619,18 @@ def browser_provider_of(session: Session) -> str | None:
     from snowpea_core.tools.browser_providers import browser_provider_of as lookup
 
     return lookup(session)
+
+
+def _agent_browser_of(session: Session) -> str | None:
+    from snowpea_core.tools.browser_providers import agent_browser_of
+
+    return agent_browser_of(session)
+
+
+def _jarvis_browser_of(session: Session) -> bool:
+    from snowpea_core.tools.browser_providers import jarvis_browser_of
+
+    return jarvis_browser_of(session)
 
 
 __all__ = ["Session", "inherited_override"]

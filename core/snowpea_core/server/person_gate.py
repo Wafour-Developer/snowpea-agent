@@ -268,6 +268,11 @@ PERSON_METHODS: dict[str, bool] = {
     "browser.module.update": True,
     "browser.module.uninstall": True,
     "browser.module.apparmor": True,
+    # M90 §7.2: Jarvis's headless browser.  People read its status and stop it
+    # (a remote web login too); only a local person starts it: it runs an executable.
+    "jarvis.browser.status": False,
+    "jarvis.browser.start": True,
+    "jarvis.browser.stop": False,
     # M90 §3: people read Jarvis's proposal history (a remote web login too).
     "jarvis.proposal.list": False,
     # M90 §2: Jarvis's setup steps are the person's (a remote web login too).

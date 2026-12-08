@@ -137,6 +137,13 @@ class SessionManager:
                 from snowpea_core.tools.browser_providers import browser_provider_of
 
                 payload["browserProvider"] = browser_provider_of(session)
+                from snowpea_core.tools.browser_providers import (
+                    agent_browser_of,
+                    jarvis_browser_of,
+                )
+
+                payload["agentBrowser"] = agent_browser_of(session)
+                payload["jarvisBrowser"] = jarvis_browser_of(session)
             await self.hub.notify("sessions.changed", payload)
         except Exception:  # noqa: BLE001 - a dead socket must not fail create/close
             log.debug("could not broadcast sessions.changed", exc_info=True)
@@ -858,7 +865,9 @@ def _host_tools_connection(session: Any) -> Any:
 PERSON_ONLY_EVENTS: frozenset[str] = frozenset(
     {"external.state", "external.clis.changed", "project.trust.changed",
      # M90 §16: an install job's phases and errors are the person's.
-     "browser.module.progress"})
+     "browser.module.progress",
+     # M90 §7.8 (WP28): the agents browser processes going up and down.
+     "browser.agents.state"})
 #: Events about one pending approval or question: a browser or the connector
 #: gets them only for requests it may see, and a browser never sees Jarvis's
 #: routing (security review 3, ``settings_gate.request_event_for``).

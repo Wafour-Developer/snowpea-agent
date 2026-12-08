@@ -39,6 +39,7 @@ Immediately after connecting, the client calls `system.hello` with the daemon to
 
 Server capabilities advertised in the `system.hello` result:
 
+- `agentBrowserDefault`
 - `approvalEvaluate`
 - `approvals`
 - `audio`
@@ -73,6 +74,7 @@ Server capabilities advertised in the `system.hello` result:
 - `goals`
 - `hiddenModels`
 - `holdSec`
+- `hostRole`
 - `hostToolKind`
 - `hostToolManuals`
 - `hostToolParallel`
@@ -83,6 +85,7 @@ Server capabilities advertised in the `system.hello` result:
 - `improvementFeedback`
 - `jarvis`
 - `jarvisBriefing`
+- `jarvisBrowser`
 - `jarvisDelegation`
 - `jarvisOnboarding`
 - `jarvisProjectBriefings`
@@ -258,6 +261,9 @@ Server capabilities advertised in the `system.hello` result:
 | [`integration.uninstall`](#integrationuninstall) | client → server | Remove exactly what install added; human connection only (1.73.0). |
 | [`jarvis.briefing.get`](#jarvisbriefingget) | client → server | Jarvis mode (1.53.0, WP8): the periodic briefing's settings and next run. |
 | [`jarvis.briefing.set`](#jarvisbriefingset) | client → server | Jarvis mode (1.53.0, WP8): turn the periodic briefing on or off, or change it. A remote web login may only turn it off ({enabled: false}; anything else is jarvis_person_only, details {reason: local_only, what: 'briefing'}, 1.55.0). |
+| [`jarvis.browser.start`](#jarvisbrowserstart) | client → server | Jarvis's headless browser (M90 §7.2): start it now (it also starts on demand). Clears a 'failed' state after two crashes. Fails with unavailable and the reason when no usable snowpea browser is installed. A local person only: it runs an executable. |
+| [`jarvis.browser.status`](#jarvisbrowserstatus) | client → server | Jarvis's headless browser (M90 §7.2, capability jarvisBrowser): whether it runs, what it runs on and why not. People only; a remote web login may read it. |
+| [`jarvis.browser.stop`](#jarvisbrowserstop) | client → server | Jarvis's headless browser (M90 §7.2): stop it (SIGTERM, then SIGKILL of its process group after 5 s). Its Jarvis browser sessions end. People only. |
 | [`jarvis.delegation.list`](#jarvisdelegationlist) | client → server | Jarvis mode (1.53.0, WP2): delegation grants in force. |
 | [`jarvis.delegation.revoke`](#jarvisdelegationrevoke) | client → server | Jarvis mode (1.53.0, WP2): revoke a grant at once. |
 | [`jarvis.delegation.set`](#jarvisdelegationset) | client → server | Jarvis mode (1.53.0, WP2): create or replace a grant. The calling connection is the person, so it applies at once; Jarvis's own proposals never use this method but raise a person-only approval. Not from a remote web login (1.55.0: jarvis_person_only, details.reason local_only; it may still revoke, take over and hand back); from a messenger only when jarvis.messenger.allowGrants. |
@@ -2059,6 +2065,75 @@ Jarvis mode (1.53.0, WP8): turn the periodic briefing on or off, or change it. A
 | `sections` | `("sessions" \| "waiting" \| "todos" \| "mail" \| "calendar")[]` | no | What it covers; mail and calendar only count while a mail or calendar preset is connected. |
 | `timezone` | `string \| null` | no | IANA zone the schedule is read in; null = the daemon's. |
 
+### `jarvis.browser.start`
+
+*Direction:* client → server
+
+Jarvis's headless browser (M90 §7.2): start it now (it also starts on demand). Clears a 'failed' state after two crashes. Fails with unavailable and the reason when no usable snowpea browser is installed. A local person only: it runs an executable.
+
+**Params**
+
+_No params (send `{}`)._
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `logins` | `({ at?: string \| null; origin: string; })[]` | no | Sites with a login (filled by the hand-off, WP8). |
+| `pid` | `number \| null` | no | Process id while it runs. |
+| `profile` | `{ path: string; sizeMB?: number; }` | yes | Jarvis's browser profile. |
+| `provider` | `"snowpea" \| "chromium" \| "none"` | yes | What the Jarvis browser runs on: the snowpea browser, or none usable. |
+| `reason` | `string \| null` | no | Why it is not running or usable: 'not_installed', 'incompatible', 'off', 'chromium', 'profile_busy', 'not_ready', 'launch_failed', 'bad_path', 'idle', or a crash text. |
+| `source` | `"module" \| "locator" \| "path" \| null` | no | Where the executable came from: the module core installed, the full browser's locator file, or jarvis.browser.path. |
+| `state` | `"starting" \| "ready" \| "stopping" \| "stopped" \| "crashed" \| "failed" \| "unavailable"` | yes | 'ready' (running), 'starting', 'stopping', 'stopped' (can start on demand), 'crashed' (exited; restarts once on demand), 'failed' (crashed twice in 10 minutes: only jarvis.browser.start or a daemon restart retries), 'unavailable' (reason says why). |
+| `version` | `string \| null` | no | The browser's version, when known. |
+
+### `jarvis.browser.status`
+
+*Direction:* client → server
+
+Jarvis's headless browser (M90 §7.2, capability jarvisBrowser): whether it runs, what it runs on and why not. People only; a remote web login may read it.
+
+**Params**
+
+_No params (send `{}`)._
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `logins` | `({ at?: string \| null; origin: string; })[]` | no | Sites with a login (filled by the hand-off, WP8). |
+| `pid` | `number \| null` | no | Process id while it runs. |
+| `profile` | `{ path: string; sizeMB?: number; }` | yes | Jarvis's browser profile. |
+| `provider` | `"snowpea" \| "chromium" \| "none"` | yes | What the Jarvis browser runs on: the snowpea browser, or none usable. |
+| `reason` | `string \| null` | no | Why it is not running or usable: 'not_installed', 'incompatible', 'off', 'chromium', 'profile_busy', 'not_ready', 'launch_failed', 'bad_path', 'idle', or a crash text. |
+| `source` | `"module" \| "locator" \| "path" \| null` | no | Where the executable came from: the module core installed, the full browser's locator file, or jarvis.browser.path. |
+| `state` | `"starting" \| "ready" \| "stopping" \| "stopped" \| "crashed" \| "failed" \| "unavailable"` | yes | 'ready' (running), 'starting', 'stopping', 'stopped' (can start on demand), 'crashed' (exited; restarts once on demand), 'failed' (crashed twice in 10 minutes: only jarvis.browser.start or a daemon restart retries), 'unavailable' (reason says why). |
+| `version` | `string \| null` | no | The browser's version, when known. |
+
+### `jarvis.browser.stop`
+
+*Direction:* client → server
+
+Jarvis's headless browser (M90 §7.2): stop it (SIGTERM, then SIGKILL of its process group after 5 s). Its Jarvis browser sessions end. People only.
+
+**Params**
+
+_No params (send `{}`)._
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `logins` | `({ at?: string \| null; origin: string; })[]` | no | Sites with a login (filled by the hand-off, WP8). |
+| `pid` | `number \| null` | no | Process id while it runs. |
+| `profile` | `{ path: string; sizeMB?: number; }` | yes | Jarvis's browser profile. |
+| `provider` | `"snowpea" \| "chromium" \| "none"` | yes | What the Jarvis browser runs on: the snowpea browser, or none usable. |
+| `reason` | `string \| null` | no | Why it is not running or usable: 'not_installed', 'incompatible', 'off', 'chromium', 'profile_busy', 'not_ready', 'launch_failed', 'bad_path', 'idle', or a crash text. |
+| `source` | `"module" \| "locator" \| "path" \| null` | no | Where the executable came from: the module core installed, the full browser's locator file, or jarvis.browser.path. |
+| `state` | `"starting" \| "ready" \| "stopping" \| "stopped" \| "crashed" \| "failed" \| "unavailable"` | yes | 'ready' (running), 'starting', 'stopping', 'stopped' (can start on demand), 'crashed' (exited; restarts once on demand), 'failed' (crashed twice in 10 minutes: only jarvis.browser.start or a daemon restart retries), 'unavailable' (reason says why). |
+| `version` | `string \| null` | no | The browser's version, when known. |
+
 ### `jarvis.delegation.list`
 
 *Direction:* client → server
@@ -2459,7 +2534,7 @@ Jarvis mode (1.56.0, capability jarvisSessionSwitch): turn one session's Jarvis 
 | `enabled` | `boolean` | yes | The switch now (jarvisOn). |
 | `external` | `{ cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null` | no | As given. |
 | `jarvisLocked` | `"project_hidden" \| "jarvis_session" \| "browser_hidden" \| null` | no | As SessionSummary.jarvisLocked; never set when the call succeeded. |
-| `session` | `{ agent?: string \| null; archived?: boolean; autoAfterPlan?: boolean; browserProvider?: "host" \| "local" \| null; contextUsed?: number; contextWindow?: number \| null; contextWindowSource?: "settings" \| "server" \| "error" \| "catalog" \| "learned" \| "assumed" \| null; createdAt: string; effectiveEffort?: "low" \| "medium" \| "high" \| "max" \| null; effort?: "low" \| "medium" \| "high" \| "max" \| null; effortSource?: "session" \| "model" \| "vendor" \| "default" \| null; efforts?: ("low" \| "medium" \| "high" \| "max")[] \| null; forkedAtTurnId?: string \| null; forkedFrom?: string \| null; hostToolsFrom?: string \| null; jarvis?: { exposed: boolean; grantId?: string \| null; level?: "staged" \| "full" \| null; levelScope?: "session" \| "project" \| "global" \| "default" \| null; pausedUntil?: string \| null; takenOver?: boolean; } \| null; jarvisLocked?: "project_hidden" \| "jarvis_session" \| "browser_hidden" \| null; jarvisOn?: boolean \| null; jobId?: string \| null; kind?: "chat" \| "scheduled" \| "subagent" \| "agent"; lastActivityAt?: string \| null; lastPrompt?: string \| null; lastUserAt?: string \| null; machine?: { container: boolean; hostname: string; id: string; os: "linux" \| "darwin" \| "windows"; } \| null; mode: "plan" \| "accept" \| "auto"; model?: string \| null; origin?: { clientId?: string \| null; clientKind?: string \| null; live: boolean; mine?: boolean; } \| null; originSurface?: string \| null; parentSessionId?: string \| null; pendingApprovals?: number; pendingQuestions?: number; pinned?: boolean; provider?: string \| null; role?: "jarvis" \| null; running?: boolean; seq?: number; sessionId: string; status?: "idle" \| "running" \| "awaiting_approval" \| "awaiting_question" \| "error"; title?: string \| null; turnStartedAt?: string \| null; workdir: string; workspaceDir?: string \| null; workspaceId?: string \| null; } \| null` | no | The snowpea session's row after the change, when it is open; else null. |
+| `session` | `{ agent?: string \| null; agentBrowser?: "own" \| "module" \| "visible" \| "chromium" \| null; archived?: boolean; autoAfterPlan?: boolean; browserProvider?: "host" \| "local" \| null; contextUsed?: number; contextWindow?: number \| null; contextWindowSource?: "settings" \| "server" \| "error" \| "catalog" \| "learned" \| "assumed" \| null; createdAt: string; effectiveEffort?: "low" \| "medium" \| "high" \| "max" \| null; effort?: "low" \| "medium" \| "high" \| "max" \| null; effortSource?: "session" \| "model" \| "vendor" \| "default" \| null; efforts?: ("low" \| "medium" \| "high" \| "max")[] \| null; forkedAtTurnId?: string \| null; forkedFrom?: string \| null; hostToolsFrom?: string \| null; jarvis?: { exposed: boolean; grantId?: string \| null; level?: "staged" \| "full" \| null; levelScope?: "session" \| "project" \| "global" \| "default" \| null; pausedUntil?: string \| null; takenOver?: boolean; } \| null; jarvisBrowser?: boolean; jarvisLocked?: "project_hidden" \| "jarvis_session" \| "browser_hidden" \| null; jarvisOn?: boolean \| null; jobId?: string \| null; kind?: "chat" \| "scheduled" \| "subagent" \| "agent"; lastActivityAt?: string \| null; lastPrompt?: string \| null; lastUserAt?: string \| null; machine?: { container: boolean; hostname: string; id: string; os: "linux" \| "darwin" \| "windows"; } \| null; mode: "plan" \| "accept" \| "auto"; model?: string \| null; origin?: { clientId?: string \| null; clientKind?: string \| null; live: boolean; mine?: boolean; } \| null; originSurface?: string \| null; parentSessionId?: string \| null; pendingApprovals?: number; pendingQuestions?: number; pinned?: boolean; provider?: string \| null; role?: "jarvis" \| null; running?: boolean; seq?: number; sessionId: string; status?: "idle" \| "running" \| "awaiting_approval" \| "awaiting_question" \| "error"; title?: string \| null; turnStartedAt?: string \| null; workdir: string; workspaceDir?: string \| null; workspaceId?: string \| null; } \| null` | no | The snowpea session's row after the change, when it is open; else null. |
 | `sessionId` | `string \| null` | no | As given. |
 
 ### `jarvis.status`
@@ -4498,7 +4573,7 @@ List live or saved sessions.
 | field | type | required | description |
 |---|---|---|---|
 | `complete` | `boolean` | no | True when the list is all there is for what was asked (1.27.0): the daemon's boot has restored the sessions it reopens, and with includeClosed the saved ones were read. Without includeClosed it covers live sessions only, which after a restart is usually none; ask with includeClosed before forgetting a closed chat. False (or absent, from an older daemon) means an empty or short list proves nothing, so a client must not forget its own records by it. |
-| `sessions` | `({ agent?: string \| null; archived?: boolean; autoAfterPlan?: boolean; browserProvider?: "host" \| "local" \| null; contextUsed?: number; contextWindow?: number \| null; contextWindowSource?: "settings" \| "server" \| "error" \| "catalog" \| "learned" \| "assumed" \| null; createdAt: string; effectiveEffort?: "low" \| "medium" \| "high" \| "max" \| null; effort?: "low" \| "medium" \| "high" \| "max" \| null; effortSource?: "session" \| "model" \| "vendor" \| "default" \| null; efforts?: ("low" \| "medium" \| "high" \| "max")[] \| null; forkedAtTurnId?: string \| null; forkedFrom?: string \| null; hostToolsFrom?: string \| null; jarvis?: { exposed: boolean; grantId?: string \| null; level?: "staged" \| "full" \| null; levelScope?: "session" \| "project" \| "global" \| "default" \| null; pausedUntil?: string \| null; takenOver?: boolean; } \| null; jarvisLocked?: "project_hidden" \| "jarvis_session" \| "browser_hidden" \| null; jarvisOn?: boolean \| null; jobId?: string \| null; kind?: "chat" \| "scheduled" \| "subagent" \| "agent"; lastActivityAt?: string \| null; lastPrompt?: string \| null; lastUserAt?: string \| null; machine?: { container: boolean; hostname: string; id: string; os: "linux" \| "darwin" \| "windows"; } \| null; mode: "plan" \| "accept" \| "auto"; model?: string \| null; origin?: { clientId?: string \| null; clientKind?: string \| null; live: boolean; mine?: boolean; } \| null; originSurface?: string \| null; parentSessionId?: string \| null; pendingApprovals?: number; pendingQuestions?: number; pinned?: boolean; provider?: string \| null; role?: "jarvis" \| null; running?: boolean; seq?: number; sessionId: string; status?: "idle" \| "running" \| "awaiting_approval" \| "awaiting_question" \| "error"; title?: string \| null; turnStartedAt?: string \| null; workdir: string; workspaceDir?: string \| null; workspaceId?: string \| null; })[]` | no | Every live session. |
+| `sessions` | `({ agent?: string \| null; agentBrowser?: "own" \| "module" \| "visible" \| "chromium" \| null; archived?: boolean; autoAfterPlan?: boolean; browserProvider?: "host" \| "local" \| null; contextUsed?: number; contextWindow?: number \| null; contextWindowSource?: "settings" \| "server" \| "error" \| "catalog" \| "learned" \| "assumed" \| null; createdAt: string; effectiveEffort?: "low" \| "medium" \| "high" \| "max" \| null; effort?: "low" \| "medium" \| "high" \| "max" \| null; effortSource?: "session" \| "model" \| "vendor" \| "default" \| null; efforts?: ("low" \| "medium" \| "high" \| "max")[] \| null; forkedAtTurnId?: string \| null; forkedFrom?: string \| null; hostToolsFrom?: string \| null; jarvis?: { exposed: boolean; grantId?: string \| null; level?: "staged" \| "full" \| null; levelScope?: "session" \| "project" \| "global" \| "default" \| null; pausedUntil?: string \| null; takenOver?: boolean; } \| null; jarvisBrowser?: boolean; jarvisLocked?: "project_hidden" \| "jarvis_session" \| "browser_hidden" \| null; jarvisOn?: boolean \| null; jobId?: string \| null; kind?: "chat" \| "scheduled" \| "subagent" \| "agent"; lastActivityAt?: string \| null; lastPrompt?: string \| null; lastUserAt?: string \| null; machine?: { container: boolean; hostname: string; id: string; os: "linux" \| "darwin" \| "windows"; } \| null; mode: "plan" \| "accept" \| "auto"; model?: string \| null; origin?: { clientId?: string \| null; clientKind?: string \| null; live: boolean; mine?: boolean; } \| null; originSurface?: string \| null; parentSessionId?: string \| null; pendingApprovals?: number; pendingQuestions?: number; pinned?: boolean; provider?: string \| null; role?: "jarvis" \| null; running?: boolean; seq?: number; sessionId: string; status?: "idle" \| "running" \| "awaiting_approval" \| "awaiting_question" \| "error"; title?: string \| null; turnStartedAt?: string \| null; workdir: string; workspaceDir?: string \| null; workspaceId?: string \| null; })[]` | no | Every live session. |
 
 ### `session.notice`
 
@@ -6854,6 +6929,16 @@ Set the sidebar order (1.47.0).
 | `steps` | `number` | no | How many stages this engine has in total. |
 | `voice` | `string` | no | Set when a *voice* of that engine is installing, e.g. ko_KR-kss-medium; empty for the engine itself. A surface keys its progress row on the pair, so an engine install and a voice install never share a row. |
 
+### `browser.agents.state`
+
+| field | type | required | description |
+|---|---|---|---|
+| `pid` | `number \| null` | no | Process id while it runs. |
+| `profileKey` | `string` | yes | The key: a root session id, or job-<id>. |
+| `reason` | `string \| null` | no | Why it stopped or failed ('idle', ...). |
+| `running` | `number` | no | Agents processes running now. |
+| `state` | `"starting" \| "ready" \| "stopping" \| "stopped" \| "crashed" \| "failed" \| "unavailable"` | yes | As JarvisBrowserStatusResult.state. |
+
 ### `browser.module.progress`
 
 | field | type | required | description |
@@ -6946,6 +7031,15 @@ Set the sidebar order (1.47.0).
 | `sessionId` | `string` | yes | Session Jarvis read or instructed; 'ext:<cli>:<id>' for an external session (see external). |
 | `summary` | `string` | no | One short line: what was read or sent. |
 | `ts` | `string` | yes | UTC ISO time. |
+
+### `jarvis.browser.state`
+
+| field | type | required | description |
+|---|---|---|---|
+| `pid` | `number \| null` | no | Process id while it runs. |
+| `provider` | `"snowpea" \| "chromium" \| "none"` | no |  |
+| `reason` | `string \| null` | no | Why it stopped or failed. |
+| `state` | `"starting" \| "ready" \| "stopping" \| "stopped" \| "crashed" \| "failed" \| "unavailable"` | yes | As JarvisBrowserStatusResult.state. |
 
 ### `jarvis.decision`
 
@@ -7158,9 +7252,11 @@ Set the sidebar order (1.47.0).
 
 | field | type | required | description |
 |---|---|---|---|
+| `agentBrowser` | `"own" \| "module" \| "visible" \| "chromium" \| null` | no | M90 §7.8 (capability agentBrowserDefault): which browser the session's browser_* tools drive, sticky for the session: 'own' (its own browser host), 'module' (the headless snowpea browser, a process for its profile key), 'chromium' (Playwright, after one notice); null before its first browser call. 'visible' is reserved (dropped by the owner, A1). |
 | `browserProvider` | `"host" \| "local" \| null` | no | A browser session's browser: 'host' (Snowpea browser only) or 'local' (the user opted in to core's own browser); null for non-browser sessions. |
 | `hostToolsFrom` | `string \| null` | no | The session's owning client (addendum 8); null for unhosted sessions. |
 | `jarvis` | `{ exposed: boolean; grantId?: string \| null; level?: "staged" \| "full" \| null; levelScope?: "session" \| "project" \| "global" \| "default" \| null; pausedUntil?: string \| null; takenOver?: boolean; } \| null` | no | As SessionSummary.jarvis (1.53.0); null while Jarvis mode is off. |
+| `jarvisBrowser` | `boolean` | no | M90 §11 (capability jarvisBrowser): a Jarvis worker on Jarvis's own headless browser (hostToolsFrom 'jarvis-browser'). |
 | `jarvisLocked` | `"project_hidden" \| "jarvis_session" \| "browser_hidden" \| null` | no | As SessionSummary.jarvisLocked (1.56.0, capability jarvisSessionSwitch). |
 | `jarvisOn` | `boolean \| null` | no | As SessionSummary.jarvisOn (1.56.0, capability jarvisSessionSwitch). |
 | `kind` | `"chat" \| "scheduled" \| "subagent" \| "agent" \| null` | no | As SessionSummary.kind: what opened the session (chat, agent, a delegated child, a routine run), so a client can tell a child from a new chat. |

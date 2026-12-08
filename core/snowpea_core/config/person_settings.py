@@ -25,6 +25,9 @@ LOCAL_PERSON_SETTINGS: tuple[tuple[str, ...], ...] = (
     ("browser", "module", "feed"),
     ("browser", "module", "autoUpdate"),
     ("browser", "module", "allowNoSandbox"),
+    # M90 §12 (WP6): the executable the Jarvis browser runs, and which one.
+    ("jarvis", "browser", "path"),
+    ("jarvis", "browser", "provider"),
 )
 
 

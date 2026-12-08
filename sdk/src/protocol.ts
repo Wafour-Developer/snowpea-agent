@@ -3098,6 +3098,105 @@ export interface JarvisBriefingSetResult {
   timezone?: string | null;
 }
 
+/** `jarvis.browser.start` params. Jarvis's headless browser (M90 §7.2): start it now (it also starts on demand). Clears a 'failed' state after two crashes. Fails with unavailable and the reason when no usable snowpea browser is installed. A local person only: it runs an executable. */
+export type JarvisBrowserStartParams = Record<string, unknown>;
+
+/** `jarvis.browser.start` result. */
+export interface JarvisBrowserStartResult {
+  /** Sites with a login (filled by the hand-off, WP8). */
+  logins?: ({
+    /** When it was last handed over (ISO). */
+    at?: string | null;
+    /** A site Jarvis's browser has a login for. */
+    origin: string;
+  })[];
+  /** Process id while it runs. */
+  pid?: number | null;
+  /** Jarvis's browser profile. */
+  profile: {
+    /** Jarvis's browser profile folder (never read by agents). */
+    path: string;
+    /** Its size on disk. */
+    sizeMB?: number;
+  };
+  /** What the Jarvis browser runs on: the snowpea browser, or none usable. */
+  provider: "snowpea" | "chromium" | "none";
+  /** Why it is not running or usable: 'not_installed', 'incompatible', 'off', 'chromium', 'profile_busy', 'not_ready', 'launch_failed', 'bad_path', 'idle', or a crash text. */
+  reason?: string | null;
+  /** Where the executable came from: the module core installed, the full browser's locator file, or jarvis.browser.path. */
+  source?: "module" | "locator" | "path" | null;
+  /** 'ready' (running), 'starting', 'stopping', 'stopped' (can start on demand), 'crashed' (exited; restarts once on demand), 'failed' (crashed twice in 10 minutes: only jarvis.browser.start or a daemon restart retries), 'unavailable' (reason says why). */
+  state: "starting" | "ready" | "stopping" | "stopped" | "crashed" | "failed" | "unavailable";
+  /** The browser's version, when known. */
+  version?: string | null;
+}
+
+/** `jarvis.browser.status` params. Jarvis's headless browser (M90 §7.2, capability jarvisBrowser): whether it runs, what it runs on and why not. People only; a remote web login may read it. */
+export type JarvisBrowserStatusParams = Record<string, unknown>;
+
+/** `jarvis.browser.status` result. */
+export interface JarvisBrowserStatusResult {
+  /** Sites with a login (filled by the hand-off, WP8). */
+  logins?: ({
+    /** When it was last handed over (ISO). */
+    at?: string | null;
+    /** A site Jarvis's browser has a login for. */
+    origin: string;
+  })[];
+  /** Process id while it runs. */
+  pid?: number | null;
+  /** Jarvis's browser profile. */
+  profile: {
+    /** Jarvis's browser profile folder (never read by agents). */
+    path: string;
+    /** Its size on disk. */
+    sizeMB?: number;
+  };
+  /** What the Jarvis browser runs on: the snowpea browser, or none usable. */
+  provider: "snowpea" | "chromium" | "none";
+  /** Why it is not running or usable: 'not_installed', 'incompatible', 'off', 'chromium', 'profile_busy', 'not_ready', 'launch_failed', 'bad_path', 'idle', or a crash text. */
+  reason?: string | null;
+  /** Where the executable came from: the module core installed, the full browser's locator file, or jarvis.browser.path. */
+  source?: "module" | "locator" | "path" | null;
+  /** 'ready' (running), 'starting', 'stopping', 'stopped' (can start on demand), 'crashed' (exited; restarts once on demand), 'failed' (crashed twice in 10 minutes: only jarvis.browser.start or a daemon restart retries), 'unavailable' (reason says why). */
+  state: "starting" | "ready" | "stopping" | "stopped" | "crashed" | "failed" | "unavailable";
+  /** The browser's version, when known. */
+  version?: string | null;
+}
+
+/** `jarvis.browser.stop` params. Jarvis's headless browser (M90 §7.2): stop it (SIGTERM, then SIGKILL of its process group after 5 s). Its Jarvis browser sessions end. People only. */
+export type JarvisBrowserStopParams = Record<string, unknown>;
+
+/** `jarvis.browser.stop` result. */
+export interface JarvisBrowserStopResult {
+  /** Sites with a login (filled by the hand-off, WP8). */
+  logins?: ({
+    /** When it was last handed over (ISO). */
+    at?: string | null;
+    /** A site Jarvis's browser has a login for. */
+    origin: string;
+  })[];
+  /** Process id while it runs. */
+  pid?: number | null;
+  /** Jarvis's browser profile. */
+  profile: {
+    /** Jarvis's browser profile folder (never read by agents). */
+    path: string;
+    /** Its size on disk. */
+    sizeMB?: number;
+  };
+  /** What the Jarvis browser runs on: the snowpea browser, or none usable. */
+  provider: "snowpea" | "chromium" | "none";
+  /** Why it is not running or usable: 'not_installed', 'incompatible', 'off', 'chromium', 'profile_busy', 'not_ready', 'launch_failed', 'bad_path', 'idle', or a crash text. */
+  reason?: string | null;
+  /** Where the executable came from: the module core installed, the full browser's locator file, or jarvis.browser.path. */
+  source?: "module" | "locator" | "path" | null;
+  /** 'ready' (running), 'starting', 'stopping', 'stopped' (can start on demand), 'crashed' (exited; restarts once on demand), 'failed' (crashed twice in 10 minutes: only jarvis.browser.start or a daemon restart retries), 'unavailable' (reason says why). */
+  state: "starting" | "ready" | "stopping" | "stopped" | "crashed" | "failed" | "unavailable";
+  /** The browser's version, when known. */
+  version?: string | null;
+}
+
 /** `jarvis.delegation.list` params. Jarvis mode (1.53.0, WP2): delegation grants in force. */
 export interface JarvisDelegationListParams {
   /** Also list expired and revoked grants. */
@@ -3888,6 +3987,8 @@ export interface JarvisSessionSetResult {
   session?: {
     /** Named agent the session belongs to, when it has one. */
     agent?: string | null;
+    /** M90 §7.8 (capability agentBrowserDefault): which browser the session's browser_* tools drive, sticky for the session: 'own' (its own browser host), 'module' (the headless snowpea browser, a process for its profile key), 'chromium' (Playwright, after one notice); null before its first browser call. 'visible' is reserved (dropped by the owner, A1). */
+    agentBrowser?: "own" | "module" | "visible" | "chromium" | null;
     /** Archived; hidden by default (1.47.0). */
     archived?: boolean;
     /** PLAN mode with every approval answered yes, switching to auto once the plan is done (1.32.0); false outside plan mode. */
@@ -3931,6 +4032,8 @@ export interface JarvisSessionSetResult {
       /** True after jarvis.takeover without a limit, until jarvis.handback. */
       takenOver?: boolean;
     } | null;
+    /** M90 §11 (capability jarvisBrowser): a Jarvis worker on Jarvis's own headless browser (hostToolsFrom 'jarvis-browser'). */
+    jarvisBrowser?: boolean;
     /** Why the switch cannot be changed (1.56.0): project_hidden (its project has jarvis.expose off: hidden whatever the switch says), jarvis_session (Jarvis's own session, its children or task workers: always on), browser_hidden (a browser-host session while jarvis.exposeBrowser is off). Null when it can. */
     jarvisLocked?: "project_hidden" | "jarvis_session" | "browser_hidden" | null;
     /** The session's Jarvis switch (1.56.0, capability jarvisSessionSwitch): true when Jarvis may see, read, steer and decide for it (within its grants); false (the default for a new session, jarvis.sessions.default) when, for Jarvis, it does not exist. Changed with jarvis.session.set. Kept while Jarvis mode is off. Null for a sub-agent row and from a daemon without the capability. */
@@ -7437,6 +7540,8 @@ export interface SessionListResult {
   sessions?: ({
     /** Named agent the session belongs to, when it has one. */
     agent?: string | null;
+    /** M90 §7.8 (capability agentBrowserDefault): which browser the session's browser_* tools drive, sticky for the session: 'own' (its own browser host), 'module' (the headless snowpea browser, a process for its profile key), 'chromium' (Playwright, after one notice); null before its first browser call. 'visible' is reserved (dropped by the owner, A1). */
+    agentBrowser?: "own" | "module" | "visible" | "chromium" | null;
     /** Archived; hidden by default (1.47.0). */
     archived?: boolean;
     /** PLAN mode with every approval answered yes, switching to auto once the plan is done (1.32.0); false outside plan mode. */
@@ -7480,6 +7585,8 @@ export interface SessionListResult {
       /** True after jarvis.takeover without a limit, until jarvis.handback. */
       takenOver?: boolean;
     } | null;
+    /** M90 §11 (capability jarvisBrowser): a Jarvis worker on Jarvis's own headless browser (hostToolsFrom 'jarvis-browser'). */
+    jarvisBrowser?: boolean;
     /** Why the switch cannot be changed (1.56.0): project_hidden (its project has jarvis.expose off: hidden whatever the switch says), jarvis_session (Jarvis's own session, its children or task workers: always on), browser_hidden (a browser-host session while jarvis.exposeBrowser is off). Null when it can. */
     jarvisLocked?: "project_hidden" | "jarvis_session" | "browser_hidden" | null;
     /** The session's Jarvis switch (1.56.0, capability jarvisSessionSwitch): true when Jarvis may see, read, steer and decide for it (within its grants); false (the default for a new session, jarvis.sessions.default) when, for Jarvis, it does not exist. Changed with jarvis.session.set. Kept while Jarvis mode is off. Null for a sub-agent row and from a daemon without the capability. */
@@ -12088,6 +12195,20 @@ export interface AudioInstallProgressPayload {
   voice?: string;
 }
 
+/** `browser.agents.state` notification payload. */
+export interface BrowserAgentsStatePayload {
+  /** Process id while it runs. */
+  pid?: number | null;
+  /** The key: a root session id, or job-<id>. */
+  profileKey: string;
+  /** Why it stopped or failed ('idle', ...). */
+  reason?: string | null;
+  /** Agents processes running now. */
+  running?: number;
+  /** As JarvisBrowserStatusResult.state. */
+  state: "starting" | "ready" | "stopping" | "stopped" | "crashed" | "failed" | "unavailable";
+}
+
 /** `browser.module.progress` notification payload. */
 export interface BrowserModuleProgressPayload {
   /** Bytes (download) or steps done. */
@@ -12364,6 +12485,17 @@ export interface JarvisAccessPayload {
   summary?: string;
   /** UTC ISO time. */
   ts: string;
+}
+
+/** `jarvis.browser.state` notification payload. */
+export interface JarvisBrowserStatePayload {
+  /** Process id while it runs. */
+  pid?: number | null;
+  provider?: "snowpea" | "chromium" | "none";
+  /** Why it stopped or failed. */
+  reason?: string | null;
+  /** As JarvisBrowserStatusResult.state. */
+  state: "starting" | "ready" | "stopping" | "stopped" | "crashed" | "failed" | "unavailable";
 }
 
 /** `jarvis.decision` notification payload. */
@@ -12926,6 +13058,8 @@ export interface SessionEventPayload {
 
 /** `sessions.changed` notification payload. */
 export interface SessionsChangedPayload {
+  /** M90 §7.8 (capability agentBrowserDefault): which browser the session's browser_* tools drive, sticky for the session: 'own' (its own browser host), 'module' (the headless snowpea browser, a process for its profile key), 'chromium' (Playwright, after one notice); null before its first browser call. 'visible' is reserved (dropped by the owner, A1). */
+  agentBrowser?: "own" | "module" | "visible" | "chromium" | null;
   /** A browser session's browser: 'host' (Snowpea browser only) or 'local' (the user opted in to core's own browser); null for non-browser sessions. */
   browserProvider?: "host" | "local" | null;
   /** The session's owning client (addendum 8); null for unhosted sessions. */
@@ -12945,6 +13079,8 @@ export interface SessionsChangedPayload {
     /** True after jarvis.takeover without a limit, until jarvis.handback. */
     takenOver?: boolean;
   } | null;
+  /** M90 §11 (capability jarvisBrowser): a Jarvis worker on Jarvis's own headless browser (hostToolsFrom 'jarvis-browser'). */
+  jarvisBrowser?: boolean;
   /** As SessionSummary.jarvisLocked (1.56.0, capability jarvisSessionSwitch). */
   jarvisLocked?: "project_hidden" | "jarvis_session" | "browser_hidden" | null;
   /** As SessionSummary.jarvisOn (1.56.0, capability jarvisSessionSwitch). */
@@ -14210,6 +14346,9 @@ export interface MethodMap {
   "integration.uninstall": { params: IntegrationUninstallParams; result: IntegrationUninstallResult };
   "jarvis.briefing.get": { params: JarvisBriefingGetParams; result: JarvisBriefingGetResult };
   "jarvis.briefing.set": { params: JarvisBriefingSetParams; result: JarvisBriefingSetResult };
+  "jarvis.browser.start": { params: JarvisBrowserStartParams; result: JarvisBrowserStartResult };
+  "jarvis.browser.status": { params: JarvisBrowserStatusParams; result: JarvisBrowserStatusResult };
+  "jarvis.browser.stop": { params: JarvisBrowserStopParams; result: JarvisBrowserStopResult };
   "jarvis.delegation.list": { params: JarvisDelegationListParams; result: JarvisDelegationListResult };
   "jarvis.delegation.revoke": { params: JarvisDelegationRevokeParams; result: JarvisDelegationRevokeResult };
   "jarvis.delegation.set": { params: JarvisDelegationSetParams; result: JarvisDelegationSetResult };
@@ -14497,6 +14636,9 @@ export type ClientMethod =
   | "integration.uninstall"
   | "jarvis.briefing.get"
   | "jarvis.briefing.set"
+  | "jarvis.browser.start"
+  | "jarvis.browser.status"
+  | "jarvis.browser.stop"
   | "jarvis.delegation.list"
   | "jarvis.delegation.revoke"
   | "jarvis.delegation.set"
@@ -14716,6 +14858,7 @@ export interface EventMap {
   "approval.resolved": ApprovalResolvedPayload;
   "approval.route.changed": ApprovalRouteChangedPayload;
   "audio.install.progress": AudioInstallProgressPayload;
+  "browser.agents.state": BrowserAgentsStatePayload;
   "browser.module.progress": BrowserModuleProgressPayload;
   "commands.changed": CommandsChangedPayload;
   "external.clis.changed": ExternalClisChangedPayload;
@@ -14725,6 +14868,7 @@ export interface EventMap {
   "guidelines.changed": GuidelinesChangedPayload;
   "integration.changed": IntegrationChangedPayload;
   "jarvis.access": JarvisAccessPayload;
+  "jarvis.browser.state": JarvisBrowserStatePayload;
   "jarvis.decision": JarvisDecisionPayload;
   "jarvis.delegation.changed": JarvisDelegationChangedPayload;
   "jarvis.escalation": JarvisEscalationPayload;
@@ -14768,6 +14912,7 @@ export const EVENT_NAMES: readonly EventName[] = [
   "approval.resolved",
   "approval.route.changed",
   "audio.install.progress",
+  "browser.agents.state",
   "browser.module.progress",
   "commands.changed",
   "external.clis.changed",
@@ -14777,6 +14922,7 @@ export const EVENT_NAMES: readonly EventName[] = [
   "guidelines.changed",
   "integration.changed",
   "jarvis.access",
+  "jarvis.browser.state",
   "jarvis.decision",
   "jarvis.delegation.changed",
   "jarvis.escalation",

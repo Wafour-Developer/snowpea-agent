@@ -19,6 +19,9 @@ types:
 ``proposal``
     M90 §3.1: a Jarvis proposal settled (confirmed, declined, later, expired,
     cancelled, failed), with its id, kind, target and who settled it.
+``browser``
+    M90 §7.2 (WP6): Jarvis's headless browser started, became ready, stopped,
+    crashed or failed, with its pid and the reason (never a nonce or a token).
 
 Lines are only ever appended.  When the file passes ``max_bytes`` it is
 rotated (``ledger.jsonl`` -> ``ledger.1.jsonl`` -> … -> ``ledger.<keep>.jsonl``,
@@ -44,7 +47,7 @@ from snowpea_core.server.protocol import ExternalRef, JarvisDecision, JarvisGran
 
 log = logging.getLogger("snowpea.jarvis.ledger")
 
-EntryType = Literal["decision", "grant", "pause", "access", "proposal"]
+EntryType = Literal["decision", "grant", "pause", "access", "proposal", "browser"]
 DecisionKind = Literal[
     "approval", "question", "continue", "prompt", "interrupt", "escalate", "unrestricted"
 ]
@@ -134,7 +137,8 @@ class Ledger:
     # -- writing -----------------------------------------------------------
     def append(self, record: dict[str, Any]) -> dict[str, Any]:
         """Write one record (``type`` required); returns it with ``id`` and ``ts``."""
-        if record.get("type") not in ("decision", "grant", "pause", "access", "proposal"):
+        if record.get("type") not in ("decision", "grant", "pause", "access", "proposal",
+                                      "browser"):
             raise ValueError(f"unknown ledger record type {record.get('type')!r}")
         with self._lock:
             self._prime()
@@ -228,6 +232,17 @@ class Ledger:
             record["audit"] = extra
         stored = self.append(record)
         return entry.model_copy(update={"id": stored["id"], "ts": stored["ts"]})
+
+    def record_browser(self, action: str, *, pid: int | None = None, reason: str | None = None,
+                       version: str | None = None, source: str | None = None) -> dict[str, Any]:
+        """M90 §7.2: the Jarvis browser was ``launched``, became ``ready``, ``stopped``,
+        ``crashed`` or ``failed``."""
+        record: dict[str, Any] = {"type": "browser", "action": action, "role": "jarvis"}
+        for key, value in (("pid", pid), ("reason", reason), ("version", version),
+                           ("source", source)):
+            if value is not None:
+                record[key] = value
+        return self.append(record)
 
     def record_grant(self, action: str, grant: JarvisGrant, *, by: str) -> dict[str, Any]:
         """A grant ``set``, ``replaced``, ``revoked`` or ``expired``."""

@@ -787,6 +787,17 @@ async def session_delete_handler(
     result = await session_delete_saved_handler(
         conn, SessionDeleteParams(sessionId=params.sessionId), core
     )
+    if result.deleted:
+        # M90 §7.8.9: a deleted root session's browser profile goes with it
+        # (its process first, then exactly browser/sessions/<id>).
+        from snowpea_core import browser_agents
+
+        if browser_agents.valid_key(params.sessionId):
+            try:
+                await browser_agents.service_of(core).clear_profile(params.sessionId)
+            except Exception:  # noqa: BLE001 - the session is deleted either way
+                log.warning("could not clear the browser profile of %s", params.sessionId,
+                            exc_info=True)
     return SessionDeleteOutcome(deleted=result.deleted)
 
 

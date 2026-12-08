@@ -83,7 +83,13 @@ from snowpea_core.session.notices import (
     persist_session_notices,
 )
 from snowpea_core.session.workspace import MAX_ARTIFACTS, ensure_workspace, list_artifacts
-from snowpea_core.tools.host_tools import HOST_TOOLS, HostToolError, content_store, runs_on_host
+from snowpea_core.tools.host_tools import (
+    HOST_TOOLS,
+    HostToolError,
+    content_store,
+    core_role,
+    runs_on_host,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from snowpea_core.server.app_server import Core
@@ -297,10 +303,18 @@ async def approval_ask_handler(
     the answer carries the scope the person picked, for the host to keep.
     """
     session = _session(core, params.sessionId)
-    if HOST_TOOLS.owner_of(session) != conn.surface_id:
+    if not HOST_TOOLS.serves(session, conn.surface_id):
+        # M90 §7.8: the session's own host, or the core-launched browser that
+        # serves its built-in browser_* calls.
         raise RpcError(
             errors.UNAUTHORIZED, "only the host whose tools this session uses may ask"
         )
+    if core_role(conn) is not None and (
+        (params.risk or "").strip().lower() == PAYMENT_RISK or _MONEY_ASK.search(params.tool)
+    ):
+        # M90 §7.4: purchases and payments are denied in a core-launched
+        # browser (the host denies them too); nobody is asked.
+        return ApprovalAskResult(decision="deny", by="mode")
     # A dotted action ("repl.upload") belongs to its tool ("repl"); the
     # allowlist is keyed by the full action, anchored to exactly that name.
     base = core.tools.get(params.tool, session) or core.tools.get(
@@ -407,6 +421,10 @@ async def approval_ask_handler(
 
 #: ``approval.ask {risk}`` value whose answers are never remembered.
 PAYMENT_RISK = "payment"
+#: Money actions a core-launched browser never gets to ask for (M90 §7.4).
+_MONEY_ASK = re.compile(
+    r"(^|[._\-])(payments?|subscriptions?|subscribe|purchases?|recurring\w*|checkout)([._\-]|$)"
+)
 _SCOPES = ("once", "session", "project", "always", "site")
 
 #: Host asks that are the person's whatever was delegated (1.56.0, owner's

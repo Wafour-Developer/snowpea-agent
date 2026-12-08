@@ -72,6 +72,21 @@ HOST_GONE_MESSAGE = (
 #: Host tools whose whole result is an image (the browser host's screenshot).
 IMAGE_ONLY_TOOLS: frozenset[str] = frozenset({"browser_screenshot"})
 
+#: M90 §7.3: the roles of the browser processes core launched itself (granted
+#: in ``system.hello`` only with a valid launch nonce).  Such a host is never
+#: "the browser" (the person's), never reached by its clientId or surface id
+#: through ``hostToolsFrom``, and never a session's origin host.
+CORE_HOST_ROLES: frozenset[str] = frozenset({"jarvis", "agents"})
+#: The ``hostToolsFrom`` alias of Jarvis's own headless browser.  Only a
+#: session Jarvis created (``originSurface: "jarvis"``) resolves it.
+JARVIS_BROWSER_ALIAS = "jarvis-browser"
+
+
+def core_role(conn: Any) -> str | None:
+    """``"jarvis"`` / ``"agents"`` for a core-launched browser host, else ``None``."""
+    role = getattr(conn, "host_role", None)
+    return role if role in CORE_HOST_ROLES else None
+
 
 def content_store(core: Any) -> ToolContentStore | None:
     """The daemon's on-disk store of host results with images, made on first use."""
@@ -245,6 +260,11 @@ class HostTools:
         #: ``listener(conn)`` after a host's tools were dropped (its socket closed);
         #: the Jarvis service ends its browser session there (1.56.0).
         self.drop_listeners: list[Callable[[Any], None]] = []
+        #: M90 §7.8 (WP28): ``server(session) -> surface id`` of a core-launched
+        #: host that serves ``session``'s built-in ``browser_*`` calls (the
+        #: ``snowpea`` provider's sticky choice).  That host may ask approvals
+        #: in the session (:meth:`serves`), as the session's own host does.
+        self.servers: list[Callable[[Any], str | None]] = []
 
     # -- registration --------------------------------------------------
     def register(
@@ -407,12 +427,67 @@ class HostTools:
         return getattr(conn, "surface_id", None) in self._hosts
 
     def browser_hosts(self) -> list[Any]:
-        """The open ``browser``-kind connections that are hosts now (review 7, Low 6)."""
+        """The open ``browser``-kind connections that are hosts now (review 7, Low 6).
+
+        The PERSON's browsers only: the browser processes core launched
+        (``hostRole`` jarvis / agents, M90 §7.3) are not "a browser connected".
+        """
         return [
             host.conn for host in self._hosts.values()
             if not getattr(host.conn, "closed", False)
             and getattr(host.conn, "client_kind", None) == "browser"
+            and core_role(host.conn) is None
         ]
+
+    def role_hosts(self, role: str, client_id: str | None = None) -> list[tuple[str, Any]]:
+        """``(surface id, conn)`` of the open core-launched hosts of ``role`` (newest first)."""
+        found: list[tuple[str, Any]] = []
+        for surface_id, host in reversed(self._hosts.items()):
+            conn = host.conn
+            if getattr(conn, "closed", False) or core_role(conn) != role:
+                continue
+            if client_id is not None and getattr(conn, "client_id", None) != client_id:
+                continue
+            found.append((surface_id, conn))
+        return found
+
+    def tool_on(self, surface_id: str | None, name: str) -> Tool | None:
+        """The tool ``name`` the live host ``surface_id`` registered, if any."""
+        host = self._hosts.get(surface_id) if surface_id else None
+        if host is None or getattr(host.conn, "closed", False):
+            return None
+        return host.tools.get(name)
+
+    def serves(self, session: Any, surface_id: str | None) -> bool:
+        """``surface_id`` is the host of ``session``'s tools: its own host
+        (:meth:`owner_of`), or the core-launched host that serves its built-in
+        ``browser_*`` calls (M90 §7.8, :attr:`servers`)."""
+        if not surface_id or session is None:
+            return False
+        if self.owner_of(session) == surface_id:
+            return True
+        for server in list(self.servers):
+            try:
+                if server(session) == surface_id:
+                    return True
+            except Exception:  # noqa: BLE001 - a broken hook grants nothing
+                log.debug("host server hook failed", exc_info=True)
+        return False
+
+    def _reachable(self, session: Any, host: _Host, explicit: str) -> bool:
+        """Whether ``hostToolsFrom: explicit`` may reach ``host`` (M90 §7.3).
+
+        A person's browser or another client: as before.  Jarvis's browser:
+        only through the alias :data:`JARVIS_BROWSER_ALIAS`, and only from a
+        session Jarvis created (``originSurface`` is set by the server, never
+        by a caller).  An agents host: never (its sessions reach it through
+        the ``snowpea`` provider, by their own profile key).
+        """
+        role = core_role(host.conn)
+        if role is None:
+            return explicit != JARVIS_BROWSER_ALIAS
+        return (role == "jarvis" and explicit == JARVIS_BROWSER_ALIAS
+                and getattr(session, "origin_surface", None) == "jarvis")
 
     def owner_of(self, session: Any) -> str | None:
         """The surface id whose host tools ``session`` sees, if any."""
@@ -421,15 +496,26 @@ class HostTools:
         explicit = getattr(session, "host_tools_from", None)
         if explicit:
             explicit = str(explicit)
-            if explicit in self._hosts:
+            named = self._hosts.get(explicit)
+            if named is not None:
+                return explicit if self._reachable(session, named, explicit) else None
+            if explicit == JARVIS_BROWSER_ALIAS:
+                for surface_id, host in reversed(self._hosts.items()):
+                    if getattr(host.conn, "closed", False) or not host.tools:
+                        continue
+                    if self._reachable(session, host, explicit):
+                        return surface_id
                 return explicit
             # A clientId: whichever live connection that client is on now; then
             # a clientKind ("browser"): such a host with tools. The newest
             # wins, since a reconnect's hello can land before the old socket's
-            # close has been handled.
+            # close has been handled.  Core-launched hosts are never "browser"
+            # and never reached by their clientId (M90 §7.3).
             for field_name in ("client_id", "client_kind"):
                 for surface_id, host in reversed(self._hosts.items()):
                     if getattr(host.conn, "closed", False):
+                        continue
+                    if core_role(host.conn) is not None:
                         continue
                     if host.tools and getattr(host.conn, field_name, None) == explicit:
                         return surface_id
@@ -439,13 +525,16 @@ class HostTools:
             fallback = self._live_browser_origin(session)
             return fallback if fallback is not None else explicit
         conn = getattr(session, "origin_conn", None)
-        return getattr(conn, "surface_id", None) if conn is not None else None
+        if conn is None or core_role(conn) is not None:
+            # A core-launched browser is nobody's origin host.
+            return None
+        return getattr(conn, "surface_id", None)
 
     def _live_browser_origin(self, session: Any) -> str | None:
         conn = getattr(session, "origin_conn", None)
         if conn is None or getattr(conn, "closed", False):
             return None
-        if getattr(conn, "client_kind", None) != "browser":
+        if getattr(conn, "client_kind", None) != "browser" or core_role(conn) is not None:
             return None
         surface_id = getattr(conn, "surface_id", None)
         host = self._hosts.get(surface_id) if surface_id else None
@@ -457,7 +546,7 @@ class HostTools:
         for conn in pool:
             if conn is None or getattr(conn, "closed", False):
                 continue
-            if getattr(conn, "client_kind", None) != "browser":
+            if getattr(conn, "client_kind", None) != "browser" or core_role(conn) is not None:
                 continue
             if client_id in (getattr(conn, "client_id", None), getattr(conn, "surface_id", None)):
                 return conn
@@ -571,6 +660,10 @@ class HostTools:
             "guard": _guard_of(core, session),
             "model": model_facts(core, session),
         }
+        role = core_role(conn)
+        if role is not None:
+            # M90 §7.4 / B2 / B10: where a core-launched browser saves downloads.
+            params.update(role_invoke_fields(core, session, role, params))
         try:
             answer = await self._call_or_cancel(
                 conn, session, params, timeout, waiting=_waiting_on_person(core, session.id)
@@ -908,6 +1001,28 @@ def _session_folders(core: Any, session: Any) -> dict[str, Any]:
         for key in ("resultsDir", "downloadsDir", "scratchDir", "hasProject")
         if folders[key] is not None
     }
+
+
+def role_invoke_fields(core: Any, session: Any, role: str,
+                       params: dict[str, Any]) -> dict[str, Any]:
+    """``downloadDir`` / ``maxDownloadBytes`` for a core-launched browser (M90 §7.4, B2).
+
+    Jarvis's browser saves into ``<jarvis folder>/downloads`` (inside Jarvis's
+    write root), capped by ``jarvis.browser.maxDownloadMB``; an agents process
+    into the session's own downloads folder (``session/paths``).
+    """
+    out: dict[str, Any] = {}
+    try:
+        if role == "jarvis":
+            jarvis = core.settings.jarvis
+            folder = Path(jarvis.folder).expanduser().resolve()
+            out["downloadDir"] = str(folder / "downloads")
+            out["maxDownloadBytes"] = int(jarvis.browser.maxDownloadMB) * 1024 * 1024
+        elif params.get("downloadsDir"):
+            out["downloadDir"] = str(params["downloadsDir"])
+    except Exception:  # noqa: BLE001 - optional; the host then refuses downloads
+        log.debug("no download folder for %s", getattr(session, "id", "?"), exc_info=True)
+    return out
 
 
 def _guard_of(core: Any, session: Any) -> str | None:

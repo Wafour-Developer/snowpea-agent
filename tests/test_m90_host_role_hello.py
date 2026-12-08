@@ -48,9 +48,9 @@ def _hello(**extra: Any) -> dict[str, Any]:
 
 def test_contract() -> None:
     assert {"hostRole", "launchNonce"} <= set(HelloParams.model_fields)
-    # Honoured only once WP6 lands: declared, not yet advertised.
-    assert "hostRole" in PENDING_CAPABILITIES
-    assert "hostRole" not in CAPABILITIES
+    # Honoured since WP6 (the launcher records the nonces it grants): advertised.
+    assert "hostRole" not in PENDING_CAPABILITIES
+    assert "hostRole" in CAPABILITIES
 
 
 async def test_hello_records_role_and_nonce_but_grants_person(dispatcher: Any) -> None:

@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import os
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from snowpea_core.tools import browser_providers, http_util
@@ -80,6 +83,7 @@ async def _act(
     *,
     url: str | None = None,
     render: Callable[[PageState], ToolResult] | None = None,
+    forward: tuple[str, dict[str, Any]] | None = None,
 ) -> ToolResult:
     """Run one provider action and turn its failures into tool errors.
 
@@ -101,6 +105,28 @@ async def _act(
             meta={"code": browser_providers.HOST_UNAVAILABLE},
         )
     provider = browser_providers.resolve_for_session(settings, session)
+    notice: str | None = None
+    if provider.meta.id == "snowpea" and forward is not None:
+        # M90 §7.8: the session's headless snowpea browser, else Chromium.
+        route = await provider.route(ctx)
+        if route.surface is not None:
+            return await provider.forward(ctx, route, forward[0], forward[1])
+        provider, notice = route.fallback, route.notice
+    elif provider.meta.id == "local_chromium":
+        notice = switch_notice(ctx)
+    result = await _act_on(ctx, provider, action, url=url, render=render)
+    return with_notice(result, notice)
+
+
+async def _act_on(
+    ctx: ToolContext,
+    provider: Any,
+    action: Callable[[Any], Awaitable[PageState]],
+    *,
+    url: str | None,
+    render: Callable[[PageState], ToolResult] | None,
+) -> ToolResult:
+    settings = getattr(ctx.core, "settings", None)
     if not provider.available(settings):
         return ToolResult(
             ok=False,
@@ -136,20 +162,73 @@ async def _act(
     return (render or (lambda s: _result(ctx, s)))(state)
 
 
+def with_notice(result: ToolResult, notice: str | None) -> ToolResult:
+    """``result`` with a one-time notice in front (M90 §7.8.2 step 3, §7.8.6)."""
+    if not notice:
+        return result
+    meta = {**(result.meta or {}), "notice": notice}
+    if result.ok:
+        text = "\n\n".join(part for part in (f"[notice] {notice}", result.output) if part)
+        return replace(result, output=text, meta=meta)
+    return replace(result, error=f"{result.error}\n[notice] {notice}", meta=meta)
+
+
+#: The one-time offer to an install whose setup stored ``local_chromium`` (§7.8.6, A3).
+SWITCH_NOTICE = (
+    "Agents can now use the snowpea browser instead of Playwright Chromium. To switch, set "
+    "Settings › Browser › provider to Snowpea browser (browser.provider: snowpea)."
+)
+SWITCH_NOTICE_FILE = "switch-offered.json"
+
+
+def switch_notice(ctx: ToolContext) -> str | None:
+    """:data:`SWITCH_NOTICE`, once per home, when a stored ``local_chromium`` was
+    not the person's own choice (``browser.providerChosenBy`` is not ``person``)."""
+    import json
+
+    core = getattr(ctx, "core", None)
+    paths = getattr(core, "paths", None)
+    browser_settings = getattr(getattr(core, "settings", None), "browser", None)
+    if paths is None or browser_settings is None:
+        return None
+    if getattr(browser_settings, "provider", None) != "local_chromium":
+        return None
+    if getattr(browser_settings, "providerChosenBy", None) == "person":
+        return None
+    if browser_providers.is_browser_session(getattr(ctx, "session", None)):
+        return None
+    folder = Path(paths.home) / "browser"
+    marker = folder / SWITCH_NOTICE_FILE
+    try:
+        if marker.exists() or marker.is_symlink():
+            return None
+        if folder.is_symlink():
+            return None
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"offered": True}, handle)
+    except OSError:
+        return None
+    return SWITCH_NOTICE
+
+
 async def browser_navigate(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     url = str(args.get("url", "")).strip()
     if not url:
         return ToolResult(ok=False, error="url is required")
     if not url.lower().startswith(("http://", "https://", "file://", "about:")):
         url = f"https://{url}"
-    return await _act(ctx, lambda p: p.navigate(ctx.session.id, url), url=url)
+    return await _act(ctx, lambda p: p.navigate(ctx.session.id, url), url=url,
+                      forward=("browser_navigate", {**args, "url": url}))
 
 
 async def browser_click(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     selector = str(args.get("selector", "")).strip()
     if not selector:
         return ToolResult(ok=False, error="selector is required")
-    return await _act(ctx, lambda p: p.click(ctx.session.id, selector))
+    return await _act(ctx, lambda p: p.click(ctx.session.id, selector),
+                      forward=("browser_click", {**args, "selector": selector}))
 
 
 async def browser_type(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
@@ -158,7 +237,9 @@ async def browser_type(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         return ToolResult(ok=False, error="selector is required")
     text = str(args.get("text", ""))
     submit = bool(args.get("submit", False))
-    return await _act(ctx, lambda p: p.type_text(ctx.session.id, selector, text, submit=submit))
+    return await _act(ctx, lambda p: p.type_text(ctx.session.id, selector, text, submit=submit),
+                      forward=("browser_type", {**args, "selector": selector, "text": text,
+                                                "submit": submit}))
 
 
 async def browser_scroll(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
@@ -166,11 +247,13 @@ async def browser_scroll(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         delta = int(args.get("deltaY", DEFAULT_SCROLL))
     except (TypeError, ValueError):
         delta = DEFAULT_SCROLL
-    return await _act(ctx, lambda p: p.scroll(ctx.session.id, delta))
+    return await _act(ctx, lambda p: p.scroll(ctx.session.id, delta),
+                      forward=("browser_scroll", {**args, "deltaY": delta}))
 
 
 async def browser_snapshot(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
-    return await _act(ctx, lambda p: p.snapshot(ctx.session.id))
+    return await _act(ctx, lambda p: p.snapshot(ctx.session.id),
+                      forward=("browser_snapshot", dict(args)))
 
 
 async def browser_screenshot(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
@@ -187,6 +270,8 @@ async def browser_screenshot(ctx: ToolContext, args: dict[str, Any]) -> ToolResu
     return await _act(
         ctx,
         lambda p: p.screenshot(ctx.session.id, full_page=full_page, selector=selector),
+        forward=("browser_screenshot", {**args, "full_page": full_page,
+                                         **({"selector": selector} if selector else {})}),
     )
 
 
@@ -204,7 +289,8 @@ def _render_console(ctx: ToolContext, state: PageState) -> ToolResult:
 
 async def browser_console(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     return await _act(
-        ctx, lambda p: p.console(ctx.session.id), render=lambda s: _render_console(ctx, s)
+        ctx, lambda p: p.console(ctx.session.id), render=lambda s: _render_console(ctx, s),
+        forward=("browser_console", dict(args)),
     )
 
 
@@ -218,7 +304,8 @@ async def browser_press(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     except (TypeError, ValueError):
         return ToolResult(ok=False, error="hold_ms must be a whole number of milliseconds")
     hold_ms = max(0, min(hold_ms, MAX_HOLD_MS))
-    return await _act(ctx, lambda p: p.press(ctx.session.id, key, hold_ms=hold_ms))
+    return await _act(ctx, lambda p: p.press(ctx.session.id, key, hold_ms=hold_ms),
+                      forward=("browser_press", {**args, "key": key, "hold_ms": hold_ms}))
 
 
 _SELECTOR = {"type": "string", "description": "CSS selector for the target element."}

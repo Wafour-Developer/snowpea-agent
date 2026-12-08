@@ -715,7 +715,8 @@ async def test_setup_status_apply_defaults_and_provider_test(
         assert again["applied"] == []
         settings = await client.ok("settings.get", {})
         # "host" is never written globally; browser sessions route per session.
-        assert settings["settings"]["browser"]["provider"] == "local_chromium"
+        # M90 §7.8: the default is the snowpea browser (module, else Chromium).
+        assert settings["settings"]["browser"]["provider"] == "snowpea"
 
         providers = await client.ok("provider.list", {})
         vendor = next(

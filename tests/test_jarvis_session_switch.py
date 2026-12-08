@@ -530,10 +530,13 @@ async def test_migration_once(tmp_path: Path) -> None:
 
 
 class _Browser:
-    def __init__(self) -> None:
-        self.surface_id = "surface-browser"
-        self.client_id = "browser-1"
+    """Jarvis's own headless browser (M90 §7.3): a host core granted the jarvis role."""
+
+    def __init__(self, role: str = "jarvis") -> None:
+        self.surface_id = f"surface-browser-{role}"
+        self.client_id = "snowpea-browser-jarvis" if role == "jarvis" else "browser-1"
         self.client_kind = "browser"
+        self.host_role = role
         self.authenticated = True
         self.closed = False
         self.on_close: list[Any] = []
@@ -551,8 +554,8 @@ HOST_TOOL_NAMES = ("repl", "browser_navigate", "browser_click", "browser_type",
                    "browser_press", "use_tab", "payment", "subscription")
 
 
-def _register_browser(core: Any) -> _Browser:
-    conn = _Browser()
+def _register_browser(core: Any, role: str = "jarvis") -> _Browser:
+    conn = _Browser(role)
     HOST_TOOLS.register(core, conn, [
         {"name": name, "description": name, "permission": "read",
          "inputSchema": {"type": "object", "properties": {}}}
@@ -566,8 +569,23 @@ async def test_browser_session_needs_a_browser(tmp_path: Path) -> None:
     try:
         result = await _tool(daemon.core, "session_create",
                              {"browser": True, "prompt": "open the page"})
-        assert not result.ok and "the browser is not running" in result.error
+        assert not result.ok and "is not available" in result.error
     finally:
+        await daemon.stop()
+
+
+async def test_browser_session_never_uses_the_persons_browser(tmp_path: Path) -> None:
+    """M90 §7.1: session_create {browser: true} is Jarvis's own browser, never the person's."""
+    daemon = await _daemon(tmp_path)
+    conn = _register_browser(daemon.core, role="person")
+    try:
+        result = await _tool(daemon.core, "session_create",
+                             {"browser": True, "prompt": "open the page"})
+        assert not result.ok and "is not available" in result.error
+        assert conn.invoked == []
+    finally:
+        HOST_TOOLS.drop_connection(conn)
+        HOST_TOOLS._gone.clear()
         await daemon.stop()
 
 
@@ -581,7 +599,7 @@ async def test_browser_session_is_created_on_the_alias_and_runs_repl(tmp_path: P
                               {"browser": True, "prompt": "open the page and read the price"})
         assert created.ok, created.error
         session = core.sessions.get(created.meta["sessionId"])
-        assert session.host_tools_from == "browser"
+        assert session.host_tools_from == "jarvis-browser"
         assert session.origin_surface == "jarvis"
         assert session.title == "open the page and read the price"
         assert core.jarvis_delegation.switch(session.id) is True
@@ -609,7 +627,7 @@ async def test_browser_session_is_created_on_the_alias_and_runs_repl(tmp_path: P
         entries, _ = core.jarvis_delegation.ledger.decisions(session_id=session.id)
         assert any("browser session (shared with Jarvis: on)" in e.summary for e in entries)
         row = next(r for r in core.jarvis.overview_rows() if r.sessionId == session.id)
-        assert row.hostToolsFrom == "browser"
+        assert row.hostToolsFrom == "jarvis-browser"
     finally:
         HOST_TOOLS.drop_connection(conn)
         HOST_TOOLS._gone.clear()
@@ -706,7 +724,7 @@ async def test_host_asks_follow_the_engine(tmp_path: Path, level: str) -> None:
     project = tmp_path / "proj"
     project.mkdir()
     daemon = await _daemon(tmp_path)
-    conn = _register_browser(daemon.core)
+    conn = _register_browser(daemon.core, role="person")
     try:
         core = daemon.core
         session = await core.sessions.create(project, mode="accept", origin_surface="jarvis")
@@ -756,7 +774,7 @@ async def test_jarvis_answers_a_host_ask_once_only(tmp_path: Path) -> None:
     project = tmp_path / "proj"
     project.mkdir()
     daemon = await _daemon(tmp_path)
-    conn = _register_browser(daemon.core)
+    conn = _register_browser(daemon.core, role="person")
     try:
         core = daemon.core
         session = await core.sessions.create(project, mode="accept", origin_surface="jarvis")

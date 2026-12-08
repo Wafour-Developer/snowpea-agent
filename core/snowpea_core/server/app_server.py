@@ -1064,6 +1064,9 @@ def build_dispatcher(core: Core) -> RpcDispatcher:
     from snowpea_core.server.browser_module_handlers import register_browser_module_handlers
 
     register_browser_module_handlers(dispatcher)
+    from snowpea_core.server.jarvis_browser_handlers import register_jarvis_browser_handlers
+
+    register_jarvis_browser_handlers(dispatcher)
     dispatcher.register("provider.configure", provider_configure_handler)
     dispatcher.register("provider.remove", provider_remove_handler)
     dispatcher.register("provider.loginWeb", provider_login_web_handler)
@@ -1335,6 +1338,10 @@ class Daemon:
             from snowpea_core import browser_nonce
 
             browser_nonce.prune(core.paths.home)  # records of processes that are gone
+            from snowpea_core import browser_agents
+
+            # M90 §7.2 / §7.8: the launcher of the jarvis and agents processes.
+            browser_agents.service_of(core).attach()
         except Exception:  # noqa: BLE001 - the module never keeps the daemon from starting
             log.warning("browser module start check failed", exc_info=True)
         # 1.75.0: ask the vendors about stored keys nobody has checked, in the
@@ -1589,6 +1596,11 @@ class Daemon:
             if self.core.keep_awake is not None:
                 await self.core.keep_awake.stop()
             await stop_scheduler(self.core)
+            # M90 §7.2: the browser processes this daemon launched (by their handles).
+            agents = getattr(self.core, "browser_agents", None)
+            if agents is not None:
+                with contextlib.suppress(Exception):
+                    await agents.shutdown()
             if self.core.extensions is not None:
                 # Their on_dispose hooks close what they opened (M16 Phase 3).
                 with contextlib.suppress(Exception):

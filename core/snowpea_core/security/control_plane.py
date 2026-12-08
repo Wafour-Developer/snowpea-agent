@@ -105,6 +105,11 @@ CONTROL: tuple[ControlEntry, ...] = (
     ControlEntry("daemon.lock", "write", "the lock that keeps one daemon per home"),
     ControlEntry("setup-state.json", "write", "what the setup remembers as tested"),
     ControlEntry("trust", "write", "the trusted-projects record"),
+    # M90 §7.5 / §7.8.9: the browser profiles core launches browsers on hold
+    # cookies and logins (Jarvis's, and each session's own): no agent reads them.
+    ControlEntry("jarvis/browser", "all", "Jarvis's browser profile (cookies, logins)"),
+    ControlEntry("browser/sessions", "all", "the sessions' browser profiles (cookies, logins)"),
+    ControlEntry("browser-install.json", "write", "where the snowpea browser is installed"),
     ControlEntry("jarvis", "write", "Jarvis mode's delegation rules and ledger"),
     ControlEntry("security", "write", "the security check's own records"),
     ControlEntry("state.db*", "write", "the session store",

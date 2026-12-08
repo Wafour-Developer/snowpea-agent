@@ -1050,6 +1050,23 @@ class SessionsChangedNotification(Payload):
             "(the user opted in to core's own browser); null for non-browser sessions."
         ),
     )
+    agentBrowser: Literal["own", "module", "visible", "chromium"] | None = Field(
+        default=None,
+        description=(
+            "M90 §7.8 (capability agentBrowserDefault): which browser the session's "
+            "browser_* tools drive, sticky for the session: 'own' (its own browser host), "
+            "'module' (the headless snowpea browser, a process for its profile key), "
+            "'chromium' (Playwright, after one notice); null before its first browser call. "
+            "'visible' is reserved (dropped by the owner, A1)."
+        ),
+    )
+    jarvisBrowser: bool = Field(
+        default=False,
+        description=(
+            "M90 §11 (capability jarvisBrowser): a Jarvis worker on Jarvis's own headless "
+            "browser (hostToolsFrom 'jarvis-browser')."
+        ),
+    )
     role: Literal["jarvis"] | None = Field(
         default=None,
         description="As SessionSummary.role (1.53.0): 'jarvis' for the Jarvis session.",
@@ -1461,6 +1478,23 @@ class SessionSummary(Payload):
         description=(
             "A browser session's browser: 'host' (Snowpea browser only) or 'local' "
             "(the user opted in to core's own browser); null for non-browser sessions."
+        ),
+    )
+    agentBrowser: Literal["own", "module", "visible", "chromium"] | None = Field(
+        default=None,
+        description=(
+            "M90 §7.8 (capability agentBrowserDefault): which browser the session's "
+            "browser_* tools drive, sticky for the session: 'own' (its own browser host), "
+            "'module' (the headless snowpea browser, a process for its profile key), "
+            "'chromium' (Playwright, after one notice); null before its first browser call. "
+            "'visible' is reserved (dropped by the owner, A1)."
+        ),
+    )
+    jarvisBrowser: bool = Field(
+        default=False,
+        description=(
+            "M90 §11 (capability jarvisBrowser): a Jarvis worker on Jarvis's own headless "
+            "browser (hostToolsFrom 'jarvis-browser')."
         ),
     )
     workspaceId: str | None = Field(
@@ -12992,6 +13026,77 @@ class BrowserModuleLatest(Payload):
     checkedAt: str | None = Field(default=None, description="When the feed was last read.")
 
 
+class JarvisBrowserProfile(Payload):
+    path: str = Field(description="Jarvis's browser profile folder (never read by agents).")
+    sizeMB: float = Field(default=0.0, description="Its size on disk.")
+
+
+class JarvisBrowserLogin(Payload):
+    origin: str = Field(description="A site Jarvis's browser has a login for.")
+    at: str | None = Field(default=None, description="When it was last handed over (ISO).")
+
+
+JarvisBrowserStateName = Literal[
+    "starting", "ready", "stopping", "stopped", "crashed", "failed", "unavailable"
+]
+
+
+class JarvisBrowserStatusResult(Payload):
+    """jarvis.browser.status / start / stop (M90 §7.2, §11; capability jarvisBrowser)."""
+
+    provider: Literal["snowpea", "chromium", "none"] = Field(
+        description="What the Jarvis browser runs on: the snowpea browser, or none usable."
+    )
+    state: JarvisBrowserStateName = Field(
+        description=(
+            "'ready' (running), 'starting', 'stopping', 'stopped' (can start on demand), "
+            "'crashed' (exited; restarts once on demand), 'failed' (crashed twice in 10 "
+            "minutes: only jarvis.browser.start or a daemon restart retries), 'unavailable' "
+            "(reason says why)."
+        )
+    )
+    version: str | None = Field(default=None, description="The browser's version, when known.")
+    source: Literal["module", "locator", "path"] | None = Field(
+        default=None,
+        description=(
+            "Where the executable came from: the module core installed, the full browser's "
+            "locator file, or jarvis.browser.path."
+        ),
+    )
+    pid: int | None = Field(default=None, description="Process id while it runs.")
+    reason: str | None = Field(
+        default=None,
+        description=(
+            "Why it is not running or usable: 'not_installed', 'incompatible', 'off', "
+            "'chromium', 'profile_busy', 'not_ready', 'launch_failed', 'bad_path', 'idle', "
+            "or a crash text."
+        ),
+    )
+    profile: JarvisBrowserProfile = Field(description="Jarvis's browser profile.")
+    logins: list[JarvisBrowserLogin] = Field(
+        default_factory=list, description="Sites with a login (filled by the hand-off, WP8)."
+    )
+
+
+class JarvisBrowserStateNotification(Payload):
+    """jarvis.browser.state: Jarvis's browser went up or down (person-only)."""
+
+    state: JarvisBrowserStateName = Field(description="As JarvisBrowserStatusResult.state.")
+    provider: Literal["snowpea", "chromium", "none"] = Field(default="snowpea")
+    pid: int | None = Field(default=None, description="Process id while it runs.")
+    reason: str | None = Field(default=None, description="Why it stopped or failed.")
+
+
+class BrowserAgentsStateNotification(Payload):
+    """browser.agents.state (M90 §7.8.7): one profile key's agents process went up or down."""
+
+    profileKey: str = Field(description="The key: a root session id, or job-<id>.")
+    state: JarvisBrowserStateName = Field(description="As JarvisBrowserStatusResult.state.")
+    pid: int | None = Field(default=None, description="Process id while it runs.")
+    reason: str | None = Field(default=None, description="Why it stopped or failed ('idle', ...).")
+    running: int = Field(default=0, description="Agents processes running now.")
+
+
 class BrowserModuleInstance(Payload):
     role: str = Field(description="'jarvis' or 'agents'.")
     state: str = Field(description="What the launcher reports.")
@@ -14820,6 +14925,35 @@ METHODS: dict[str, RpcMethod] = {
             ),
         ),
         _m(
+            "jarvis.browser.status",
+            Empty,
+            JarvisBrowserStatusResult,
+            (
+                "Jarvis's headless browser (M90 §7.2, capability jarvisBrowser): whether it runs, "
+                "what it runs on and why not. People only; a remote web login may read it."
+            ),
+        ),
+        _m(
+            "jarvis.browser.start",
+            Empty,
+            JarvisBrowserStatusResult,
+            (
+                "Jarvis's headless browser (M90 §7.2): start it now (it also starts on demand). "
+                "Clears a 'failed' state after two crashes. Fails with unavailable and the "
+                "reason when no usable snowpea browser is installed. A local person only: it "
+                "runs an executable."
+            ),
+        ),
+        _m(
+            "jarvis.browser.stop",
+            Empty,
+            JarvisBrowserStatusResult,
+            (
+                "Jarvis's headless browser (M90 §7.2): stop it (SIGTERM, then SIGKILL of its "
+                "process group after 5 s). Its Jarvis browser sessions end. People only."
+            ),
+        ),
+        _m(
             "jarvis.proposal.list",
             JarvisProposalListParams,
             JarvisProposalListResult,
@@ -15214,6 +15348,10 @@ EVENTS: dict[str, type[BaseModel]] = {
     "jarvis.project.changed": JarvisProjectChangedNotification,
     # M90 §16 (browserModule): a module install/update job's phases; daemon-wide.
     "browser.module.progress": BrowserModuleProgressNotification,
+    # M90 §7.2 (jarvisBrowser): Jarvis's browser up/down; person-only (jarvis.*).
+    "jarvis.browser.state": JarvisBrowserStateNotification,
+    # M90 §7.8 (agentBrowserDefault): an agents process up/down; person-only.
+    "browser.agents.state": BrowserAgentsStateNotification,
 }
 
 CAPABILITIES: list[str] = [
@@ -15506,6 +15644,16 @@ CAPABILITIES: list[str] = [
     # browser.module.progress, system.info browserModule, settings browser.module.*,
     # error browser_module_busy.
     "browserModule",
+    # M90 §7.3 (WP6): system.hello {hostRole, launchNonce} honoured for the browser
+    # processes core launched; the 'browser' / 'jarvis-browser' alias split.
+    "hostRole",
+    # M90 §7.2 (WP6): Jarvis's own headless browser: jarvis.browser.status/start/stop,
+    # jarvis.browser.state, SessionSummary.jarvisBrowser, settings jarvis.browser.*.
+    "jarvisBrowser",
+    # M90 §7.8 (WP28): the snowpea browser is every agent's default browser:
+    # browser.provider 'snowpea', SessionSummary.agentBrowser, browser.agents.state,
+    # settings browser.agents.* and browser.providerChosenBy.
+    "agentBrowserDefault",
 ]
 
 #: M19 capabilities (1.53.0) declared with the contract but not advertised in
@@ -15515,10 +15663,6 @@ CAPABILITIES: list[str] = [
 PENDING_CAPABILITIES: dict[str, str] = {
     # M37 (1.73.0): each moves into CAPABILITIES when its work package lands.
     # M90 P2 skeleton: each moves into CAPABILITIES when its work package lands.
-    # M90 P3: system.hello already accepts and records hostRole / launchNonce;
-    # the role is honoured (alias split, nonce check) when WP6 lands.
-    "hostRole": "M90 WP6: system.hello {hostRole, launchNonce} honoured for core-launched "
-                "browser processes, the browser / jarvis-browser alias split (§7.3)",
 }
 
 #: ``models.categories`` slots core routes by (1.33.0): ``fast`` and
@@ -15820,6 +15964,10 @@ IMPLEMENTED_METHODS: frozenset[str] = frozenset(
         "browser.module.update",
         "browser.module.uninstall",
         "browser.module.apparmor",
+        # M90 §7.2 (capability jarvisBrowser)
+        "jarvis.browser.status",
+        "jarvis.browser.start",
+        "jarvis.browser.stop",
     }
 )
 

@@ -120,6 +120,10 @@ async def module_status_handler(_conn: RpcConnection, _params: Any, core: Core
                          ) -> BrowserModuleStatusResult:
     ctx = browser_module.service_of(core).context()
     found = await asyncio.to_thread(browser_module.status, ctx)
+    # M90 §16.7: the module processes running now (the launcher's, WP6/WP28).
+    from snowpea_core import browser_agents
+
+    found["instances"] = browser_agents.service_of(core).instances_info()
     return BrowserModuleStatusResult.model_validate(found)
 
 

@@ -1,8 +1,10 @@
 """The browser provider catalog (M2 contract §4).
 
-Five ids.  ``local_chromium`` drives a real headless Chromium; the other four
-carry their tags and refuse with ``browser_provider_unavailable`` until a later
-milestone wires them up.
+``snowpea`` (the default since M90 §7.8) routes each session to its own
+browser host, the headless snowpea browser module, or ``local_chromium``;
+``local_chromium`` drives a real headless Chromium; ``host`` forwards to a
+session's browser host; the others carry their tags and refuse with
+``browser_provider_unavailable`` until a later milestone wires them up.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from snowpea_core.tools.browser_providers.base import (
 from snowpea_core.tools.browser_providers.local_chromium import LocalChromiumProvider
 
 PROVIDER_ORDER: tuple[str, ...] = (
+    "snowpea",
     "local_chromium",
     "camoufox",
     "browser_use_local",
@@ -80,8 +83,10 @@ class ThinBrowserProvider:
 
 def _build() -> dict[str, BrowserProvider]:
     from snowpea_core.tools.browser_providers.host import HOST_BROWSER
+    from snowpea_core.tools.browser_providers.snowpea import SNOWPEA_BROWSER
 
     providers: list[BrowserProvider] = [
+        SNOWPEA_BROWSER,
         LocalChromiumProvider(),
         HOST_BROWSER,
         ThinBrowserProvider(
@@ -261,6 +266,26 @@ def browser_provider_of(session: Any) -> str | None:
     return "local" if getattr(session, "browser_provider", None) == "local" else "host"
 
 
+def agent_browser_of(session: Any) -> str | None:
+    """``SessionSummary.agentBrowser`` (M90 §7.8.2): ``own`` for a session on its own
+    browser host, else the ``snowpea`` provider's sticky choice (``module`` /
+    ``chromium``), ``None`` before its first browser call."""
+    if session is None:
+        return None
+    if is_browser_session(session):
+        return "own"
+    choice = getattr(session, "agent_browser", None)
+    return choice if choice in ("module", "chromium") else None
+
+
+def jarvis_browser_of(session: Any) -> bool:
+    """``SessionSummary.jarvisBrowser`` (M90 §11): a worker on Jarvis's browser."""
+    from snowpea_core.tools.host_tools import JARVIS_BROWSER_ALIAS
+
+    return (getattr(session, "host_tools_from", None) == JARVIS_BROWSER_ALIAS
+            and getattr(session, "origin_surface", None) == "jarvis")
+
+
 def browser_locked(session: Any) -> bool:
     """A browser session whose browser work may only happen in the Snowpea browser.
 
@@ -286,7 +311,7 @@ def resolve_for_session(settings: Any, session: Any) -> BrowserProvider:
     if session is not None and getattr(session, "browser_provider", None) == "local":
         # The user's explicit opt-in means core's own browser, never "host".
         chosen = resolve(settings)
-        return _REGISTRY["local_chromium"] if chosen.meta.id == "host" else chosen
+        return _REGISTRY["local_chromium"] if chosen.meta.id in ("host", "snowpea") else chosen
     return resolve(settings)
 
 
@@ -318,8 +343,10 @@ __all__ = [
     "PROVIDER_ORDER",
     "HOST_UNAVAILABLE",
     "HOST_UNAVAILABLE_MESSAGE",
+    "agent_browser_of",
     "browser_locked",
     "browser_provider_of",
+    "jarvis_browser_of",
     "browser_settings_refusal",
     "host_browser_attached",
     "is_browser_session",
