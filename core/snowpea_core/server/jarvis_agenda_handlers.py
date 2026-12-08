@@ -35,21 +35,21 @@ def _agenda_errors() -> Iterator[None]:
         raise RpcError(errors.INVALID_PARAMS, str(exc)) from exc
 
 
-async def list_handler(
+async def agenda_list_handler(
     _conn: RpcConnection, params: JarvisAgendaListParams, core: Core,
 ) -> JarvisAgendaListResult:
     with _agenda_errors():
         return JarvisAgendaListResult(items=service_of(core).agenda.list(params, actor="person"))
 
 
-async def get_handler(
+async def agenda_get_handler(
     _conn: RpcConnection, params: JarvisAgendaGetParams, core: Core,
 ) -> AgendaItem:
     with _agenda_errors():
         return service_of(core).agenda.get(params.id, actor="person")
 
 
-async def create_handler(
+async def agenda_create_handler(
     _conn: RpcConnection, params: JarvisAgendaCreateParams, core: Core,
 ) -> AgendaItem:
     service = service_of(core)
@@ -59,7 +59,7 @@ async def create_handler(
     return item
 
 
-async def update_handler(
+async def agenda_update_handler(
     _conn: RpcConnection, params: JarvisAgendaUpdateParams, core: Core,
 ) -> AgendaItem:
     service = service_of(core)
@@ -69,7 +69,7 @@ async def update_handler(
     return item
 
 
-async def close_handler(
+async def agenda_close_handler(
     _conn: RpcConnection, params: JarvisAgendaCloseParams, core: Core,
 ) -> AgendaItem:
     service = service_of(core)
@@ -80,8 +80,8 @@ async def close_handler(
 
 
 def register_jarvis_agenda_handlers(dispatcher: RpcDispatcher) -> None:
-    dispatcher.register("jarvis.agenda.list", list_handler)
-    dispatcher.register("jarvis.agenda.get", get_handler)
-    dispatcher.register("jarvis.agenda.create", create_handler)
-    dispatcher.register("jarvis.agenda.update", update_handler)
-    dispatcher.register("jarvis.agenda.close", close_handler)
+    dispatcher.register("jarvis.agenda.list", agenda_list_handler)
+    dispatcher.register("jarvis.agenda.get", agenda_get_handler)
+    dispatcher.register("jarvis.agenda.create", agenda_create_handler)
+    dispatcher.register("jarvis.agenda.update", agenda_update_handler)
+    dispatcher.register("jarvis.agenda.close", agenda_close_handler)
