@@ -101,11 +101,18 @@ async def _daemon(tmp_path: Path, **jarvis: Any) -> tuple[Any, Scripted]:
     return daemon, provider
 
 
+_TURNS = [0]
+
+
 def _ctx(core: Any, *, origin: str = "system") -> ToolContext:
     jarvis = core.jarvis.session()
     assert jarvis is not None
-    jarvis.current_turn = f"t-{origin}"
-    jarvis.turn_origins[f"t-{origin}"] = origin
+    # Each call is its own turn: an answer read in one turn taints only that turn
+    # (M90 WP23), and asking another session in the same turn would be refused.
+    _TURNS[0] += 1
+    turn = f"t-{origin}-{_TURNS[0]}"
+    jarvis.current_turn = turn
+    jarvis.turn_origins[turn] = origin
     return ToolContext(session=jarvis, core=core, backend=None)  # type: ignore[arg-type]
 
 

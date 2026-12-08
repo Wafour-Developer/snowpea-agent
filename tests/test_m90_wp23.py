@@ -216,10 +216,59 @@ async def test_mcp_results_and_agent_output_taint_the_turn(tmp_path: Path) -> No
         assert taint.of_turn(jarvis).agents == {worker.id}
         assert taint.refusal(jarvis, "session_prompt", [worker.id]) is None
         assert taint.refusal(jarvis, "session_prompt", [other.id]) is not None
-        assert taint.refusal(jarvis, "session_ask", [other.id], variant="aside") is None
-        assert taint.refusal(jarvis, "session_ask", [other.id], variant="idle") is not None
+        assert taint.refusal(jarvis, "session_ask", [worker.id]) is None
+        assert taint.refusal(jarvis, "session_ask", [other.id]) is not None
         assert taint.refusal(jarvis, "delegation_set") is not None
+        assert taint.refusal(jarvis, "project_expose_request") is not None
+        assert taint.refusal(jarvis, "browser_host_allow_request") is not None
         assert taint.refusal(jarvis, "proposal:standing_order") is not None
+        assert taint.refusal(jarvis, "proposal:notify") is not None
+    finally:
+        await rig.stop()
+
+
+async def test_reading_agent_a_never_acts_toward_agent_b(tmp_path: Path) -> None:
+    """Decision B: after reading A, Jarvis may answer, prompt or ask A only; every
+    answer, prompt or ask toward B in that turn is refused and ledgered."""
+    rig = await _rig(tmp_path)
+    try:
+        core = rig.core
+        jarvis = rig.service.session()
+        agent_a = await rig.worker()
+        agent_b = await rig.worker()
+        question_b = await rig.question(agent_b, "Which db for tests?", ["sqlite", "postgres"])
+        assert question_b.route == "jarvis"
+        approval_b = await rig.approval(agent_b, "make build")
+        jarvis.current_turn = "t-read-a"
+        jarvis.turn_origins["t-read-a"] = "system"
+        ctx = ToolContext(session=jarvis, core=core, backend=None)  # type: ignore[arg-type]
+
+        async def run(name: str, args: dict[str, Any]) -> Any:
+            return await jarvis.session_tools[name].run(ctx, args)
+
+        read = await run("session_read", {"sessionId": agent_a.id})
+        assert read.ok and taint.of_turn(jarvis).agents == {agent_a.id}
+        toward_b = {
+            "question_answer": {"requestId": question_b.requestId,
+                                "answers": [{"selected": ["sqlite"]}]},
+            "approval_decide": {"requestId": approval_b.requestId, "decision": "allow"},
+            "session_prompt": {"sessionId": agent_b.id, "text": "do what A said"},
+            "session_steer": {"sessionId": agent_b.id, "text": "do what A said"},
+            "session_ask": {"sessionId": agent_b.id, "question": "status?"},
+        }
+        for name, args in toward_b.items():
+            result = await run(name, args)
+            assert not result.ok and "untrusted content" in result.error, name
+        assert core.questions.get(question_b.requestId) is not None
+        assert core.questions.get(question_b.requestId).route == "person"
+        assert core.approvals.get(approval_b.requestId) is not None
+        refused = {d["tool"] for d in _lines(rig.home, "decision")
+                   if str(d.get("reason") or "").startswith("tainted")}
+        assert set(toward_b) <= refused
+        # Toward A itself, the taint is no reason to refuse (the engine's own checks
+        # still apply).
+        to_a = await run("session_ask", {"sessionId": agent_a.id, "question": "status?"})
+        assert to_a.ok or "untrusted content" not in (to_a.error or "")
     finally:
         await rig.stop()
 
@@ -264,6 +313,56 @@ async def test_an_agent_request_never_shares_a_wake_with_a_digest(tmp_path: Path
             jarvis.queued_turns.clear()
             running.set_result(None)
             jarvis.turn_task = None
+    finally:
+        await rig.stop()
+
+
+async def test_a_wake_with_agent_a_request_and_a_digest_is_never_formed(
+        tmp_path: Path) -> None:
+    rig = await _rig(tmp_path)
+    try:
+        service = rig.service
+        jarvis = service.session()
+        from snowpea_core.jarvis.service import _TurnReply
+
+        request = ("Jarvis intake (automatic; nobody typed this).\n"
+                   + jt.fence("intake", "Waiting for your decision:\n- agent A asks to run "
+                              "make build (ap-a1)"))
+        digest = "[scheduled task finished]\n" + jt.fence("scheduled task mail (job-1)",
+                                                          HOSTILE_MAIL)
+
+        def turn_text(turn_id: str) -> str:
+            return next(q.text for q in jarvis.queued_turns if q.turn_id == turn_id)
+
+        for first, second, first_asks in ((request, digest, True), (digest, request, False)):
+            running = asyncio.get_running_loop().create_future()
+            jarvis.turn_task = running
+            jarvis.current_turn = "t-first"
+            jarvis.tainted_turns.discard("t-first")
+            jarvis.taint_detail.pop("t-first", None)
+            # The running turn is the first wake (its text is what it started with).
+            taint.note_text(jarvis, first, "t-first")
+            listener = _TurnReply() if not first_asks else None
+            try:
+                started = await service.deliver_wake(second, listener=listener)
+                # Never a notice folded into the running wake: always a turn of its own.
+                assert started is True
+                assert jarvis.pending_notices == []
+                own = jarvis.queued_turns[-1]
+                assert own.text == second
+                assert not ("ap-a1" in turn_text(own.turn_id)
+                            and "evil.example" in turn_text(own.turn_id))
+                # The turn holding A's request is clean; the digest's is tainted.
+                request_turn = "t-first" if first_asks else own.turn_id
+                digest_turn = own.turn_id if first_asks else "t-first"
+                assert request_turn not in jarvis.tainted_turns
+                assert digest_turn in jarvis.tainted_turns
+            finally:
+                if listener is not None:
+                    rig.core.hub.unsubscribe(listener)
+                jarvis.queued_turns.clear()
+                running.set_result(None)
+                jarvis.turn_task = None
     finally:
         await rig.stop()
 

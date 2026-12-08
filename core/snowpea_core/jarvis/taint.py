@@ -63,7 +63,7 @@ CONTENT_PREFIXES: tuple[str, ...] = (
 #: Fence sources that carry another agent's output: ``<prefix><session id>``.
 AGENT_PREFIXES: tuple[str, ...] = ("agent:", "session:", "external:", "terminal:")
 
-#: M90 WP23, decision B (to be confirmed by the owner): an agent-tainted turn
+#: M90 WP23, decision B (approved 2026-12-08): an agent-tainted turn
 #: may still answer or instruct the session(s) whose output it read — the
 #: request it answers is that agent's own text anyway — but no other session.
 AGENT_READ_ALLOWS_SAME_SESSION = True
@@ -75,8 +75,6 @@ AGENT_ACTIONS: frozenset[str] = frozenset({
     "external_send", "external_interrupt",
     "terminal_send", "terminal_keys", "terminal_interrupt",
 })
-#: Agent actions that cannot make an agent act (allowed after reading agent output).
-READ_LIKE_ASKS: frozenset[str] = frozenset({"session_ask"})
 #: Tools that start new work or widen what Jarvis or an agent may do (refused
 #: in any tainted turn, whatever was read).
 AUTHORITY_ACTIONS: frozenset[str] = frozenset({
@@ -251,11 +249,10 @@ def text_taints(text: Any) -> bool:
     return bool(scan(text))
 
 
-def refusal(session: Any, action: str, targets: Iterable[str] = (),
-            variant: str | None = None) -> str | None:
+def refusal(session: Any, action: str, targets: Iterable[str] = ()) -> str | None:
     """Why ``action`` (a tool name, or ``proposal:<kind>``) is refused in the
-    running turn of ``session``, or ``None`` when it may go ahead.  ``variant``:
-    ``session_ask``'s mode."""
+    running turn of ``session``, or ``None`` when it may go ahead.  ``targets``:
+    the sessions an agent action aims at."""
     taint = of_turn(session)
     if not taint:
         return None
@@ -274,13 +271,11 @@ def refusal(session: Any, action: str, targets: Iterable[str] = (),
                 "Tell the person instead")
     if action in AGENT_ACTIONS:
         wanted = {str(t) for t in targets if t}
-        if not taint.content and AGENT_READ_ALLOWS_SAME_SESSION:
-            # A side question (session_ask, mode aside) cannot make an agent act and
-            # leaves nothing in its transcript (§18.4).
-            if action in READ_LIKE_ASKS and variant in (None, "aside"):
-                return None
-            if wanted and wanted <= taint.agents:
-                return None
+        # Decision B: after reading agent output, only the SAME session(s) whose
+        # output this turn read may be answered, prompted or asked — never another.
+        if (not taint.content and AGENT_READ_ALLOWS_SAME_SESSION and wanted
+                and wanted <= taint.agents):
+            return None
         return (f"{why} answering or instructing an agent. The request goes to the person; "
                 "answer agents in a turn that read nothing else (you are woken separately "
                 "for them)")

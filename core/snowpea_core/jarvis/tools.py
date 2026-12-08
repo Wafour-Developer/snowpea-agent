@@ -577,8 +577,7 @@ def _tool(
         args = dict(args or {})
         # M90 §18.11.3 (L13): a turn that read untrusted content answers and
         # instructs no agent and widens nothing — held here, for every tool.
-        why = taint.refusal(ctx.session, name, taint_targets(ctx, name, args),
-                            variant=str(args.get("mode") or "") or None)
+        why = taint.refusal(ctx.session, name, taint_targets(ctx, name, args))
         if why is not None:
             await taint_refused(ctx, name, args, why)
             return ToolResult(ok=False, error=why)
