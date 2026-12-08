@@ -416,12 +416,21 @@ class MessengerBridge:
         except Exception:  # noqa: BLE001 - unknown is hidden
             return True
 
+    def person_bindings(self) -> list[Binding]:
+        """The bindings Jarvis treats as its person: every active one with a bound person.
+
+        Jarvis's single-owner model: whoever is bound to a messenger is the one
+        owner Jarvis works for, whatever the platform (a Telegram id never equals
+        a Discord id).  Escalations, decision notices and briefings go to these
+        bindings' private chats, and so does a proposal that no chat's turn
+        asked for (WP1 #5).  There is no per-binding switch that leaves one out.
+        """
+        return [b for b in self.router.list() if b.state == "active" and b.user_id]
+
     async def _private_targets(self) -> list[tuple[Binding, str]]:
         """``(binding, private chat)`` of every bound person Jarvis may write to (H3)."""
         out = []
-        for binding in self.router.list():
-            if binding.state != "active" or not binding.user_id:
-                continue
+        for binding in self.person_bindings():
             channel = self.router.private_chat(binding)
             if channel is None:
                 await self.router.no_private_chat(binding)

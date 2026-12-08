@@ -1447,25 +1447,25 @@ class GatewayRouter:
         """The bindings a proposal is for (WP1 #5), fixed when it is first seen.
 
         A proposal Jarvis makes on a turn the bound person started from a chat
-        is for that chat's binding.  Any other is for the bound person when
-        every binding names the same person; when they name different people
-        nobody gets it in a chat (it stays answerable in the app).
+        is for that chat's binding.  Any other (a background or app turn) is for
+        exactly the bindings Jarvis's own escalations and decision notices go to
+        (:meth:`MessengerBridge.person_bindings`, the single-owner model Jarvis
+        already relies on), each in its verified private chat.  An empty
+        audience means no chat gets the card; it stays answerable in the app.
         """
         request_id = str(request.get("requestId") or "")
         known = self._proposal_audience.get(request_id)
         if known is not None:
             return known
-        bound = [b for b in self._bindings.values() if b.state == "active" and b.user_id]
+        bound = self.jarvis.person_bindings()
         by_turn = self.jarvis.proposal_turn_binding(str(request.get("sessionId") or ""))
         if by_turn is not None:
             chosen = frozenset(b.id for b in bound if b.id == by_turn)
-        elif len({str(b.user_id) for b in bound}) == 1:
-            chosen = frozenset(b.id for b in bound)
         else:
-            if bound:
-                log.warning("proposal %s: the bindings name different people; it is not "
-                            "posted in any chat", request_id)
-            chosen = frozenset()
+            chosen = frozenset(b.id for b in bound)
+        if not chosen:
+            log.info("proposal %s: no messenger binding is Jarvis's person; app only",
+                     request_id)
         if request_id:
             self._proposal_audience[request_id] = chosen
         return chosen

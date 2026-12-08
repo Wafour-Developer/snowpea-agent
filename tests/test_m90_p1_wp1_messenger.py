@@ -127,15 +127,52 @@ async def _two_people(rig: Rig) -> tuple[Any, FakeAdapter]:  # noqa: F811
     return other, FakeAdapter.instances["tg_other"]
 
 
-async def test_wp1_5_two_people_bound_and_no_chat_turn_means_no_chat_gets_it(
+async def test_wp1_5_a_background_card_goes_to_every_dm_jarvis_notices_reach(
     rig: Rig,  # noqa: F811
 ) -> None:
+    # The one owner bound on Telegram (u1) and Discord (another id): Jarvis's
+    # single-owner audience, the same as its escalations and decision notices.
     await rig.jarvis_on()
-    _other, other_adapter = await _two_people(rig)
-    await rig.tool("notify_propose", dict(SWITCHES))
-    await asyncio.sleep(0.4)
-    assert not rig.adapter.with_buttons() and not other_adapter.with_buttons()
-    assert rig.pending()  # still answerable in the app
+    discord_binding = await rig.core.gateway.bind(
+        "discord", "dc_j", {"new_session": {"workdir": str(rig.tmp), "mode": "auto"}},
+        user_id="d-77",
+    )
+    discord = FakeAdapter.instances["dc_j"]
+    rig.core.gateway._remember_private_chat(discord_binding, "dm-77")
+    await rig.tool("notify_propose", dict(SWITCHES))  # a turn no chat started
+    card = await rig.adapter.wait_for_send(TIMEOUT)
+    assert card.channel_id == PERSON and card.buttons
+    for _ in range(int(TIMEOUT / 0.02)):
+        if discord.with_buttons():
+            break
+        await asyncio.sleep(0.02)
+    [on_discord] = discord.with_buttons()
+    assert on_discord.channel_id == "dm-77"
+    [request_id] = _proposal_ids(rig.adapter)
+    assert rig.core.gateway.proposal_audience({"requestId": request_id}) == frozenset(
+        {rig.core.gateway.list()[0].id, discord_binding.id})
+    # Either DM may confirm: here the Discord one.
+    await discord.press(_data(on_discord, "c"), channel_id="dm-77", user_id="d-77",
+                        message_id=on_discord.message_id)
+    for _ in range(int(TIMEOUT / 0.02)):
+        if rig.core.approvals.get(request_id) is None:
+            break
+        await asyncio.sleep(0.02)
+    assert rig.core.approvals.get(request_id) is None
+
+
+async def test_wp1_5_with_nobody_bound_no_chat_gets_the_card(tmp_path: Path) -> None:
+    made = await _rig(tmp_path)
+    try:
+        await made.jarvis_on()
+        for binding in made.core.gateway.list():
+            binding.user_id = None  # no bound person: Jarvis has nobody to write to
+        await made.tool("notify_propose", dict(SWITCHES))
+        await asyncio.sleep(0.4)
+        assert not made.adapter.with_buttons()
+        assert made.pending()  # still answerable in the app
+    finally:
+        await made.daemon.stop()
 
 
 async def test_wp1_5_a_card_from_a_chat_turn_goes_to_that_person_only(
