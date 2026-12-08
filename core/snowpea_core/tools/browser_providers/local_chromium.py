@@ -56,7 +56,8 @@ class LocalChromiumProvider:
         label="Local Chromium (Playwright)",
         tier="free",
         key="no key",
-        default=True,
+        # M90 §7.8: the snowpea provider is the default; this is its fallback.
+        default=False,
     )
 
     def __init__(self, headless: bool = True) -> None:

@@ -170,7 +170,8 @@ def with_notice(result: ToolResult, notice: str | None) -> ToolResult:
     if result.ok:
         text = "\n\n".join(part for part in (f"[notice] {notice}", result.output) if part)
         return replace(result, output=text, meta=meta)
-    return replace(result, error=f"{result.error}\n[notice] {notice}", meta=meta)
+    error = "\n".join(part for part in (result.error, f"[notice] {notice}") if part)
+    return replace(result, error=error, meta=meta)
 
 
 #: The one-time offer to an install whose setup stored ``local_chromium`` (§7.8.6, A3).

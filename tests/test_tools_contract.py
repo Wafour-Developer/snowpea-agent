@@ -542,6 +542,7 @@ def test_default_max_output_chars_is_twenty_thousand() -> None:
 def test_browser_catalog_ids_and_tags() -> None:
     metas = {m.id: m for m in browser_providers.metas()}
     assert list(metas) == [
+        "snowpea",  # M90 §7.8: the default, which falls back to local_chromium
         "local_chromium",
         "camoufox",
         "browser_use_local",
@@ -549,7 +550,7 @@ def test_browser_catalog_ids_and_tags() -> None:
         "firecrawl_cloud",
         "host",
     ]
-    assert metas["local_chromium"].default is True
+    assert metas["snowpea"].default is True and metas["local_chromium"].default is False
     # The connected browser (protocol 1.6.0) needs no key and is never the default.
     assert metas["host"].key == "no key" and metas["host"].default is False
     assert metas["local_chromium"].tier == "free"

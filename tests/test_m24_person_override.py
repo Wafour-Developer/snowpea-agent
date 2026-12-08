@@ -59,7 +59,9 @@ def test_the_unallowable_reads_are_exactly_the_secrets() -> None:
     assert cp.unallowable_reads() == (
         "daemon.json", "token", "credentials.json", "mcp-oauth.json",
         ".daemon.json", ".token", ".credentials.json", ".mcp-oauth.json",
-        ".codex/auth.json", ".claude/.credentials.json", "terminals", "machines.json", "machines",
+        ".codex/auth.json", ".claude/.credentials.json",
+        # M90 §7.5 / §7.8.9: the browser profiles (cookies, logins).
+        "jarvis/browser", "browser/sessions", "terminals", "machines.json", "machines",
         "~/.codex/auth.json", "~/.claude/.credentials.json", "~/.claude.json",
         "~/.gemini/oauth_creds.json", "~/.config/cursor/auth.json",
         "~/.cursor/cli-config.json", "~/.config/anthropic",
