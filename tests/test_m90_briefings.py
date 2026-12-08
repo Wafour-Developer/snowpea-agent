@@ -81,6 +81,10 @@ class Rig:
         turn = f"t-{origin}-{len(jarvis.turn_origins)}"
         jarvis.current_turn = turn
         jarvis.turn_origins[turn] = origin
+        if origin == "human":  # a local person's own turn (the proposal limits read this)
+            from snowpea_core.server.person_gate import CallerSnapshot
+
+            jarvis.turn_callers[turn] = CallerSnapshot(kind="person")
         return jarvis
 
     async def tool(self, name: str, args: dict[str, Any], *, origin: str = "human") -> Any:
@@ -401,6 +405,23 @@ async def test_the_card_is_written_by_the_server_in_both_languages(rig: Rig) -> 
     assert any("평일 08:30" in line for line in ko.lines)
     assert any("weekdays 08:30" in line for line in en.lines)
     assert any("변경" in line for line in ko.lines) and any("changes" in line for line in en.lines)
+
+
+async def test_reconcile_tells_whether_an_interrupted_apply_took_effect(rig: Rig) -> None:
+    alpha = await rig.project("alpha")
+    spec = proposals.KINDS["briefing"]
+    assert spec.reconcile is not None
+    project = {"scope": "project", "project": alpha, "enabled": True,
+               "schedule": "30 8 * * 1-5", "sections": ["sessions"]}
+    glob = {"scope": "global", "enabled": True, "schedule": "0 7 * * *"}
+    assert spec.reconcile(rig.service, project, None) is False
+    assert spec.reconcile(rig.service, glob, None) is False
+    await briefing.set_briefing(rig.core, project=alpha, schedule="30 8 * * 1-5",
+                                sections=["sessions"])
+    await briefing.set_briefing(rig.core, enabled=True, schedule="0 7 * * *")
+    assert spec.reconcile(rig.service, project, None) is True
+    assert spec.reconcile(rig.service, glob, None) is True
+    assert spec.reconcile(rig.service, {**glob, "schedule": "0 6 * * *"}, None) is False
 
 
 # -- the wire -----------------------------------------------------------------------------

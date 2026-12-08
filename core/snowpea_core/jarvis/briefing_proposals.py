@@ -241,8 +241,29 @@ async def _apply(service: JarvisService, change: dict[str, Any], _choices: list[
     return f"briefing {'on: ' + result.schedule if result.enabled else 'off'}"
 
 
+def _in_place(service: JarvisService, change: dict[str, Any], _choices: list[int] | None) -> bool:
+    """After a restart in mid-apply: does the saved setting already hold this change?"""
+    core = service.core
+    if change.get("scope") == "project":
+        entry = briefing.project_entry(core, str(change.get("project") or ""))
+        if entry is None:
+            return False
+        state: Any = entry
+        schedule_now = entry.schedule or ""
+    else:
+        state = core.settings.jarvis.briefing
+        schedule_now = state.schedule
+    if bool(state.enabled) != bool(change.get("enabled", True)):
+        return False
+    if not change.get("enabled", True):
+        return True
+    wanted = {"schedule": schedule_now, "sections": list(state.sections),
+              "timezone": state.timezone or "", "instructions": state.instructions}
+    return all(wanted[k] == change[k] for k in wanted if k in change)
+
+
 KIND = proposals.register(ProposalKindSpec(
-    name="briefing", prepare=_prepare, render=_render, apply=_apply))
+    name="briefing", prepare=_prepare, render=_render, apply=_apply, reconcile=_in_place))
 
 
 async def briefing_propose(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
