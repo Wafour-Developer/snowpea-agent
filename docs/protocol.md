@@ -127,6 +127,7 @@ Server capabilities advertised in the `system.hello` result:
 - `reasoningOnlyFallback`
 - `remoteMachines`
 - `resumeCoalesce`
+- `resumeLimit`
 - `securityAllProjects`
 - `securityDefaultOff`
 - `securityLists`
@@ -4490,6 +4491,7 @@ Replay the events a disconnected client missed.
 |---|---|---|---|
 | `afterSeq` | `number \| null` | no | Replay only events with a greater seq. |
 | `coalesce` | `boolean` | no | Capability resumeCoalesce: each run of consecutive message.delta (or message.reasoning) events of one finished turn and step is replayed as one event of that kind whose text is the run's text joined (reasoning keeps the run's last chars) and whose seq and ts are the run's last. The running turn's events are replayed as stored. A long session's replay shrinks from hundreds of thousands of events to a few thousand. |
+| `limit` | `number \| null` | no | Capability resumeLimit: replay only the newest this many events after afterSeq (counted after coalesce). The result's more is true when older ones were left out; read them with session.events (afterSeq up to the result's firstSeq). Omitted replays every event after afterSeq. |
 | `locale` | `string \| null` | no | The client's UI language as a BCP 47 tag (1.7.0), as on session.create. Kept in memory only, so a client re-sends it after a daemon restart; omitted leaves the session's current locale. |
 | `machine` | `string \| null` | no | Registered remote machine id (1.76.0, remoteMachines); omit for this computer. |
 | `sessionId` | `string` | yes | Session to resume. |
@@ -4505,8 +4507,10 @@ Replay the events a disconnected client missed.
 | `effortSource` | `"session" \| "model" \| "vendor" \| "default" \| null` | no | Rule that decided effectiveEffort (1.29.0). |
 | `efforts` | `("low" \| "medium" \| "high" \| "max")[] \| null` | no | Tiers the session's model offers; [] means none (1.29.0). |
 | `events` | `({ kind: string; payload?: Record<string, unknown>; seq: number; sessionId: string; step?: number \| null; ts: string; turnId?: string \| null; })[]` | no | Missed events in seq order. |
+| `firstSeq` | `number \| null` | no | Capability resumeLimit: the lowest stored seq the replay covers (a coalesced event covers the seqs of the run it folds); null when nothing was replayed. Older events are those with afterSeq < seq < firstSeq. |
 | `mode` | `"plan" \| "accept" \| "auto" \| null` | no | The session's permission mode as restored, so a surface that resumes adopts it instead of keeping the mode it launched with. |
 | `model` | `string \| null` | no | Model id in use. |
+| `more` | `boolean` | no | Capability resumeLimit: true when limit left out events after afterSeq that are older than the ones replayed; always false without limit. |
 | `origin` | `{ clientId?: string \| null; clientKind?: string \| null; live: boolean; mine?: boolean; } \| null` | no | Who owns the session's approvals after this resume (1.26.0). |
 | `provider` | `string \| null` | no | Chat provider vendor in use. |
 | `sessionId` | `string` | yes | Session that was resumed. |

@@ -137,12 +137,27 @@ EVENT_COLUMNS: tuple[tuple[str, str], ...] = (("turn_id", "TEXT"), ("step", "INT
 #: seconds on a large one.
 EVENT_INDEXES: tuple[tuple[str, str], ...] = (
     ("events_session_kind_seq", "events (session_id, kind, seq)"),
+    # usage.summary: only the usage rows (about one per turn), by time.  A
+    # partial index, so it costs a few hundred KB where an index on
+    # (kind, ts) would hold every event; without it the summary read the
+    # whole log (scale audit 2026-12-08).
+    ("events_usage_ts", "events (ts) WHERE kind = 'usage'"),
+    # Scheduler (job_runs lives in this file too, written by JobStore):
+    # job.runs newest first, and the start/tick lookups of unfinished and
+    # held runs, which scanned every run of every job.
+    ("job_runs_job_started", "job_runs (job_id, started_at)"),
+    ("job_runs_unfinished", "job_runs (scheduled_ts) WHERE finished_at IS NULL"),
+    ("job_runs_waiting", "job_runs (scheduled_ts) WHERE status = 'waiting_for_host'"),
+    # A parent's subagents (session close, delete cascade, lineage).
+    ("sessions_parent", "sessions (parent_session_id)"),
 )
 
 #: Session ids per statement in :meth:`Store.session_digests`.
 DIGEST_CHUNK = 200
 #: Stored rows read per step when looking back for a typed prompt.
 FALLBACK_BATCH = 64
+#: Events read and decoded per step by :meth:`Store.fold_events_sync`.
+EVENT_BATCH = 5000
 
 SQLITE_RETRY_ATTEMPTS = 5
 SQLITE_RETRY_INITIAL_DELAY = 0.05
@@ -160,6 +175,17 @@ def _turn_fields(row: Any) -> dict[str, Any]:
         out["step"] = row["step"]
     return out
 
+
+def _event_dict(row: Any) -> dict[str, Any]:
+    """One stored event row as the wire dict (payload decoded)."""
+    return {
+        "sessionId": row["session_id"],
+        "seq": row["seq"],
+        "kind": row["kind"],
+        "payload": json.loads(row["payload_json"]),
+        "ts": row["ts"],
+        **_turn_fields(row),
+    }
 
 
 #: SQL true for a ``message.user`` row a person typed (1.53.0): origin kind
@@ -230,11 +256,20 @@ class Store:
             self._create_indexes_locked()
 
     def _missing_indexes_locked(self) -> list[tuple[str, str]]:
-        present = {
-            str(row["name"])
-            for row in self._conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
-        }
-        return [(name, spec) for name, spec in EVENT_INDEXES if name not in present]
+        """Indexes of :data:`EVENT_INDEXES` not built yet, on tables that exist.
+
+        ``job_runs`` is created by :class:`JobStore`, after this store opens; its
+        indexes wait until the table is there.
+        """
+        rows = list(self._conn.execute(
+            "SELECT type, name FROM sqlite_master WHERE type IN ('index', 'table')"))
+        present = {str(row["name"]) for row in rows if row["type"] == "index"}
+        tables = {str(row["name"]) for row in rows if row["type"] == "table"}
+        return [
+            (name, spec)
+            for name, spec in EVENT_INDEXES
+            if name not in present and spec.split(" ", 1)[0] in tables
+        ]
 
     def _create_indexes_locked(self) -> list[str]:
         built = []
@@ -820,6 +855,23 @@ class Store:
         )
         return dict(rows[0]) if rows else None
 
+    async def created_times(self, session_ids: list[str]) -> dict[str, str]:
+        """``{sessionId: created_at}`` of the stored ones (their workspace folder's date)."""
+        ids = [str(item) for item in dict.fromkeys(session_ids)]
+
+        def read() -> dict[str, str]:
+            out: dict[str, str] = {}
+            for start in range(0, len(ids), DIGEST_CHUNK):
+                chunk = ids[start : start + DIGEST_CHUNK]
+                marks = ",".join("?" * len(chunk))
+                rows = self._query(
+                    f"SELECT id, created_at FROM sessions WHERE id IN ({marks})", tuple(chunk)
+                )
+                out.update({str(row["id"]): str(row["created_at"]) for row in rows})
+            return out
+
+        return await asyncio.to_thread(read) if ids else {}
+
     async def reopen_session(self, session_id: str) -> None:
         """Mark a persisted session live again without replacing its metadata."""
         await asyncio.to_thread(
@@ -915,23 +967,113 @@ class Store:
         """
         wanted = sorted(set(kinds))
         marks = ",".join("?" for _ in wanted)
-        rows = await asyncio.to_thread(
-            self._query,
-            f"SELECT * FROM events WHERE session_id = ? AND seq > ? AND kind IN ({marks}) "
-            "ORDER BY seq",
-            (session_id, after_seq, *wanted),
-        )
-        return [
-            {
-                "sessionId": row["session_id"],
-                "seq": row["seq"],
-                "kind": row["kind"],
-                "payload": json.loads(row["payload_json"]),
-                "ts": row["ts"],
-                **_turn_fields(row),
-            }
-            for row in rows
-        ]
+
+        def read() -> list[dict[str, Any]]:
+            # Decoded here, on the worker thread: a long session's tool rows
+            # took the event loop for most of a second (scale audit 2026-12-08).
+            rows = self._query(
+                f"SELECT * FROM events WHERE session_id = ? AND seq > ? AND kind IN ({marks}) "
+                "ORDER BY seq",
+                (session_id, after_seq, *wanted),
+            )
+            return [_event_dict(row) for row in rows]
+
+        return await asyncio.to_thread(read)
+
+    def fold_events_sync(
+        self,
+        session_id: str,
+        after_seq: int,
+        apply: Callable[[list[dict[str, Any]]], None],
+        *,
+        kinds: Iterable[str] | None = None,
+        batch: int | None = None,
+    ) -> int:
+        """Hand stored events after ``after_seq`` to ``apply``, :data:`EVENT_BATCH` at a time.
+
+        In seq order, optionally only ``kinds``; returns how many.  Only one
+        batch is decoded at once and the store lock is let go between batches,
+        so a session of 400 000 events neither sits in memory whole nor holds
+        other readers off.  Synchronous: call it on a worker thread.
+        """
+        batch = int(batch or EVENT_BATCH)
+        wanted = sorted(set(kinds)) if kinds is not None else None
+        kind_sql = f" AND kind IN ({','.join('?' for _ in wanted)})" if wanted else ""
+        seen = 0
+        after = int(after_seq)
+        while True:
+            rows = self._query(
+                f"SELECT * FROM events WHERE session_id = ? AND seq > ?{kind_sql}"
+                " ORDER BY seq LIMIT ?",
+                (session_id, after, *(wanted or ()), int(batch)),
+            )
+            if not rows:
+                return seen
+            apply([_event_dict(row) for row in rows])
+            seen += len(rows)
+            after = int(rows[-1]["seq"])
+            if len(rows) < batch:
+                return seen
+
+    def replay_sync(
+        self,
+        session_id: str,
+        after_seq: int,
+        *,
+        coalesce: bool = False,
+        open_turn: str | None = None,
+        limit: int | None = None,
+    ) -> tuple[list[dict[str, Any]], bool, int | None]:
+        """What ``session.resume`` replays: the events after ``after_seq``.
+
+        ``coalesce`` folds runs of fragments (:mod:`snowpea_core.session.replay`)
+        while the log is read a batch at a time, so only the folded result is
+        held.  ``limit`` keeps the newest ``limit`` events (counted after
+        folding) and reads the log backwards only as far as they reach, so a
+        400 000-event session costs what its last few thousand cost.
+
+        Returns ``(events, more, first_seq)``: ``more`` is true when events
+        after ``after_seq`` older than the replay were left out, and
+        ``first_seq`` is the lowest stored seq the replay covers (``None`` when
+        it is empty).  Synchronous: call it on a worker thread.
+        """
+        from snowpea_core.session.replay import Coalescer
+
+        if limit is None:
+            folder = Coalescer(open_turn=open_turn, fold=coalesce)
+            folded: list[tuple[dict[str, Any], int]] = []
+            self.fold_events_sync(
+                session_id, after_seq, lambda batch: folded.extend(folder.feed(batch))
+            )
+            folded.extend(folder.finish())
+            return [event for event, _ in folded], False, (folded[0][1] if folded else None)
+        limit = max(1, int(limit))
+        collected: list[dict[str, Any]] = []
+        before: int | None = None
+        step = max(2 * limit, 256)
+        while True:
+            rows = self._query(
+                "SELECT * FROM events WHERE session_id = ? AND seq > ?"
+                + (" AND seq < ?" if before is not None else "")
+                + " ORDER BY seq DESC LIMIT ?",
+                (session_id, int(after_seq), *((before,) if before is not None else ()), step),
+            )
+            collected = [_event_dict(row) for row in reversed(rows)] + collected
+            reached_start = len(rows) < step
+            folder = Coalescer(open_turn=open_turn, fold=coalesce)
+            folded = folder.feed(collected)
+            folded.extend(folder.finish())
+            # Only the oldest folded event can be part of a run that reaches
+            # further back; with more than ``limit`` of them it is never kept.
+            if len(folded) > limit or reached_start:
+                kept = folded[-limit:]
+                return (
+                    [event for event, _ in kept],
+                    len(folded) > limit,
+                    kept[0][1] if kept else None,
+                )
+            before = int(rows[-1]["seq"])
+            step *= 2
 
     async def copy_events(self, source_id: str, target_id: str, up_to_seq: int) -> int:
         """Copy ``source_id``'s events up to ``up_to_seq`` into ``target_id`` (M17 2c).
@@ -994,7 +1136,10 @@ class Store:
         each stored session's markers through the index; without it, one scan
         of the whole log (a 2 GB read on a long-used home).
         """
-        if session_id is None and not self._missing_indexes_locked():
+        kind_index = EVENT_INDEXES[0][0]
+        if session_id is None and all(
+            name != kind_index for name, _ in self._missing_indexes_locked()
+        ):
             found: dict[str, list[str]] = {}
             ids = [str(row["id"]) for row in self._conn.execute("SELECT id FROM sessions")]
             for sid in ids:

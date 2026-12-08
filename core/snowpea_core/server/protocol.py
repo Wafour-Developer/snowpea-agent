@@ -1164,6 +1164,17 @@ class SessionResumeParams(MachineScope):
             "from hundreds of thousands of events to a few thousand."
         ),
     )
+    limit: int | None = Field(
+        default=None,
+        ge=1,
+        le=100000,
+        description=(
+            "Capability resumeLimit: replay only the newest this many events after "
+            "afterSeq (counted after coalesce). The result's more is true when older "
+            "ones were left out; read them with session.events (afterSeq up to the "
+            "result's firstSeq). Omitted replays every event after afterSeq."
+        ),
+    )
     locale: str | None = Field(
         default=None,
         description=(
@@ -1240,6 +1251,21 @@ class SessionResumeResult(Payload):
     origin: SessionOrigin | None = Field(
         default=None,
         description="Who owns the session's approvals after this resume (1.26.0).",
+    )
+    more: bool = Field(
+        default=False,
+        description=(
+            "Capability resumeLimit: true when limit left out events after afterSeq "
+            "that are older than the ones replayed; always false without limit."
+        ),
+    )
+    firstSeq: int | None = Field(
+        default=None,
+        description=(
+            "Capability resumeLimit: the lowest stored seq the replay covers (a coalesced "
+            "event covers the seqs of the run it folds); null when nothing was replayed. "
+            "Older events are those with afterSeq < seq < firstSeq."
+        ),
     )
 
 
@@ -15036,6 +15062,9 @@ CAPABILITIES: list[str] = [
     "jarvisProjectExposure",
     # session.list {includeSubagents: false} leaves out subagent rows.
     "sessionListSubagents",
+    # session.resume {limit} replays only the newest events; SessionResumeResult
+    # more / firstSeq say what was left out (read it with session.events).
+    "resumeLimit",
 ]
 
 #: M19 capabilities (1.53.0) declared with the contract but not advertised in

@@ -320,7 +320,7 @@ async def job_delete_handler(
     takes them (rows, attachments, audio, workspace); a run still in progress
     is left alone.
     """
-    from snowpea_core.server.session_handlers import _purge_session_files
+    from snowpea_core.server.session_handlers import purge_sessions_files
 
     await _guard(conn, core, params.jobId, "delete")
     session_ids = await services(core).delete(params.jobId)
@@ -336,9 +336,12 @@ async def job_delete_handler(
             if live is not None:
                 await core.sessions.close(session_id)
             doomed.append(session_id)
+        created = await core.store.created_times(doomed)
         deleted = await core.store.delete_sessions(doomed)
+        await purge_sessions_files(
+            core, {sid: created.get(sid) for sid in doomed}, workspace=True
+        )
         for session_id in doomed:
-            _purge_session_files(core, session_id, workspace=True)
             await core.sessions.announce_sessions_changed("deleted", session_id)
     return JobDeleteResult(jobId=params.jobId, deletedSessions=deleted)
 

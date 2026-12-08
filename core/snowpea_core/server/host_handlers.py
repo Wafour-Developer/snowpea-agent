@@ -577,24 +577,31 @@ async def usage_summary_handler(
     """
     if core.store is None:
         return UsageSummaryResult(groupBy=params.groupBy)
-    totals: dict[str, list[int]] = {}
-    for row in await core.store.usage_events(params.since, params.until):
-        try:
-            payload = json.loads(row["payload_json"])
-        except (TypeError, ValueError):
-            continue
-        provider = payload.get("provider") or row.get("provider") or "unknown"
-        model = payload.get("model") or row.get("model") or "unknown"
-        key = {
-            "provider": provider,
-            "model": f"{provider}:{model}",
-            "session": str(row["session_id"]),
-            "day": str(row["ts"])[:10],
-        }[params.groupBy]
-        bucket = totals.setdefault(key, [0, 0, 0])
-        bucket[0] += int(payload.get("inputTokens") or 0)
-        bucket[1] += int(payload.get("outputTokens") or 0)
-        bucket[2] += 1
+    stored = await core.store.usage_events(params.since, params.until)
+
+    def add_up() -> dict[str, list[int]]:
+        # On a worker thread: a long-used home holds one usage row per turn.
+        totals: dict[str, list[int]] = {}
+        for row in stored:
+            try:
+                payload = json.loads(row["payload_json"])
+            except (TypeError, ValueError):
+                continue
+            provider = payload.get("provider") or row.get("provider") or "unknown"
+            model = payload.get("model") or row.get("model") or "unknown"
+            key = {
+                "provider": provider,
+                "model": f"{provider}:{model}",
+                "session": str(row["session_id"]),
+                "day": str(row["ts"])[:10],
+            }[params.groupBy]
+            bucket = totals.setdefault(key, [0, 0, 0])
+            bucket[0] += int(payload.get("inputTokens") or 0)
+            bucket[1] += int(payload.get("outputTokens") or 0)
+            bucket[2] += 1
+        return totals
+
+    totals = await asyncio.to_thread(add_up)
     rows = sorted(
         (
             UsageRow(key=key, inputTokens=i, outputTokens=o, calls=c)

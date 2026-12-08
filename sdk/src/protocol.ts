@@ -7526,6 +7526,8 @@ export interface SessionResumeParams {
   afterSeq?: number | null;
   /** Capability resumeCoalesce: each run of consecutive message.delta (or message.reasoning) events of one finished turn and step is replayed as one event of that kind whose text is the run's text joined (reasoning keeps the run's last chars) and whose seq and ts are the run's last. The running turn's events are replayed as stored. A long session's replay shrinks from hundreds of thousands of events to a few thousand. */
   coalesce?: boolean;
+  /** Capability resumeLimit: replay only the newest this many events after afterSeq (counted after coalesce). The result's more is true when older ones were left out; read them with session.events (afterSeq up to the result's firstSeq). Omitted replays every event after afterSeq. */
+  limit?: number | null;
   /** The client's UI language as a BCP 47 tag (1.7.0), as on session.create. Kept in memory only, so a client re-sends it after a daemon restart; omitted leaves the session's current locale. */
   locale?: string | null;
   /** Registered remote machine id (1.76.0, remoteMachines); omit for this computer. */
@@ -7565,10 +7567,14 @@ export interface SessionResumeResult {
     /** Turn the event happened in (1.44.0); null outside a turn and before 1.44. */
     turnId?: string | null;
   })[];
+  /** Capability resumeLimit: the lowest stored seq the replay covers (a coalesced event covers the seqs of the run it folds); null when nothing was replayed. Older events are those with afterSeq < seq < firstSeq. */
+  firstSeq?: number | null;
   /** The session's permission mode as restored, so a surface that resumes adopts it instead of keeping the mode it launched with. */
   mode?: "plan" | "accept" | "auto" | null;
   /** Model id in use. */
   model?: string | null;
+  /** Capability resumeLimit: true when limit left out events after afterSeq that are older than the ones replayed; always false without limit. */
+  more?: boolean;
   /** Who owns the session's approvals after this resume (1.26.0). */
   origin?: {
     /** The client's stable id from hello — only when it is the caller's own (mine); other clients' ids are not handed out. */

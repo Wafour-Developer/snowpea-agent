@@ -457,21 +457,26 @@ async def session_resume_handler(
         # (host-security-review). Only an unset origin is filled, in memory.
         if not session.origin_surface:
             session.origin_surface = conn.surface_id
-    stored = (
-        await core.store.events_after(session.id, params.afterSeq or 0)
-        if core.store is not None
-        else []
-    )
     open_turn = session.current_turn if session.turn_live else None
+    store = core.store
 
-    def replay() -> list[SessionEvent]:
-        # Off the event loop: a long session's replay is 200 000+ events.
-        from snowpea_core.session.replay import coalesce_events
+    def replay() -> tuple[list[SessionEvent], bool, int | None]:
+        # Off the event loop: a long session's replay is 200 000+ events.  The
+        # log is read and folded a batch at a time, and with ``limit`` only as
+        # far back as the newest events reach (scale audit 2026-12-08: a
+        # 410 000-event session took 1 GB and seconds to replay whole).
+        if store is None:
+            return [], False, None
+        events, more, first = store.replay_sync(
+            session.id,
+            params.afterSeq or 0,
+            coalesce=params.coalesce,
+            open_turn=open_turn,
+            limit=params.limit,
+        )
+        return [SessionEvent.model_validate(e) for e in events], more, first
 
-        events = coalesce_events(stored, open_turn=open_turn) if params.coalesce else stored
-        return [SessionEvent.model_validate(e) for e in events]
-
-    replayed = await asyncio.to_thread(replay)
+    replayed, more, first_seq = await asyncio.to_thread(replay)
     return SessionResumeResult(
         sessionId=session.id,
         mode=session.mode,
@@ -483,6 +488,8 @@ async def session_resume_handler(
         delegation=effective_delegation(core, session)[0],
         events=replayed,
         origin=origin_of(session, conn),
+        more=more,
+        firstSeq=first_seq,
     )
 
 
@@ -752,9 +759,11 @@ async def session_delete_saved_handler(
             or (params.workdir and row["workdir"] == params.workdir)
         )
     ]
+    created = {str(row["id"]): row.get("created_at") for row in stored}
     deleted = await core.store.delete_sessions(ids)
-    for session_id in ids:
-        _purge_session_files(core, session_id, workspace=params.deleteWorkspace)
+    await purge_sessions_files(
+        core, {sid: created.get(sid) for sid in ids}, workspace=params.deleteWorkspace
+    )
     if deleted:
         if params.sessionId:
             for session_id in ids:
@@ -781,7 +790,27 @@ async def session_delete_handler(
     return SessionDeleteOutcome(deleted=result.deleted)
 
 
-def _purge_session_files(core: Core, session_id: str, *, workspace: bool = True) -> None:
+async def purge_sessions_files(
+    core: Core, created: dict[str, str | None], *, workspace: bool = True
+) -> None:
+    """:func:`_purge_session_files` for each ``{sessionId: created_at}``, on a worker thread.
+
+    Folder removal is blocking I/O; a bulk delete of a thousand sessions held
+    the event loop for as long as it took.
+    """
+    if not created:
+        return
+
+    def purge() -> None:
+        for session_id, created_at in created.items():
+            _purge_session_files(core, session_id, workspace=workspace, created_at=created_at)
+
+    await asyncio.to_thread(purge)
+
+
+def _purge_session_files(
+    core: Core, session_id: str, *, workspace: bool = True, created_at: str | None = None
+) -> None:
     """Remove the on-disk bytes a deleted session owned.
 
     Deleting a session used to leave ``<home>/attachments/<id>/`` and
@@ -802,8 +831,17 @@ def _purge_session_files(core: Core, session_id: str, *, workspace: bool = True)
         log.warning("could not purge audio for %s", session_id, exc_info=True)
     if workspace:
         # The per-session workspace (1.7.0): REPL results, downloads, page
-        # text, artifacts.  Named <date>_<id>; the date is not stored here.
-        for folder in (core.paths.home / "sessions").glob(f"*_{session_id}"):
+        # text, artifacts.  Named <created_at date>_<id> (workspace_path), so
+        # it is found by name: globbing sessions/ for every deleted id listed
+        # the whole folder each time, 4 ms per id with 10,000 folders and
+        # seconds for a bulk delete (scale audit 2026-12-08).  Only a row
+        # without a usable creation time falls back to the listing.
+        root = core.paths.home / "sessions"
+        if created_at and len(created_at) >= 10:
+            folders = [root / f"{created_at[:10]}_{session_id}"]
+        else:
+            folders = list(root.glob(f"*_{session_id}"))
+        for folder in folders:
             if folder.is_dir() and folder.name.endswith(f"_{session_id}"):
                 shutil.rmtree(folder, ignore_errors=True)
     try:
