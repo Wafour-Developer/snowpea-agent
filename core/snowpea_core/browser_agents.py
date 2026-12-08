@@ -375,7 +375,7 @@ def launch_argv(exe: Path, role: str, profile: Path, client_id: str,
     return argv
 
 
-def launch_env(home: Path, nonce: str) -> dict[str, str]:
+def launch_env(home: Path, nonce: str, host_token: str | None = None) -> dict[str, str]:
     """What the browser starts with: a minimal environment, the home and the nonce.
 
     Review #3: the daemon token is not put in the environment (the host
@@ -389,6 +389,11 @@ def launch_env(home: Path, nonce: str) -> dict[str, str]:
     env = browser_module.probe_env()
     env["SNOWPEA_HOME"] = str(home)
     env["SNOWPEA_LAUNCH_NONCE"] = nonce
+    if host_token:
+        # P3 (browser team): the launch's own transport token.  It authenticates
+        # only this launch's role hello (hostRole + clientId + launchNonce), in
+        # place of daemon.json's token, and dies with the launch.
+        env["SNOWPEA_HOST_TOKEN"] = host_token
     return env
 
 
@@ -634,8 +639,9 @@ class AgentBrowserService:
         client_id = client_id_for(role, key)
         exe = Executable(check_executable(exe.path), exe.source, exe.version, exe.roles)
         nonce = browser_nonce.new_nonce()
+        host_token = browser_nonce.new_host_token()
         argv = launch_argv(exe.path, role, profile, client_id)
-        env = launch_env(home, nonce)
+        env = launch_env(home, nonce, host_token)
         kwargs: dict[str, Any] = {}
         if os.name != "nt":
             kwargs["start_new_session"] = True
@@ -656,7 +662,7 @@ class AgentBrowserService:
         inst.started_at = inst.last_used = self.clock()
         try:
             browser_nonce.record(home, nonce, role=role, pid=proc.pid, client_id=client_id,
-                                 profile_key=key)
+                                 profile_key=key, host_token=host_token)
         except Exception as exc:  # noqa: BLE001 - no record: the host could never be granted
             await self._kill(inst)
             self._report_launch(exe, ok=False)

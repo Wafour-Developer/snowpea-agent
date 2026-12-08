@@ -151,6 +151,47 @@ def _launch_live(core: Core, pid: int, role: str, me: Any) -> bool:
                and getattr(c, "host_role", None) == role for c in conns)
 
 
+def role_grant(core: Core, conn: Any, params: Any) -> Any:
+    """The launch record a browser hello's ``hostRole`` + ``launchNonce`` (+ clientId)
+    is granted, after every check, or ``None`` (M90 §7.3, review #3, P3 review).
+
+    Valid nonce of a live launch, for this clientId and exactly the claimed
+    role; the socket held by that process (where the OS shows it); and a
+    rotated-away launch nonce only while that launch has no live connection.
+    """
+    if getattr(params, "clientKind", None) != "browser":
+        return None
+    claimed = getattr(params, "hostRole", None) or "person"
+    nonce = getattr(params, "launchNonce", None)
+    if claimed == "person" or not nonce:
+        return None
+    from snowpea_core import browser_nonce
+
+    try:
+        granted = browser_nonce.verify(core.paths.home, nonce, client_id=params.clientId)
+    except Exception:  # noqa: BLE001 - a broken record grants nothing
+        log.warning("could not check a browser launch nonce", exc_info=True)
+        return None
+    if granted is None or granted.role != claimed:
+        return None
+    # Review #3: the socket must belong to that process (or a child of it)
+    # where the OS lets core see it (Linux); a nonce read by another process
+    # of the same user grants nothing there.
+    peer = browser_nonce.peer_in_tree(
+        granted.pid, getattr(conn, "peer_addr", None), getattr(conn, "sock_addr", None))
+    if peer is False:
+        log.warning("browser host %s: the launch nonce came from a process core did not "
+                    "launch", params.clientId)
+        return None
+    if granted.superseded and _launch_live(core, granted.pid, granted.role, conn):
+        # P3 review (Medium): the launch nonce was rotated away and that
+        # launch's host is connected: a replay, not a host restart.
+        log.warning("browser host %s: a rotated launch nonce was used again while its host "
+                    "is connected", params.clientId)
+        return None
+    return granted
+
+
 def adopt_hello(core: Core, conn: RpcConnection, params: Any) -> None:
     """Record a hello's client identity; re-bind that client's sessions; keep alive.
 
@@ -180,29 +221,9 @@ def adopt_hello(core: Core, conn: RpcConnection, params: Any) -> None:
         if claimed != "person" and nonce:
             from snowpea_core import browser_nonce
 
-            try:
-                granted = browser_nonce.verify(core.paths.home, nonce, client_id=params.clientId)
-            except Exception:  # noqa: BLE001 - a broken record grants nothing
-                log.warning("could not check a browser launch nonce", exc_info=True)
-                granted = None
-            if granted is not None and granted.role == claimed:
-                # Review #3: the socket must belong to that process (or a child
-                # of it) where the OS lets core see it (Linux); a nonce read
-                # by another process of the same user grants nothing there.
-                peer = browser_nonce.peer_in_tree(
-                    granted.pid, getattr(conn, "peer_addr", None),
-                    getattr(conn, "sock_addr", None))
-                if peer is False:
-                    log.warning("browser host %s: the launch nonce came from a process "
-                                "core did not launch", params.clientId)
-                    granted = None
-            if granted is not None and granted.superseded and _launch_live(
-                    core, granted.pid, granted.role, conn):
-                # P3 review (Medium): the launch nonce was rotated away and that
-                # launch's host is connected: a replay, not a host restart.
-                log.warning("browser host %s: a rotated launch nonce was used again while "
-                            "its host is connected", params.clientId)
-                granted = None
+            # The scoped-token hello already checked it (exactly once).
+            pre = conn.__dict__.pop("pre_grant", None)
+            granted = pre if pre is not None else role_grant(core, conn, params)
             if granted is not None and granted.role == claimed:
                 conn.host_role = granted.role
                 conn.browser_profile_key = granted.profile_key

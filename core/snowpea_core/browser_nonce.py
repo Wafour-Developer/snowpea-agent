@@ -59,6 +59,11 @@ def nonce_file(home: Path) -> Path:
     return Path(home) / "browser" / FILE_NAME
 
 
+def new_host_token() -> str:
+    """A launch's scoped transport token: 32 random bytes, url-safe."""
+    return secrets.token_urlsafe(32)
+
+
 def new_nonce() -> str:
     """32 random bytes, url-safe (43 characters; fits ``HelloParams.launchNonce``)."""
     return secrets.token_urlsafe(32)
@@ -185,16 +190,28 @@ class LaunchRecord:
     #: A launch nonce whose rotated successor was used (P3 review): grant it only
     #: while no connection of this launch is live (a host restart).
     superseded: bool = False
+    #: SHA-256 of the launch's scoped transport token (``None``: none was given).
+    token_sha: str | None = None
+
+    def token_matches(self, token: str | None) -> bool:
+        """``token`` is this launch's scoped transport token (constant time)."""
+        if not self.token_sha or not isinstance(token, str) or not token:
+            return False
+        return hmac.compare_digest(self.token_sha, _digest(token))
 
 
 def record(home: Path, nonce: str, *, role: str, pid: int, client_id: str | None = None,
            profile_key: str | None = None, previous: str | None = None,
+           host_token: str | None = None,
            start_of: Callable[[int], str | None] = process_start) -> None:
     """Remember ``nonce`` for the process ``pid`` core just launched with it.
 
     ``previous`` (P3 review, rotation): ``nonce`` succeeds that one, which stops
     working once ``nonce`` is used; an earlier unused successor of the same
     nonce is replaced (one at a time, so the file stays bounded).
+
+    ``host_token``: the launch's scoped transport token (``SNOWPEA_HOST_TOKEN``),
+    kept as its SHA-256 only; a successor carries its launch's token.
     """
     if role not in ROLES:
         raise ValueError(f"unknown host role {role!r}")
@@ -211,9 +228,14 @@ def record(home: Path, nonce: str, *, role: str, pid: int, client_id: str | None
         }
         if not previous:
             entry["launch"] = True
+        if host_token:
+            entry["tokenSha"] = _digest(host_token)
         if previous:
             prev = _digest(previous)
             entry["prev"] = prev
+            parent = records.get(prev)
+            if parent is not None and parent.get("tokenSha") and "tokenSha" not in entry:
+                entry["tokenSha"] = parent["tokenSha"]
             for key in [k for k, v in records.items() if v.get("prev") == prev]:
                 records.pop(key, None)
         records[_digest(nonce)] = entry
@@ -289,7 +311,9 @@ def verify(home: Path, nonce: str | None, *, client_id: str | None = None,
     if expected and client_id != expected:
         return None
     return LaunchRecord(role=str(rec["role"]), profile_key=rec.get("profileKey"),
-                        client_id=expected, pid=pid, superseded=bool(rec.get("superseded")))
+                        client_id=expected, pid=pid, superseded=bool(rec.get("superseded")),
+                        token_sha=rec.get("tokenSha") if isinstance(rec.get("tokenSha"), str)
+                        else None)
 
 
 # ---------------------------------------------------------------------------

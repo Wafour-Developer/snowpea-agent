@@ -142,6 +142,8 @@ def _advertised_capabilities() -> list[str]:
 
 async def hello_handler(conn: RpcConnection, params: HelloParams, core: Core) -> HelloResult:
     """``system.hello``: authenticate the socket and agree on the protocol."""
+    # A grant is only ever for the hello that checked it.
+    conn.__dict__.pop("pre_grant", None)
     if protocol_major(params.protocolVersion) != protocol_major(PROTOCOL_VERSION):
         raise RpcError(
             errors.PROTOCOL_INCOMPATIBLE,
@@ -154,7 +156,20 @@ async def hello_handler(conn: RpcConnection, params: HelloParams, core: Core) ->
         if capability is None or not capability(params.token):
             raise RpcError(errors.UNAUTHORIZED, "invalid token")
     elif not token_matches(core.token, params.token):
-        raise RpcError(errors.UNAUTHORIZED, "invalid token")
+        # P3 (browser team): a launched browser's own scoped token
+        # (SNOWPEA_HOST_TOKEN) authenticates ONLY the role hello of that launch:
+        # hostRole + clientId + launchNonce, every check of role_grant passed.
+        # Anything else with it (a person, a plain browser, another launch, a
+        # refused role) is unauthorized, before anything is set.
+        from snowpea_core.server.host_handlers import role_grant
+
+        granted = None
+        if not conn.authenticated and getattr(params, "hostRole", None) in ("jarvis", "agents"):
+            granted = role_grant(core, conn, params)
+        if granted is None or not granted.token_matches(params.token):
+            raise RpcError(errors.UNAUTHORIZED, "invalid token")
+        conn.pre_grant = granted
+        conn.scoped_token = True
     if params.clientId is not None:
         # m27 fix, M-2: "browser" is the alias for "whichever browser is
         # connected" in hostToolsFrom; a client named that matched every
