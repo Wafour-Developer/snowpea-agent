@@ -67,6 +67,8 @@ MAX_UNACKED = 2
 MAX_INPUT_PER_SEC = 40
 #: Wait for the browser's answer to one step answer (it has 15 s).
 ANSWER_TIMEOUT_SEC = 20.0
+#: The best-effort host.loginWall.check after every answer (the browser's window).
+ANSWER_CHECK_TIMEOUT = 5.0
 VIEW_START_TIMEOUT_SEC = 10.0
 #: The host's view defaults (browser team, final B6): fps, JPEG quality, width.
 VIEW_DEFAULTS = {"maxFps": 5, "quality": 60, "maxWidth": 1024}
@@ -450,14 +452,21 @@ class HandoffStore:
             await self.finish(step, "host_gone", tell_host=False)
             raise StepError("unavailable", "the browser that opened this step is gone",
                             "host_gone")
+        checked: dict[str, Any] = {}
         try:
             result = await conn.call("host.human.answer",
                                      {"stepId": step.host_step, "answer": answer},
                                      timeout=ANSWER_TIMEOUT_SEC)
+            checked = await self._close_window(conn, step)
         except TimeoutError as exc:
+            await self._close_window(conn, step)
             raise StepError("unavailable", "the browser did not answer in time",
                             "host_timeout") from exc
+        except asyncio.CancelledError:
+            await self._close_window(conn, step)
+            raise
         except Exception as exc:  # noqa: BLE001 - its error text names the reason only
+            await self._close_window(conn, step)
             text = str(exc)
             if getattr(exc, "code", None) in ("method_not_found", "not_implemented") or (
                     "method not found" in text.lower() or "unknown method" in text.lower()):
@@ -474,7 +483,28 @@ class HandoffStore:
             # The host ends an open view when it takes an answer (final B6); a
             # cancel closes the step, which stops the view itself.
             await self.stop_view(step.view, "answered", tell_host=False)
-        return result if isinstance(result, dict) else {}
+        out = dict(result) if isinstance(result, dict) else {}
+        if "wall" not in out and isinstance(checked.get("wall"), bool):
+            # The browser's answer said nothing of the wall: the check's does.
+            out["wall"] = checked["wall"]
+        return out
+
+    async def _close_window(self, conn: Any, step: Step) -> dict[str, Any]:
+        """The browser keeps the tab from model-visible reads from a
+        host.human.answer until the next host.loginWall.check (B9 window): one
+        follows every answer, success or not.  Best effort, at most
+        :data:`ANSWER_CHECK_TIMEOUT`; errors ignored."""
+        params: dict[str, Any] = {"sessionId": step.session_id}
+        if step.target_id:
+            params["targetId"] = step.target_id
+        try:
+            found = await asyncio.wait_for(
+                conn.call("host.loginWall.check", params, timeout=ANSWER_CHECK_TIMEOUT),
+                ANSWER_CHECK_TIMEOUT)
+        except Exception:  # noqa: BLE001 - best effort (a timeout too)
+            log.debug("the loginWall.check after a step answer was not answered")
+            return {}
+        return found if isinstance(found, dict) else {}
 
     def _after_answer(self, step: Step, result: dict[str, Any]) -> dict[str, Any]:
         state = str(result.get("state") or "waiting")
@@ -620,6 +650,7 @@ class HandoffStore:
                                     {"stepId": step.host_step,
                                      "answer": {"type": "cancel", "reason": outcome}},
                                     timeout=ANSWER_TIMEOUT_SEC)
+                await self._close_window(conn, step)
         state = {"resolved": "resolved", "cancelled": "cancelled",
                  "expired": "expired"}.get(outcome, "failed")
         step.state = state
