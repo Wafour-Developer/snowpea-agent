@@ -259,4 +259,28 @@ describe("/jarvis setup and /jarvis briefing", () => {
     expect(app.view()).toContain("alpha — on · 30 9 * * 1-5");
     app.done();
   });
+
+  it("/jarvis projects lists; expose calls jarvis.project.expose with the root", async () => {
+    const list = { projects: [{ name: "alpha", root: "/w/alpha", exposed: false, hiddenBy: "not_exposed" }] };
+    const client = fakeClient(["jarvis", "jarvisProjectExposure"], {
+      "jarvis.project.list": () => list,
+      "jarvis.project.expose": () => ({ project: {} }),
+    });
+    const app = await mount(client);
+    await submit(app, "/jarvis projects");
+    expect(app.view()).toContain("alpha — not exposed yet");
+    await submit(app, "/jarvis projects expose alpha");
+    const call = client.calls.find((c: any) => c.method === "jarvis.project.expose");
+    expect(call.params).toEqual({ root: "/w/alpha", exposed: true });
+    app.done();
+  });
+
+  it("/jarvis projects on an older core says so and calls nothing", async () => {
+    const client = fakeClient(["jarvis"]);
+    const app = await mount(client);
+    await submit(app, "/jarvis projects");
+    expect(client.calls.some((c: any) => c.method.startsWith("jarvis.project"))).toBe(false);
+    expect(app.view()).toContain("Project exposure needs a newer core");
+    app.done();
+  });
 });

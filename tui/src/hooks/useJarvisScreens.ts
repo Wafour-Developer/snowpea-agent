@@ -78,7 +78,7 @@ import {
   type WaitingItem,
 } from "../state/jarvis.js";
 import { parseExternalCommand, parseJarvisCommand } from "../slash/jarvis.js";
-import { briefingLines, hasOnboarding, hasProjectBriefings, onboardingLines, setupRequiresLine } from "../state/jarvis-setup.js";
+import { briefingLines, findProject, hasOnboarding, hasProjectExposure, projectLines, hasProjectBriefings, onboardingLines, setupRequiresLine } from "../state/jarvis-setup.js";
 import {
   SHARED_MARK,
   hasSessionSwitch,
@@ -720,6 +720,33 @@ export function useJarvisScreens(deps: ScreensDeps) {
               });
           }
           break;
+        case "projects": {
+          if (!hasProjectExposure(client.serverCapabilities?.())) {
+            note(setupRequiresLine("projects"));
+            break;
+          }
+          void client
+            .call("jarvis.project.list", {})
+            .then(async (result: any) => {
+              if (command.action === "list" || !command.target) {
+                note(projectLines(result?.projects).join("\n"));
+                return;
+              }
+              const found = findProject(result?.projects ?? [], command.target);
+              if (found === null || found === "ambiguous") {
+                note(found === null ? `no project "${command.target}" — /jarvis projects lists them` : `"${command.target}" matches several projects — use the full name`);
+                return;
+              }
+              const exposed = command.action === "expose";
+              await client.call("jarvis.project.expose", { root: found.root, exposed });
+              showToast(exposed ? `${found.name ?? found.root} is shown to Jarvis` : `${found.name ?? found.root} is hidden from Jarvis`);
+            })
+            .catch((error: unknown) => {
+              const code = rpcErrorFacts(error).code;
+              note(code === "jarvis_person_only" ? personOnlyLine(error) : `jarvis.project failed: ${errorText(error)}`);
+            });
+          break;
+        }
         case "briefing":
           if (!hasProjectBriefings(client.serverCapabilities?.())) {
             note(setupRequiresLine("briefing"));

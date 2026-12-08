@@ -32,10 +32,12 @@ export type JarvisCommand =
   | { kind: "setup"; mode: "restart" | "all" | "status" }
   /** The briefings, global and per project (M90 §6, `jarvisProjectBriefings`). */
   | { kind: "briefing" }
+  /** Project exposure (M90 §5.1a, `jarvisProjectExposure`): list, or show/hide one by name. */
+  | { kind: "projects"; action: "list" | "expose" | "hide"; target: string | null }
   | { kind: "invalid"; usage: string };
 
 export const JARVIS_USAGE =
-  "/jarvis [on|off|status|back|sessions|waiting|open <n>|dismiss [n|all]|handback [n]|takeover [n] [minutes]|share [on|off] [session]|setup [status|all]|briefing]";
+  "/jarvis [on|off|status|back|sessions|waiting|open <n>|dismiss [n|all]|handback [n]|takeover [n] [minutes]|share [on|off] [session]|setup [status|all]|briefing|projects [expose|hide <name>]]";
 
 export const JARVIS_ACTIONS: ReadonlyArray<{ action: string; summary: string }> = [
   { action: "on", summary: "Turn Jarvis mode on (beta): one session supervises the others." },
@@ -49,6 +51,7 @@ export const JARVIS_ACTIONS: ReadonlyArray<{ action: string; summary: string }> 
   { action: "handback", summary: "Give this session back to Jarvis now." },
   { action: "takeover", summary: "Take this session back from Jarvis: /jarvis takeover [minutes]." },
   { action: "setup", summary: "Run Jarvis setup again: /jarvis setup [status|all]." },
+  { action: "projects", summary: "List the projects Jarvis sees and hides: /jarvis projects [expose|hide <name>]." },
   { action: "briefing", summary: "Show the briefings, per project too." },
   { action: "share", summary: "Share this session with Jarvis or not: /jarvis share [on|off] (off by default)." },
 ];
@@ -82,6 +85,12 @@ export function parseJarvisCommand(line: string): JarvisCommand | null {
     case "setup": {
       if (rest.length === 0) return { kind: "setup", mode: "restart" };
       if (rest.length === 1 && (rest[0] === "status" || rest[0] === "all")) return { kind: "setup", mode: rest[0] };
+      return { kind: "invalid", usage: JARVIS_USAGE };
+    }
+    case "projects": {
+      if (rest.length === 0) return { kind: "projects", action: "list", target: null };
+      const [verb, ...name] = rest;
+      if ((verb === "expose" || verb === "hide") && name.length > 0) return { kind: "projects", action: verb, target: name.join(" ") };
       return { kind: "invalid", usage: JARVIS_USAGE };
     }
     case "briefing":

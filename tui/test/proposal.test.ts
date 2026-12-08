@@ -9,7 +9,7 @@ import {
   proposalOf,
   proposalView,
 } from "../src/state/proposal.js";
-import { briefingLines, hasOnboarding, hasProjectBriefings, onboardingLines } from "../src/state/jarvis-setup.js";
+import { briefingLines, findProject, hasProjectExposure, projectLines, hasOnboarding, hasProjectBriefings, onboardingLines } from "../src/state/jarvis-setup.js";
 import { parseJarvisCommand, jarvisSubCommands } from "../src/slash/jarvis.js";
 
 const NOW = Date.parse("2026-12-08T10:00:00Z");
@@ -176,5 +176,40 @@ describe("/jarvis setup and /jarvis briefing", () => {
     expect(lines).toContain("alpha — on · `30 9 * * 1-5`");
     expect(lines).toContain("beta — off, hidden from Jarvis · inside the global briefing");
     expect(briefingLines({ enabled: false, projects: [] }, NOW).join("\n")).toContain("No project has its own briefing.");
+  });
+});
+
+describe("/jarvis projects", () => {
+  const projects = [
+    { name: "alpha", root: "/w/alpha", exposed: true, exposedBy: "person" },
+    { name: "beta", root: "/w/beta", exposed: false, hiddenBy: "not_exposed", aliases: ["b"] },
+    { name: "betamax", root: "/w/betamax", exposed: false, hiddenBy: "project_settings" },
+    { name: "child", root: "/w/alpha/child", exposed: false, hiddenBy: "/w/hidden" },
+  ];
+
+  it("parses list, expose and hide", () => {
+    expect(parseJarvisCommand("/jarvis projects")).toEqual({ kind: "projects", action: "list", target: null });
+    expect(parseJarvisCommand("/jarvis projects expose my app")).toEqual({ kind: "projects", action: "expose", target: "my app" });
+    expect(parseJarvisCommand("/jarvis projects hide beta")).toEqual({ kind: "projects", action: "hide", target: "beta" });
+    expect(parseJarvisCommand("/jarvis projects expose")).toMatchObject({ kind: "invalid" });
+    expect(hasProjectExposure(["jarvisProjectExposure"])).toBe(true);
+    expect(hasProjectExposure(["jarvis"])).toBe(false);
+  });
+
+  it("lists exposed and hidden projects with the reason", () => {
+    const text = projectLines(projects).join("\n");
+    expect(text).toContain("Jarvis sees 1 project, 3 hidden.");
+    expect(text).toContain("+ alpha — /w/alpha");
+    expect(text).toContain("- beta — not exposed yet");
+    expect(text).toContain("- betamax — its own settings say jarvis.expose is false");
+    expect(text).toContain("- child — hidden by the project above it (/w/hidden)");
+  });
+
+  it("finds a project by name, alias or root; a shared prefix is ambiguous", () => {
+    expect((findProject(projects, "ALPHA") as any).root).toBe("/w/alpha");
+    expect((findProject(projects, "b") as any).root).toBe("/w/beta");
+    expect((findProject(projects, "/w/betamax") as any).name).toBe("betamax");
+    expect((findProject(projects, "bet") as any)).toBe("ambiguous");
+    expect(findProject(projects, "zzz")).toBeNull();
   });
 });

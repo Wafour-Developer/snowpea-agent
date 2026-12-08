@@ -15,8 +15,12 @@ export function hasProjectBriefings(capabilities: readonly string[] | undefined)
   return (capabilities ?? []).includes("jarvisProjectBriefings");
 }
 
-export function setupRequiresLine(feature: "setup" | "briefing"): string {
-  const what = feature === "setup" ? "Jarvis setup" : "Per-project briefings";
+export function hasProjectExposure(capabilities: readonly string[] | undefined): boolean {
+  return (capabilities ?? []).includes("jarvisProjectExposure");
+}
+
+export function setupRequiresLine(feature: "setup" | "briefing" | "projects"): string {
+  const what = feature === "setup" ? "Jarvis setup" : feature === "projects" ? "Project exposure" : "Per-project briefings";
   return `${what} needs a newer core — this daemon is older. Run /update.`;
 }
 
@@ -102,4 +106,47 @@ export function briefingLines(result: BriefingLike | null | undefined, now: numb
     if (project.instructions) lines.push(`      ${project.instructions.replace(/\s+/g, " ").slice(0, 120)}`);
   }
   return lines;
+}
+
+export interface ExposureProject {
+  name?: string;
+  root: string;
+  aliases?: string[];
+  exposed?: boolean;
+  exposedBy?: string | null;
+  hiddenBy?: string | null;
+}
+
+/** Why Jarvis does not see a project, in words. */
+export function hiddenReason(project: Pick<ExposureProject, "hiddenBy">): string {
+  const by = project.hiddenBy;
+  if (!by || by === "not_exposed") return "not exposed yet";
+  if (by === "project_settings") return "its own settings say jarvis.expose is false";
+  return `hidden by the project above it (${by})`;
+}
+
+/** Exposed and hidden projects with the reason each is hidden. */
+export function projectLines(projects: readonly ExposureProject[] | undefined): string[] {
+  const list = projects ?? [];
+  if (list.length === 0) return ["No projects known."];
+  const shown = list.filter((p) => p.exposed === true);
+  const hidden = list.filter((p) => p.exposed !== true);
+  const lines = [`Jarvis sees ${shown.length} project${shown.length === 1 ? "" : "s"}, ${hidden.length} hidden.`];
+  for (const p of shown) lines.push(`  + ${p.name ?? p.root} — ${p.root}${p.exposedBy === "migration" ? " (kept from before)" : ""}`);
+  for (const p of hidden) lines.push(`  - ${p.name ?? p.root} — ${hiddenReason(p)}`);
+  lines.push("/jarvis projects expose|hide <name> changes one.");
+  return lines;
+}
+
+/** The project a name, alias or root points at: exact first, then a single prefix match. */
+export function findProject(projects: readonly ExposureProject[], target: string): ExposureProject | "ambiguous" | null {
+  const wanted = target.trim().toLowerCase();
+  const exact = projects.filter(
+    (p) => p.root === target.trim() || (p.name ?? "").toLowerCase() === wanted || (p.aliases ?? []).some((a) => a.toLowerCase() === wanted),
+  );
+  if (exact.length === 1) return exact[0]!;
+  if (exact.length > 1) return "ambiguous";
+  const prefix = projects.filter((p) => (p.name ?? "").toLowerCase().startsWith(wanted));
+  if (prefix.length === 1) return prefix[0]!;
+  return prefix.length > 1 ? "ambiguous" : null;
 }
