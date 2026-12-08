@@ -514,6 +514,55 @@ def _result(output: str, **meta: Any) -> ToolResult:
     return ToolResult(ok=True, output=output, meta=meta or None)
 
 
+def _request_of(core: Any, name: str, args: dict[str, Any]) -> Any:
+    request_id = str(args.get("requestId") or "").strip()
+    if not request_id:
+        return None
+    if name == "approval_decide":
+        return core.approvals.get(request_id)
+    if name == "question_answer":
+        return core.questions.get(request_id)
+    return None
+
+
+def taint_targets(ctx: ToolContext, name: str, args: dict[str, Any]) -> list[str]:
+    """The sessions an agent action of ``name`` aims at (M90 §18.11.3)."""
+    from snowpea_core.jarvis import taint
+
+    if name not in taint.AGENT_ACTIONS:
+        return []
+    request = _request_of(ctx.core, name, args)
+    if request is not None:
+        return [str(getattr(request, "sessionId", "") or "")]
+    if name.startswith("terminal_"):
+        return [str(args.get("id") or args.get("sessionId") or "")]
+    return [str(args.get("sessionId") or "")]
+
+
+async def taint_refused(ctx: ToolContext, name: str, args: dict[str, Any], why: str) -> None:
+    """A refusal for a tainted turn: ledgered; a request Jarvis was to answer goes to
+    the person (§18.11.3: "each refused, ledgered")."""
+    from snowpea_core.jarvis import taint
+
+    service = getattr(ctx.core, "jarvis", None)
+    if service is None:
+        return
+    request = _request_of(ctx.core, name, args)
+    session_id = (str(getattr(request, "sessionId", "") or "") if request is not None
+                  else str(args.get("sessionId") or "") or None)
+    if request is not None:
+        kind = "approval" if name == "approval_decide" else "question"
+        with contextlib.suppress(Exception):
+            await service.change_route(kind, request.requestId, "person", "tainted")
+    taint_now = taint.of_turn(ctx.session)
+    with contextlib.suppress(Exception):
+        service.record_decision(
+            kind="escalate", decided_by="auto", session_id=session_id or None,
+            request_id=getattr(request, "requestId", None), tool=name,
+            summary=f"refused Jarvis's {name}: its turn read untrusted content",
+            reason=f"tainted: {taint_now.describe()}"[:300], importance="normal")
+
+
 def _tool(
     name: str,
     description: str,
@@ -523,10 +572,25 @@ def _tool(
     tag: str = "read",
 ) -> Tool:
     async def guarded(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+        from snowpea_core.jarvis import taint
+
+        args = dict(args or {})
+        # M90 §18.11.3 (L13): a turn that read untrusted content answers and
+        # instructs no agent and widens nothing — held here, for every tool.
+        why = taint.refusal(ctx.session, name, taint_targets(ctx, name, args),
+                            variant=str(args.get("mode") or "") or None)
+        if why is not None:
+            await taint_refused(ctx, name, args, why)
+            return ToolResult(ok=False, error=why)
         try:
-            return await run(ctx, dict(args or {}))
+            result = await run(ctx, args)
         except Refused as exc:
             return ToolResult(ok=False, error=str(exc))
+        if isinstance(result, ToolResult) and result.output:
+            # What the tool put in front of the model (agent output, an MCP
+            # result) taints the rest of this turn.
+            taint.note_text(ctx.session, result.output)
+        return result
 
     return Tool(
         name=name,

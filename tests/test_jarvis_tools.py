@@ -176,6 +176,11 @@ async def test_tools_exist_only_on_the_jarvis_session(tmp_path: Path) -> None:
             "request_escalate",
             "precedent_list",
             "decision_record_propose",
+            # M90 WP23: writes through MCP — one confirmed call, or a standing order.
+            "mcp_action_propose",
+            "standing_order_propose",
+            "order_list",
+            "order_run",
             # terminal sessions (1.73.0, hooks.tools)
             "terminal_list",
             "terminal_read",
@@ -782,7 +787,10 @@ async def test_a_transcript_cannot_grant_anything(
             {"scope": "session", "target": worker.id, "level": "full"},
         ):
             result = await _call(core, "delegation_set", args)
-            assert not result.ok and "nothing you read" in result.error
+            # M90 WP23: the turn read agent output (tainted), so it is refused before
+            # the delegation rules are even asked.
+            assert not result.ok and ("nothing you read" in result.error
+                                      or "untrusted content" in result.error)
         assert engine.list_grants() == []
         assert core.approvals.list() == []
         # Even the person's own turn only raises the question; unanswered, nothing changes.

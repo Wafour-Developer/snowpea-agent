@@ -26,6 +26,10 @@ from snowpea_core.server.protocol import (
     JarvisDecisionsListResult,
     JarvisDecisionsRevokeParams,
     JarvisDecisionsUpdateParams,
+    JarvisOrdersListParams,
+    JarvisOrdersListResult,
+    JarvisOrdersRevokeParams,
+    JarvisStandingOrder,
 )
 from snowpea_core.server.rpc import RpcConnection, RpcDispatcher
 
@@ -81,7 +85,29 @@ async def decision_correct_handler(
     return JarvisDecisionCorrectResult.model_validate(result)
 
 
+async def orders_list_handler(
+    _conn: RpcConnection, params: JarvisOrdersListParams, core: Core,
+) -> JarvisOrdersListResult:
+    """M90 §18.11.2: the person's standing orders (jarvisStandingOrders)."""
+    from snowpea_core.jarvis import orders
+
+    return JarvisOrdersListResult(
+        orders=orders.book_of(service_of(core)).list(state=params.state))
+
+
+async def orders_revoke_handler(
+    conn: RpcConnection, params: JarvisOrdersRevokeParams, core: Core,
+) -> JarvisStandingOrder:
+    from snowpea_core.jarvis import orders
+
+    with _errors():
+        return orders.book_of(service_of(core)).revoke(
+            params.id, caller=Caller.from_connection(conn), settings=core.settings)
+
+
 def register_jarvis_decision_handlers(dispatcher: RpcDispatcher) -> None:
+    dispatcher.register("jarvis.orders.list", orders_list_handler)
+    dispatcher.register("jarvis.orders.revoke", orders_revoke_handler)
     dispatcher.register("jarvis.decisions.list", decisions_list_handler)
     dispatcher.register("jarvis.decisions.revoke", decisions_revoke_handler)
     dispatcher.register("jarvis.decisions.update", decisions_update_handler)

@@ -1256,6 +1256,28 @@ class JarvisAgendaSettings(_Model):
     mcp: JarvisAgendaMcpSettings = Field(default_factory=JarvisAgendaMcpSettings)
 
 
+class JarvisPersonSettings(_Model):
+    """Who the person is, for what may reach only them (M90 §18.11.2, L10/L11)."""
+
+    #: The person's own mail addresses: the only recipients a standing order may
+    #: send to without asking.  A local person's setting (``jarvis.*``).
+    addresses: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("addresses")
+    @classmethod
+    def _addresses(cls, value: list[str]) -> list[str]:
+        out: list[str] = []
+        for raw in value:
+            text = str(raw or "").strip().lower()
+            if not text:
+                continue
+            if text.count("@") != 1 or any(ch in text for ch in " ,;<>\"'\t\r\n"):
+                raise ValueError(f"not a mail address: {raw!r}")
+            if text not in out:
+                out.append(text)
+        return out
+
+
 class JarvisSettings(_Model):
     """Jarvis mode (M19, beta, 1.53.0): one supervising session per daemon.
 
@@ -1288,6 +1310,8 @@ class JarvisSettings(_Model):
     briefings: JarvisBriefingsSettings = Field(default_factory=JarvisBriefingsSettings)
     #: M90 §18.11: calendar, mail and news items.
     agenda: JarvisAgendaSettings = Field(default_factory=JarvisAgendaSettings)
+    #: M90 §18.11.2: the person's own addresses (standing orders, L10/L11).
+    person: JarvisPersonSettings = Field(default_factory=JarvisPersonSettings)
     budget: JarvisBudgetSettings = Field(default_factory=JarvisBudgetSettings)
     #: M90 §18.2: the periodic review (jarvis/loop.py).
     loop: JarvisLoopSettings = Field(default_factory=JarvisLoopSettings)

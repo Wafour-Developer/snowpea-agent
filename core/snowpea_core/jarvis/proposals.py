@@ -459,6 +459,13 @@ class ProposalDesk:
         spec = KINDS.get(kind)
         if spec is None:
             raise ProposalRefused(f"no proposal kind {kind!r}")
+        from snowpea_core.jarvis import taint
+
+        # M90 §18.11.3 (L13): after reading untrusted content, only a draft whose
+        # exact call the person sees (mcp_action) may still be proposed.
+        tainted_why = taint.refusal(session, f"proposal:{kind}")
+        if tainted_why is not None:
+            raise ProposalRefused(tainted_why)
         human = bool(person_turn) and person_turn not in self._exempted
         if not human and not bool(getattr(getattr(self._settings.jarvis, "proposals", None),
                                           "proactive", True)):

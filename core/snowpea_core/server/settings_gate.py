@@ -968,6 +968,8 @@ REMOTE_LOGIN_ALLOWED: frozenset[str] = REMOTE_LOGIN_METHODS | frozenset({
     # correcting Jarvis's answers only take authority away (§18.9).
     "jarvis.decisions.list", "jarvis.decisions.revoke", "jarvis.decisions.update",
     "jarvis.decision.correct",
+    # M90 WP23: standing orders — list and revoke only take authority away.
+    "jarvis.orders.list", "jarvis.orders.revoke",
 })
 
 #: Security review 8: what a remote web login may no longer call at all — a

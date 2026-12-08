@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import ValidationError
 
+from snowpea_core.jarvis import taint, watch_spec, watches
 from snowpea_core.jarvis import tools as jt
-from snowpea_core.jarvis import watch_spec, watches
 from snowpea_core.jarvis.agenda import AgendaError
 from snowpea_core.server.protocol import (
     AgendaItem,
@@ -26,6 +26,12 @@ if TYPE_CHECKING:
 
 class _AddParams(JarvisAgendaCreateParams):
     source: Literal["jarvis", "loop", "request"] = "jarvis"
+    #: M90 §18.11.2: a narrower tool profile than the server's choice (never wider).
+    tools: str | None = None
+
+
+class _UpdateParams(JarvisAgendaUpdateParams):
+    tools: str | None = None
 
 
 class _ListParams(JarvisAgendaListParams):
@@ -34,7 +40,7 @@ class _ListParams(JarvisAgendaListParams):
 
 def _item_result(item: AgendaItem) -> ToolResult:
     return jt._result(
-        jt.fence("agenda", item.model_dump_json(exclude_none=True)),
+        jt.fence(taint.agenda_source([item]), item.model_dump_json(exclude_none=True)),
         item=item.model_dump(mode="json"),
     )
 
@@ -46,10 +52,12 @@ async def agenda_list(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         return _item_result(service.agenda.get(params.id, actor="jarvis"))
     filters = JarvisAgendaListParams.model_validate(params.model_dump(exclude={"id"}))
     items = service.agenda.list(filters, actor="jarvis")
-    fields = {"id", "title", "kind", "action", "project", "status", "dueAt", "nextCheckAt"}
+    fields = {"id", "title", "kind", "action", "project", "status", "dueAt", "nextCheckAt",
+              "tools", "actionable"}
     summary = [item.model_dump(mode="json", include=fields) for item in items]
-    return jt._result(jt.fence("agenda", json.dumps(summary, ensure_ascii=False)),
-                      items=summary)
+    # Titles of mail, calendar, news and MCP items are other people's words (§18.11.3).
+    return jt._result(jt.fence(taint.agenda_source(items),
+                               json.dumps(summary, ensure_ascii=False)), items=summary)
 
 
 async def agenda_add(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
@@ -60,7 +68,11 @@ async def agenda_add(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         raise jt.Refused(
             f"{probe.server}/{probe.tool} is not tagged read in mcp.permissions; only read "
             "tools can be probed, and only the person tags a tool read")
-    item = service.agenda.create(params, actor="jarvis", source=params.source)
+    # §18.11.3: an item Jarvis makes after reading untrusted content cannot act.
+    item = service.agenda.create(
+        JarvisAgendaCreateParams.model_validate(params.model_dump(exclude={"source", "tools"})),
+        actor="jarvis", source=params.source, tainted=taint.tainted(ctx.session),
+        tools=params.tools)
     await service.agenda_changed(item)
     result = _item_result(item)
     if probe is None or probe.server in watches.confirmed_servers(service):
@@ -91,7 +103,14 @@ def _probe_of(watch: dict[str, Any] | None) -> watch_spec.ProbeWatch | None:
 
 async def agenda_update(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     service = jt._service(ctx)
-    item = service.agenda.update(JarvisAgendaUpdateParams.model_validate(args), actor="jarvis")
+    params = _UpdateParams.model_validate(args)
+    item = None
+    if params.tools is not None:
+        item = service.agenda.narrow_tools(params.id, params.tools, actor="jarvis")
+    rest = JarvisAgendaUpdateParams.model_validate(params.model_dump(exclude={"tools"},
+                                                                     exclude_unset=True))
+    if rest.model_dump(exclude_unset=True, exclude={"id"}) or item is None:
+        item = service.agenda.update(rest, actor="jarvis")
     await service.agenda_changed(item)
     return _item_result(item)
 
@@ -141,9 +160,11 @@ def factory(_service: JarvisService) -> list[Tool]:
         ),
         _tool(
             "Record a check or update status, dueAt or nextCheckAt. For a person's item, only "
-            "add a note or change nextCheckAt.", JarvisAgendaUpdateParams, agenda_update,
+            "add a note or change nextCheckAt. tools narrows the item's tool profile "
+            "(fewer servers, or none); it never widens.", _UpdateParams, agenda_update,
             write=True,
-            include=frozenset({"id", "status", "dueAt", "nextCheckAt", "note", "ledgerIds"}),
+            include=frozenset({"id", "status", "dueAt", "nextCheckAt", "note", "ledgerIds",
+                               "tools"}),
         ),
         _tool(
             "Mark an agenda item done and record the outcome.", JarvisAgendaCloseParams,

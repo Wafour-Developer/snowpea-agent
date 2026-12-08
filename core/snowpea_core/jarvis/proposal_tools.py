@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from snowpea_core.jarvis import briefing_proposals, connect, proposals
+from snowpea_core.jarvis import action_tools, briefing_proposals, connect, proposals
 from snowpea_core.jarvis import tools as jt
 from snowpea_core.jarvis import watches as _watches  # noqa: F401 - registers mcp_probe
 from snowpea_core.jarvis.proposals import Draft, ProposalKindSpec, ProposalRefused, Rendered
@@ -256,6 +256,8 @@ def factory(service: JarvisService) -> list[Tool]:
         ),
         # M90 WP4: project_expose_request (jarvis/exposure.py).
         *_exposure_tools(),
+        # M90 WP23: mcp_action proposals and standing orders (jarvis/action_tools.py).
+        *action_tools.tools(),
     ]
 
 

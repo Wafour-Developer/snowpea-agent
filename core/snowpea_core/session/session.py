@@ -164,6 +164,14 @@ class Session:
     #: M90 WP1 review #8: turns that background notices (``session.notice``,
     #: a Jarvis wake folded into a running turn) joined: not the person's alone.
     noticed_turns: set[str] = field(default_factory=set)
+    #: M90 §18.11.3 (L13): turns that read untrusted content — a mail, calendar
+    #: or news digest, an MCP result, a worker report or another agent's output
+    #: (``jarvis/taint.py``).  Such a turn answers and instructs no agent and
+    #: widens nothing; the vault refuses credentials in it.
+    tainted_turns: set[str] = field(default_factory=set)
+    #: ``turn id -> {"content": [sources], "agents": [session ids]}`` beside
+    #: :attr:`tainted_turns` (what the turn read), trimmed with it.
+    taint_detail: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     #: M90 §18.4: queued or running turns with tools off (a Jarvis status turn,
     #: ``agent.loop.start_turn(no_tools=True)``); dropped when the turn ends.
     no_tools_turns: set[str] = field(default_factory=set)

@@ -250,6 +250,11 @@ PERSON_METHODS: dict[str, bool] = {
     "jarvis.decisions.revoke": False,
     "jarvis.decisions.update": False,
     "jarvis.decision.correct": False,
+    # M90 WP23: standing orders — listed and revoked from any person surface (a
+    # remote web login too: revoking only takes authority away). Nothing here
+    # makes one; that is a person confirming a standing_order proposal.
+    "jarvis.orders.list": False,
+    "jarvis.orders.revoke": False,
     # 1.56.0: a session's Jarvis switch — a person's, a remote web login too
     # (per-session state that grants nothing by itself); never Jarvis, a
     # browser, a connector or an in-process caller.

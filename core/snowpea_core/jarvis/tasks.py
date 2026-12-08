@@ -112,11 +112,14 @@ async def run_worker(
     system_prompt: str | None = None,
     context: dict[str, Any] | None = None,
     timeout: float = WORKER_TIMEOUT_SEC,
+    session_tools: dict[str, Any] | None = None,
 ) -> WorkerResult:
     """Run ``prompt`` once in a fresh unattended session; the session is closed after.
 
     ``tools`` given means the isolated shape: exactly those tools and nothing
     else (``exclusive_tools``).  ``None`` is an ordinary worker.
+    ``session_tools`` (M90 §18.11.2): tools only this worker holds, laid over
+    the registry under the same names — a standing order's guarded tools.
     """
     from snowpea_core.agent import loop as agent_loop
 
@@ -134,6 +137,8 @@ async def run_worker(
         caller=ModeCaller.internal("jarvis-task-worker"),
     )
     session.unattended = True
+    if session_tools:
+        session.session_tools = dict(session_tools)
     if isolated:
         session.allowed_tools = set(tools or [])
         session.exclusive_tools = True
@@ -329,7 +334,18 @@ async def run_job(
         from snowpea_core.jarvis import agenda_sync
 
         return await agenda_sync.run_sync(core, job, context)
-    if kind in ("mail", "calendar"):
+    if kind == "order":
+        # M90 §18.11.2: a job a standing order serves; the order's guard checks
+        # every write, and the order must name this job.
+        from snowpea_core.jarvis import orders
+
+        order_id = str(data.get("orderId") or "")
+        order = orders.book_of(service).get(order_id)
+        if order is None or order.jobId != job.id:
+            return ("error", f"{title}: no standing order serves this job", None)
+        result = await orders.run_order_worker(core, service, order_id, prompt=job.task,
+                                               title=title, job_id=job.id)
+    elif kind in ("mail", "calendar"):
         tools = [str(t) for t in data.get("tools") or []]
         result = await run_isolated(
             core,

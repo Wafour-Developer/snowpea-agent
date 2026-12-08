@@ -243,7 +243,7 @@ PLAIN: dict[str, str] = {
         "loop.quietHours.timezone loop.quietTicksBeforeBackoff loop.waitingNudgeMinutes "
         "messenger.allowGrants messenger.route model notify.inApp notify.messenger "
         "notify.os proactive.decided proactive.error proactive.finished proactive.needsYou "
-        "onboarding.remindDays proposals.proactive quietMinutes stallMinutes"
+        "onboarding.remindDays person.addresses proposals.proactive quietMinutes stallMinutes"
     ),
     "lsp": "autoInstall disabled enable enabled idleTimeoutSec",
     "mcp": "enabled permissions.*",

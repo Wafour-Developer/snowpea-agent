@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 
-from snowpea_core.jarvis import watch_spec
+from snowpea_core.jarvis import tool_profiles, watch_spec
 from snowpea_core.jarvis.clock import Clock, iso, parse_iso
 from snowpea_core.server.protocol import (
     AgendaActor,
@@ -38,6 +38,8 @@ WATCH_LIMIT = 4000
 CLOSED = ("done", "dropped")
 JARVIS_SOURCES = ("jarvis", "loop", "request")
 JARVIS_UPDATES = frozenset({"status", "dueAt", "nextCheckAt"})
+#: Kept for older callers; :func:`snowpea_core.jarvis.tool_profiles.choose` decides
+#: from the kind and the action (M90 §18.11.2).
 TOOL_PROFILES = {"calendar": "read:calendar", "mail": "read:mail", "news": "search"}
 #: Sources only Jarvis itself may use through its tools (§18.3).
 JARVIS_OWN_SOURCES = "('jarvis', 'loop', 'request')"
@@ -282,14 +284,36 @@ class AgendaStore:
     def create(
         self, params: JarvisAgendaCreateParams, *, actor: AgendaActor,
         source: AgendaSource | None = None, ref: str | None = None,
+        tainted: bool = False, tools: str | None = None,
     ) -> AgendaItem:
-        """``ref`` is the server's own dedupe key (the todo import); never on the wire."""
+        """``ref`` is the server's own dedupe key (the todo import); never on the wire.
+
+        ``tainted`` (M90 §18.11.3): Jarvis creates it in a turn that read untrusted
+        content, so it is ``actionable: false``.  ``tools``: a narrower profile
+        than the one the server chooses (§18.11.2; never a wider one).
+        """
         source = actor if source is None else source
         if actor == "jarvis" and source not in JARVIS_SOURCES:
             raise AgendaError("Jarvis cannot create agenda items with that source")
         if source == "request" and not (params.sessionId or "").strip():
             raise AgendaError("request items require a sessionId")
         fields = params.model_dump(exclude={"note", "ledgerIds", "source"})
+        if actor == "jarvis" and tainted:
+            if fields["action"] not in DERIVED_ACTIONS:
+                raise AgendaError(
+                    "this turn read untrusted content (mail, calendar, news, MCP results, "
+                    "worker reports or agent output), so an item made now cannot act: it "
+                    "may only be remind, report, follow_up, ask_person, digest or prepare")
+            fields["actionable"] = False
+        if not fields["actionable"] and fields["action"] not in DERIVED_ACTIONS:
+            raise AgendaError("an item that cannot act cannot be ask_agent, run, propose, "
+                              "watch or person_task")
+        profile = tool_profiles.choose(fields["kind"], fields["action"], fields.get("watch"))
+        if tools is not None:
+            try:
+                profile = tool_profiles.narrow(profile, tools)
+            except tool_profiles.ProfileError as exc:
+                raise AgendaError(str(exc)) from exc
         with self._transaction(write=True) as db:
             now = self.clock.now()
             self._normalize(fields, now, actor)
@@ -299,7 +323,7 @@ class AgendaStore:
                 raise AgendaError("unknown or ambiguous agenda project")
             item = AgendaItem(
                 **fields, id=f"ag-{uuid.uuid4().hex}", source=source, paused=paused,
-                tools=TOOL_PROFILES.get(params.kind, "none"),
+                tools=profile,
                 createdAt=iso(now), editedAt=iso(now), createdBy=actor, editedBy=actor,
             )
             if actor == "jarvis":
@@ -458,7 +482,7 @@ class AgendaStore:
                 item = AgendaItem(
                     **fields, id=f"ag-{uuid.uuid4().hex}", kind=kind, action=action,
                     source=source, paused=not self._exposed(fields["project"]),
-                    tools=TOOL_PROFILES.get(kind, "none"), actionable=not derived,
+                    tools=tool_profiles.choose(kind, action, watch), actionable=not derived,
                     createdAt=iso(now), editedAt=iso(now), createdBy="jarvis", editedBy="jarvis",
                 )
                 self._save(db, item, "create", note, [])
@@ -531,6 +555,23 @@ class AgendaStore:
     def update(self, params: JarvisAgendaUpdateParams, *, actor: AgendaActor) -> AgendaItem:
         return self._edit(params, actor, "update")
 
+    def narrow_tools(self, item_id: str, tools: str, *, actor: AgendaActor) -> AgendaItem:
+        """M90 §18.11.2: a narrower tool profile for an item (never a wider one)."""
+        with self._transaction(write=True) as db:
+            before = self._get(db, item_id, actor)
+            try:
+                profile = tool_profiles.narrow(before.tools, tools)
+            except tool_profiles.ProfileError as exc:
+                raise AgendaError(str(exc)) from exc
+            if profile == before.tools:
+                return before
+            now = self.clock.now()
+            values = before.model_dump()
+            values.update(tools=profile, editedAt=iso(now), editedBy=actor)
+            after = AgendaItem.model_validate(values)
+            self._save(db, after, "update", f"tools narrowed to {profile}", [])
+            return after
+
     def close(self, params: JarvisAgendaCloseParams, *, actor: AgendaActor) -> AgendaItem:
         patch = JarvisAgendaUpdateParams(id=params.id, status="done", note=params.outcome)
         return self._edit(patch, actor, "close")
@@ -556,8 +597,17 @@ class AgendaStore:
             values.update(changes, editedAt=iso(now), editedBy=actor)
             if "project" in changes:
                 values["paused"] = not self._exposed(values["project"])
-            if "kind" in changes:
-                values["tools"] = TOOL_PROFILES.get(values["kind"], "none")
+            if actor == "person" and not values.get("actionable", True) \
+                    and values["action"] not in DERIVED_ACTIONS and "actionable" not in changes:
+                # §18.11.3: the person (and only the person) turns a non-acting
+                # item into one that acts.
+                values["actionable"] = True
+            if not values.get("actionable", True) and values["action"] not in DERIVED_ACTIONS:
+                raise AgendaError("an item that cannot act cannot be ask_agent, run, propose, "
+                                  "watch or person_task")
+            if {"kind", "action", "watch"} & changes.keys():
+                values["tools"] = tool_profiles.choose(values["kind"], values["action"],
+                                                       values.get("watch"))
             try:
                 after = AgendaItem.model_validate(values)
             except ValidationError as exc:

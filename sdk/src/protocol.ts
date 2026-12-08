@@ -441,7 +441,7 @@ export interface ApprovalListResult {
       /** The proposal's id (jarvis.proposal.list), 'pp-…'. */
       id: string;
       /** What the proposal changes. */
-      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "mcp_probe" | "decision_record";
+      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "mcp_probe" | "decision_record" | "mcp_action" | "standing_order";
       /** Server-written facts: what changes, where. */
       lines?: string[];
       /** Only a person at this machine confirms it (an app, the TUI or the local web page): a remote web login and a messenger may decline or press 'later' only (jarvis_person_only, details.reason 'local_only'). */
@@ -617,7 +617,7 @@ export interface ApprovalRequestParams {
     /** The proposal's id (jarvis.proposal.list), 'pp-…'. */
     id: string;
     /** What the proposal changes. */
-    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "mcp_probe" | "decision_record";
+    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "mcp_probe" | "decision_record" | "mcp_action" | "standing_order";
     /** Server-written facts: what changes, where. */
     lines?: string[];
     /** Only a person at this machine confirms it (an app, the TUI or the local web page): a remote web login and a messenger may decline or press 'later' only (jarvis_person_only, details.reason 'local_only'). */
@@ -4278,6 +4278,129 @@ export interface JarvisOnboardingSetResult {
   }>;
 }
 
+/** `jarvis.orders.list` params. The person's standing orders: what a worker may call without asking, within argument constraints, a daily cap and an expiry. People only, a remote web login too (jarvisStandingOrders). */
+export interface JarvisOrdersListParams {
+  /** Only orders in this state. */
+  state?: "active" | "revoked" | null;
+}
+
+/** `jarvis.orders.list` result. */
+export interface JarvisOrdersListResult {
+  /** Newest first. */
+  orders?: ({
+    /** Argument name -> what it may be. Arguments not named are refused. */
+    constraints: Record<string, {
+      /** Exactly this JSON value. */
+      equals?: unknown;
+      /** A string at most this long. */
+      maxLength?: number | null;
+      /** One of these JSON values. */
+      oneOf?: unknown[] | null;
+      /** The value (a string, or a list of strings; comma-separated addresses too) is only addresses in jarvis.person.addresses (the person's own). */
+      personAddresses?: boolean | null;
+      /** A string starting with this. */
+      prefix?: string | null;
+    }>;
+    createdAt: string;
+    /** Calls allowed per UTC day. */
+    dailyCap: number;
+    expired?: boolean;
+    /** UTC ISO; at most 180 days (default 90). */
+    expiresAt: string;
+    /** 'so-…'. */
+    id: string;
+    /** The agenda item it serves. */
+    itemId?: string | null;
+    /** The scheduler job it serves. */
+    jobId?: string | null;
+    lastUsedAt?: string | null;
+    /** The MCP server whose tools it covers. */
+    server: string;
+    /** Where a decision record came from: always a person's own act. */
+    source: {
+      /** UTC ISO time it was created. */
+      at: string;
+      /** The person's surface that created it. */
+      by: string;
+      /** proposal: the person's human-turn message (turn) id. */
+      messageRef?: string | null;
+      proposalId?: string | null;
+      requestId?: string | null;
+      /** answer: a relayed request answered with 'remember'; proposal: a confirmed decision_record proposal quoting the person's message. */
+      type: "answer" | "proposal";
+    };
+    state?: "active" | "revoked";
+    stateAt?: string | null;
+    stateBy?: string | null;
+    /** The person's words the order was made from. */
+    statement: string;
+    /** The tool names on that server (not prefixed). */
+    tools: string[];
+    uses?: number;
+    usesToday?: number;
+  })[];
+}
+
+/** `jarvis.orders.revoke` params. End a standing order now; its calls go back to the person. People only, a remote web login too (it only takes authority away; jarvisStandingOrders). */
+export interface JarvisOrdersRevokeParams {
+  /** The standing order ('so-…'). */
+  id: string;
+}
+
+/** `jarvis.orders.revoke` result. */
+export interface JarvisOrdersRevokeResult {
+  /** Argument name -> what it may be. Arguments not named are refused. */
+  constraints: Record<string, {
+    /** Exactly this JSON value. */
+    equals?: unknown;
+    /** A string at most this long. */
+    maxLength?: number | null;
+    /** One of these JSON values. */
+    oneOf?: unknown[] | null;
+    /** The value (a string, or a list of strings; comma-separated addresses too) is only addresses in jarvis.person.addresses (the person's own). */
+    personAddresses?: boolean | null;
+    /** A string starting with this. */
+    prefix?: string | null;
+  }>;
+  createdAt: string;
+  /** Calls allowed per UTC day. */
+  dailyCap: number;
+  expired?: boolean;
+  /** UTC ISO; at most 180 days (default 90). */
+  expiresAt: string;
+  /** 'so-…'. */
+  id: string;
+  /** The agenda item it serves. */
+  itemId?: string | null;
+  /** The scheduler job it serves. */
+  jobId?: string | null;
+  lastUsedAt?: string | null;
+  /** The MCP server whose tools it covers. */
+  server: string;
+  /** Where a decision record came from: always a person's own act. */
+  source: {
+    /** UTC ISO time it was created. */
+    at: string;
+    /** The person's surface that created it. */
+    by: string;
+    /** proposal: the person's human-turn message (turn) id. */
+    messageRef?: string | null;
+    proposalId?: string | null;
+    requestId?: string | null;
+    /** answer: a relayed request answered with 'remember'; proposal: a confirmed decision_record proposal quoting the person's message. */
+    type: "answer" | "proposal";
+  };
+  state?: "active" | "revoked";
+  stateAt?: string | null;
+  stateBy?: string | null;
+  /** The person's words the order was made from. */
+  statement: string;
+  /** The tool names on that server (not prefixed). */
+  tools: string[];
+  uses?: number;
+  usesToday?: number;
+}
+
 /** `jarvis.overview` params. Jarvis mode (1.53.0, WP3): one row per supervised session, snowpea and external. Since 1.56.0 (jarvisSessionSwitch) only sessions whose Jarvis switch is on; hiddenCount says how many are not shared. */
 export interface JarvisOverviewParams {
   /** Include external CLI sessions. */
@@ -4559,7 +4682,7 @@ export interface JarvisProposalListResult {
     /** 'pp-…'; ApprovalProposal.id. */
     id: string;
     /** What it changes. */
-    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "mcp_probe" | "decision_record";
+    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "mcp_probe" | "decision_record" | "mcp_action" | "standing_order";
     /** Made outside the person's own turn (a wake): the proactive rate limits apply. */
     proactive?: boolean;
     /** The approval request carrying the card while it is open. */
@@ -12687,7 +12810,7 @@ export interface ApprovalPendingPayload {
       /** The proposal's id (jarvis.proposal.list), 'pp-…'. */
       id: string;
       /** What the proposal changes. */
-      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "mcp_probe" | "decision_record";
+      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "mcp_probe" | "decision_record" | "mcp_action" | "standing_order";
       /** Server-written facts: what changes, where. */
       lines?: string[];
       /** Only a person at this machine confirms it (an app, the TUI or the local web page): a remote web login and a messenger may decline or press 'later' only (jarvis_person_only, details.reason 'local_only'). */
@@ -13323,6 +13446,14 @@ export interface JarvisOnboardingChangedPayload {
   };
 }
 
+/** `jarvis.orders.changed` notification payload. */
+export interface JarvisOrdersChangedPayload {
+  /** person, worker (a call) or system. */
+  by: string;
+  id: string;
+  operation: "created" | "used" | "revoked" | "refused";
+}
+
 /** `jarvis.project.changed` notification payload. */
 export interface JarvisProjectChangedPayload {
   /** The project as it is now. */
@@ -13367,7 +13498,7 @@ export interface JarvisProposalChangedPayload {
     /** 'pp-…'; ApprovalProposal.id. */
     id: string;
     /** What it changes. */
-    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "mcp_probe" | "decision_record";
+    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "mcp_probe" | "decision_record" | "mcp_action" | "standing_order";
     /** Made outside the person's own turn (a wake): the proactive rate limits apply. */
     proactive?: boolean;
     /** The approval request carrying the card while it is open. */
@@ -15064,6 +15195,8 @@ export interface MethodMap {
   "jarvis.onboarding.get": { params: JarvisOnboardingGetParams; result: JarvisOnboardingGetResult };
   "jarvis.onboarding.restart": { params: JarvisOnboardingRestartParams; result: JarvisOnboardingRestartResult };
   "jarvis.onboarding.set": { params: JarvisOnboardingSetParams; result: JarvisOnboardingSetResult };
+  "jarvis.orders.list": { params: JarvisOrdersListParams; result: JarvisOrdersListResult };
+  "jarvis.orders.revoke": { params: JarvisOrdersRevokeParams; result: JarvisOrdersRevokeResult };
   "jarvis.overview": { params: JarvisOverviewParams; result: JarvisOverviewResult };
   "jarvis.project.alias": { params: JarvisProjectAliasParams; result: JarvisProjectAliasResult };
   "jarvis.project.expose": { params: JarvisProjectExposeParams; result: JarvisProjectExposeResult };
@@ -15360,6 +15493,8 @@ export type ClientMethod =
   | "jarvis.onboarding.get"
   | "jarvis.onboarding.restart"
   | "jarvis.onboarding.set"
+  | "jarvis.orders.list"
+  | "jarvis.orders.revoke"
   | "jarvis.overview"
   | "jarvis.project.alias"
   | "jarvis.project.expose"
@@ -15585,6 +15720,7 @@ export interface EventMap {
   "jarvis.loop.report": JarvisLoopReportPayload;
   "jarvis.loop.tick": JarvisLoopTickPayload;
   "jarvis.onboarding.changed": JarvisOnboardingChangedPayload;
+  "jarvis.orders.changed": JarvisOrdersChangedPayload;
   "jarvis.project.changed": JarvisProjectChangedPayload;
   "jarvis.proposal.changed": JarvisProposalChangedPayload;
   "jarvis.session.changed": JarvisSessionChangedPayload;
@@ -15641,6 +15777,7 @@ export const EVENT_NAMES: readonly EventName[] = [
   "jarvis.loop.report",
   "jarvis.loop.tick",
   "jarvis.onboarding.changed",
+  "jarvis.orders.changed",
   "jarvis.project.changed",
   "jarvis.proposal.changed",
   "jarvis.session.changed",

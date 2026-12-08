@@ -1142,6 +1142,7 @@ def render_wake(
     reason: str,
 ) -> str:
     """The ``[system]`` message of a review wake; everything agents wrote is fenced."""
+    from snowpea_core.jarvis import taint
     from snowpea_core.jarvis.tools import fence
 
     open_count, _ = service.agenda.counts()
@@ -1154,12 +1155,15 @@ def render_wake(
         parts.append(f"hidden projects: {review.hidden} (not shown; nothing about them is yours)")
     if review.due:
         parts.append(f"Due agenda items ({len(review.due)} of {open_count} open):")
-        parts.append(fence("agenda", _agenda_block(service, review.due, DUE_SHOWN)))
+        # M90 §18.11.3: mail, calendar, news and MCP items carry other people's words.
+        parts.append(fence(taint.agenda_source(review.due[:DUE_SHOWN]),
+                           _agenda_block(service, review.due, DUE_SHOWN)))
     else:
         parts.append(f"No agenda item is due ({open_count} open).")
     if review.person_changed:
         parts.append("Agenda items the person (or a sync) changed since the last review:")
-        parts.append(fence("agenda", _agenda_block(service, review.person_changed, DUE_SHOWN)))
+        parts.append(fence(taint.agenda_source(review.person_changed[:DUE_SHOWN]),
+                           _agenda_block(service, review.person_changed, DUE_SHOWN)))
     signals = [t.text for t in triggers if t.kind in ("error", "stall")]
     if signals:
         parts.append("Errors and stalls in sessions you do not run for the person:")

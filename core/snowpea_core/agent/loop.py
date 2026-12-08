@@ -2114,6 +2114,13 @@ async def _flush_notices(session: Session, core: Core | None = None) -> int:
     if not session.pending_notices:
         return 0
     lines = _bounded_notice_lines(session.pending_notices)
+    if session.current_turn and any("<untrusted" in str(n) for n in session.pending_notices):
+        # M90 §18.11.3: a digest, a worker report or agent output folded into
+        # this turn taints it (jarvis/taint.py reads the server's own fences).
+        from snowpea_core.jarvis import taint
+
+        taint.note_text(session, "\n".join(map(str, session.pending_notices)),
+                        session.current_turn)
     session.pending_notices.clear()
     noticed = getattr(session, "noticed_turns", None)
     if noticed is not None and session.current_turn:
@@ -4212,6 +4219,12 @@ async def _run_started_call(
     if call.name == "shell" and repeated is None and not was_interrupted:
         # A heredoc, tee or sed -i is an edit like patch: diagnostics, verify gate.
         result = await shell_writes.annotate(ctx, dict(call.arguments), result, shell_started)
+    if getattr(session, "role", None) == "jarvis":
+        # M90 §18.11.3: web results, and any fenced digest Jarvis reads back
+        # (a report in its folder), taint the rest of this turn.
+        from snowpea_core.jarvis import taint
+
+        taint.after_call(session, turn_id, call.name, result)
     if repeated is None:
         try:
             if result.ok and result.path:

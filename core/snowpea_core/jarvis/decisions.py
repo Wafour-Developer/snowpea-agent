@@ -89,6 +89,26 @@ CREATE TABLE IF NOT EXISTS records (
 );
 CREATE INDEX IF NOT EXISTS records_kind ON records (kind, state);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS orders (
+    id TEXT PRIMARY KEY,
+    statement TEXT NOT NULL,
+    source TEXT NOT NULL,
+    server TEXT NOT NULL,
+    tools TEXT NOT NULL,
+    constraints TEXT NOT NULL,
+    item_id TEXT,
+    job_id TEXT,
+    daily_cap INTEGER NOT NULL,
+    uses INTEGER NOT NULL DEFAULT 0,
+    uses_day TEXT,
+    uses_today INTEGER NOT NULL DEFAULT 0,
+    last_used_at TEXT,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'active',
+    state_at TEXT,
+    state_by TEXT
+);
 """
 SCHEMA_VERSION = "1"
 

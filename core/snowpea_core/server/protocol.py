@@ -2697,6 +2697,11 @@ ProposalKind = Literal[
     # M90 §18.6 (jarvisPrecedents): "from now on, X" — a decision record that
     # quotes the person's own message; the person confirms it with one press.
     "decision_record",
+    # M90 §18.11.2 (jarvisStandingOrders): one exact MCP call the person confirms
+    # (the server runs exactly those arguments), and a standing order quoting the
+    # person's own message.
+    "mcp_action",
+    "standing_order",
 ]
 
 #: Where a decision record (precedent) applies (M90 §18.6, jarvisPrecedents).
@@ -10297,6 +10302,76 @@ class JarvisDecisionCorrectedNotification(Payload):
     precedentId: str | None = None
 
 
+class JarvisOrderConstraint(Payload):
+    """What one argument of a standing order's call may be (M90 §18.11.2).  Every
+    argument a call carries needs a constraint; an argument with none is outside the
+    order.  The fields set are all checked."""
+
+    personAddresses: bool | None = Field(
+        default=None,
+        description=(
+            "The value (a string, or a list of strings; comma-separated addresses too) "
+            "is only addresses in jarvis.person.addresses (the person's own)."
+        ),
+    )
+    equals: Any = Field(default=None, description="Exactly this JSON value.")
+    oneOf: list[Any] | None = Field(default=None, description="One of these JSON values.")
+    prefix: str | None = Field(default=None, description="A string starting with this.")
+    maxLength: int | None = Field(default=None, ge=0, description="A string at most this long.")
+
+
+class JarvisStandingOrder(Payload):
+    """A standing order (M90 §18.11.2, capability jarvisStandingOrders): the person
+    lets a worker make calls of one MCP server's write tools without asking each time,
+    inside argument constraints, at most dailyCap a day, until it expires.  Kept in
+    $SNOWPEA_HOME/jarvis/decisions.db under the tamper guard.  Made only by a person
+    confirming a standing_order proposal that quotes their own message; in this
+    release it may only target the person themselves (L11)."""
+
+    id: str = Field(description="'so-…'.")
+    statement: str = Field(description="The person's words the order was made from.")
+    source: JarvisPrecedentSource
+    server: str = Field(description="The MCP server whose tools it covers.")
+    tools: list[str] = Field(description="The tool names on that server (not prefixed).")
+    constraints: dict[str, JarvisOrderConstraint] = Field(
+        description="Argument name -> what it may be. Arguments not named are refused."
+    )
+    itemId: str | None = Field(default=None, description="The agenda item it serves.")
+    jobId: str | None = Field(default=None, description="The scheduler job it serves.")
+    dailyCap: int = Field(description="Calls allowed per UTC day.")
+    usesToday: int = 0
+    uses: int = 0
+    lastUsedAt: str | None = None
+    createdAt: str
+    expiresAt: str = Field(description="UTC ISO; at most 180 days (default 90).")
+    expired: bool = False
+    state: Literal["active", "revoked"] = "active"
+    stateAt: str | None = None
+    stateBy: str | None = None
+
+
+class JarvisOrdersListParams(Payload):
+    state: Literal["active", "revoked"] | None = Field(
+        default=None, description="Only orders in this state."
+    )
+
+
+class JarvisOrdersListResult(Payload):
+    orders: list[JarvisStandingOrder] = Field(default_factory=list, description="Newest first.")
+
+
+class JarvisOrdersRevokeParams(Payload):
+    id: str = Field(description="The standing order ('so-…').")
+
+
+class JarvisOrdersChangedNotification(Payload):
+    """A standing order changed (M90 §18.11.2). Fetch it with jarvis.orders.list."""
+
+    id: str
+    operation: Literal["created", "used", "revoked", "refused"]
+    by: str = Field(description="person, worker (a call) or system.")
+
+
 JarvisScope = Literal["global", "project", "session"]
 
 
@@ -14898,6 +14973,21 @@ METHODS: dict[str, RpcMethod] = {
             "only (jarvisPrecedents).",
         ),
         _m(
+            "jarvis.orders.list",
+            JarvisOrdersListParams,
+            JarvisOrdersListResult,
+            "The person's standing orders: what a worker may call without asking, within "
+            "argument constraints, a daily cap and an expiry. People only, a remote web "
+            "login too (jarvisStandingOrders).",
+        ),
+        _m(
+            "jarvis.orders.revoke",
+            JarvisOrdersRevokeParams,
+            JarvisStandingOrder,
+            "End a standing order now; its calls go back to the person. People only, a "
+            "remote web login too (it only takes authority away; jarvisStandingOrders).",
+        ),
+        _m(
             "jarvis.delegation.list",
             JarvisDelegationListParams,
             JarvisDelegationListResult,
@@ -15534,6 +15624,8 @@ EVENTS: dict[str, type[BaseModel]] = {
     # M90 §18.6-18.7 (jarvisPrecedents).
     "jarvis.decisions.changed": JarvisDecisionsChangedNotification,
     "jarvis.decision.corrected": JarvisDecisionCorrectedNotification,
+    # M90 §18.11.2 (jarvisStandingOrders).
+    "jarvis.orders.changed": JarvisOrdersChangedNotification,
     "jarvis.escalation.dismissed": JarvisEscalationsDismissedNotification,
     "jarvis.access": JarvisAccessNotification,
     # 1.56.0: a session's Jarvis switch changed (jarvisSessionSwitch).
@@ -15660,6 +15752,10 @@ CAPABILITIES: list[str] = [
     # remember, *.jarvisRecommendation, JarvisDecision.precedentId/why/correctable/
     # correction, the decision_record proposal — M90 §18.5-18.7 (WP19).
     "jarvisPrecedents",
+    # jarvis.orders.list/revoke, jarvis.orders.changed, the mcp_action and
+    # standing_order proposals, tool profiles, actionable:false enforcement and
+    # tainted turns — M90 §18.11.2-18.11.3 (WP23).
+    "jarvisStandingOrders",
     # jarvis.status/enable/disable/overview, jarvis.project.*, jarvis.state,
     # jarvis.escalations.*, jarvis.escalation.dismissed, jarvis.access,
     # SessionSummary.role/jarvis — M19 WP3/WP4 (Jarvis service and tools).
@@ -16088,6 +16184,9 @@ IMPLEMENTED_METHODS: frozenset[str] = frozenset(
         "jarvis.decisions.revoke",
         "jarvis.decisions.update",
         "jarvis.decision.correct",
+        # M90 §18.11.2 (capability jarvisStandingOrders)
+        "jarvis.orders.list",
+        "jarvis.orders.revoke",
         # M19 WP5 (1.53.0): the external.* family, answered by the common layer
         # (external_unavailable until an adapter for the CLI is registered).
         "external.clis",

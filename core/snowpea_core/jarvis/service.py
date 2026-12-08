@@ -764,16 +764,35 @@ class JarvisService:
         if session is None:
             return None
         task = getattr(session, "turn_task", None)
-        if task is not None and not task.done():
+        busy = task is not None and not task.done()
+        if busy and not self._own_wake(session, text, asks=listener is not None):
             session.pending_notices.append(text)
             from snowpea_core.session.notices import schedule_persist
 
             schedule_persist(self.core, session)
             return False
-        from snowpea_core.agent import loop as agent_loop
-
         if listener is not None:
             self.core.hub.subscribe(listener, session.id)
+        turn_id = self._start_wake(session, text, who=who, queue=busy)
+        if listener is not None:
+            listener.turn_id = turn_id
+        return True
+
+    @staticmethod
+    def _own_wake(session: Any, text: str, *, asks: bool) -> bool:
+        """M90 §18.11.3: this wake must be a turn of its own, not a notice to the
+        running one.  A digest or worker report never joins a turn that may be
+        answering agents, and a wake carrying agent requests never joins a turn
+        that read untrusted content (it could not answer them there)."""
+        from snowpea_core.jarvis import taint
+
+        return taint.text_taints(text) or (asks and taint.tainted(session))
+
+    def _start_wake(self, session: Any, text: str, *, who: Any, queue: bool) -> str:
+        """Start (or queue behind the running turn) one wake turn; marks its taint."""
+        from snowpea_core.agent import loop as agent_loop
+        from snowpea_core.jarvis import taint
+
         turn_id = agent_loop.start_turn(
             self.core,
             session,
@@ -784,10 +803,10 @@ class JarvisService:
             origin_kind=WAKE_ORIGIN_KIND,
             show_prompt=True,
             who=who if who is not None else JARVIS_OWN,
+            when_busy="queue" if queue else None,
         )
-        if listener is not None:
-            listener.turn_id = turn_id
-        return True
+        taint.note_text(session, text, turn_id)
+        return turn_id
 
     async def wake_for_reply(self, text: str, *, timeout: float,
                              who: Any = None) -> tuple[bool | None, str]:
@@ -801,22 +820,17 @@ class JarvisService:
         if session is None:
             return None, ""
         task = getattr(session, "turn_task", None)
-        if task is not None and not task.done():
+        busy = task is not None and not task.done()
+        if busy and not self._own_wake(session, text, asks=False):
             session.pending_notices.append(text)
             from snowpea_core.session.notices import schedule_persist
 
             schedule_persist(self.core, session)
             return False, ""
-        from snowpea_core.agent import loop as agent_loop
-
         listener = _TurnReply()
         self.core.hub.subscribe(listener, session.id)
         try:
-            listener.turn_id = agent_loop.start_turn(
-                self.core, session, text, unattended=True, initiator="system",
-                reason=WAKE_REASON, origin_kind=WAKE_ORIGIN_KIND, show_prompt=True,
-                who=who if who is not None else JARVIS_OWN,
-            )
+            listener.turn_id = self._start_wake(session, text, who=who, queue=busy)
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(listener.done.wait(), timeout)
         finally:
