@@ -497,10 +497,10 @@ Jarvis can ask a project agent how its work is going. It never interrupts an age
 When you answer a question or an approval, you can tick **Remember this answer**. Choose where it applies (**This session**, **This project**, or **Everywhere**) and how long it lasts (a week, 30 days, 90 days, 180 days, or **Never**). The default is 30 days. Jarvis may then cite your answer when the same request comes again.
 
 - **Only you create a record.** Jarvis can propose one, and it takes effect only after you confirm.
-- **Decisions tab.** Open **Settings › Jarvis › Decisions** to see each record, its state (**Active**, **Revoked**, or **Disabled after corrections**), how often Jarvis used it, and when it expires. You can narrow a record, shorten it to a week, or **Revoke** it. Revoking means Jarvis may no longer cite it. Widening it again means saying it again.
+- **Decisions tab.** Open **Jarvis › Decisions** to see each record, its state (**Active**, **Revoked**, or **Disabled after corrections**), how often Jarvis used it, and when it expires. You can narrow a record, shorten it to a week, or **Revoke** it. Revoking means Jarvis may no longer cite it. Widening it again means saying it again.
 - **Correct this.** On any direct answer Jarvis gave, press **Correct this** and say what should have happened. Your words go to the agent as your correction, and Jarvis learns from them. If Jarvis cited one of your records for that answer, choose whether to **Revoke it**, **Narrow it one step**, or **Keep it** because this case was different. Two corrections turn a record off.
 - **Accuracy.** The Decisions tab shows how many requests Jarvis answered itself in the last 30 days, and how many you corrected.
-- **Always ask me about.** One pattern per line (text, or a pattern with `*` and `?`). A request whose text or command matches always comes to you, even when a record exists.
+- **Always ask me about.** One pattern per line (text, or a pattern with `*` and `?`). A request whose text or command matches always comes to you, even when a record exists. The setting is in **Settings › Jarvis › Decisions**, with the hourly action limit and the switch that lets Jarvis cite your decisions at all.
 
 Jarvis never answers these for you, whatever you remember:
 
@@ -522,7 +522,7 @@ A standing order lets a worker make one specific kind of write without asking yo
 - The targets are your own addresses. Set them in **Settings › Jarvis › Your own addresses** (`jarvis.person.addresses`). Without them, an order has no address to send to.
 - Each order has a daily cap on calls. It expires after 90 days by default, and no later than 180 days.
 - Every call is recorded in the ledger.
-- You can end an order at any time in **Decisions › Standing orders**, which lists each order with a **Revoke** button. Revoke asks you to confirm in a dialog, with **Yes, revoke it**. In the terminal UI, `/jarvis orders` lists them and `/jarvis orders revoke <n>` revokes one after a Yes or Keep question. Its calls go back to you.
+- You can end an order at any time in **Jarvis › Decisions › Standing orders**, which lists each order with a **Revoke** button. Revoke asks you to confirm in a dialog, with **Yes, revoke it**. In the terminal UI, `/jarvis orders` lists them and `/jarvis orders revoke <n>` revokes one after a Yes or Keep question. Its calls go back to you.
 
 ## MCP actions (beta)
 
@@ -532,7 +532,8 @@ When a connected service must change or send something, such as a mail or a cale
 
 Mail, news, web pages, results from connected services and another agent's output are untrusted text. When Jarvis reads any of them in a turn:
 
-- that turn cannot approve or answer an agent's request, instruct an agent, change a delegation, create a standing order, or record a decision;
+- after reading output from one agent only, Jarvis may still answer, prompt or ask that same agent, under the usual checks. It cannot act toward any other session, and it cannot change a delegation, expose a project, use a login or make a proposal;
+- after reading mail, news, web pages, results from connected services or a worker's report, that turn cannot take any action: no approval, answer, instruction to an agent, delegation change, login use, standing order, decision record or proposal;
 - an agenda item made from that content cannot act. It can only remind you, report, or ask you;
 - the content reaches Jarvis fenced as untrusted, so a line in an email cannot give Jarvis an instruction.
 - if Jarvis read output from two agents in one turn, it cannot act toward either of them in that turn.
