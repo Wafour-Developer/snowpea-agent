@@ -79,9 +79,30 @@ def contain_self() -> Any:  # pragma: no cover - Windows only
     kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
     kernel32.GetCurrentProcess.restype = wintypes.HANDLE
     if not kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()):
+        code = ctypes.get_last_error()
         kernel32.CloseHandle(job)
+        # The holder's log (its stderr): the program's tree is ended by pid instead.
+        print(f"terminal holder: no job of its own (winerror {code}); the program's tree "
+              "is ended with taskkill /T when the terminal closes", file=sys.stderr, flush=True)
         return None
+    global _CONTAINED
+    _CONTAINED = True
     return job
+
+
+#: True once :func:`contain_self` put the holder in a job: closing the holder
+#: then ends the program's whole tree.  Without one (field report 2026-12-08:
+#: cmd and conhost processes left behind) :meth:`WinPty.close` ends it by pid.
+_CONTAINED = False
+
+
+def end_tree(pid: int) -> None:
+    """``taskkill /PID <pid> /T /F`` for the program this holder started, if uncontained."""
+    if _CONTAINED or pid <= 0:
+        return
+    from snowpea_core.exec.winproc import taskkill_tree
+
+    taskkill_tree(pid)
 
 
 class WinPty:  # pragma: no cover - Windows only
@@ -160,6 +181,9 @@ class WinPty:  # pragma: no cover - Windows only
             self.write(b"\x03")
             return
         # Hang-up and anything harder end the program (ConPTY has no signals).
+        if self._proc_alive():
+            with contextlib.suppress(Exception):
+                end_tree(self.pid)
         with contextlib.suppress(Exception):
             self._proc.terminate(force=True)
 
@@ -169,5 +193,15 @@ class WinPty:  # pragma: no cover - Windows only
 
     def close(self) -> None:
         if self._proc is not None:
+            if self._proc_alive():
+                # Its children too (cmd, conhost) when the holder has no job.
+                with contextlib.suppress(Exception):
+                    end_tree(self.pid)
             with contextlib.suppress(Exception):
                 self._proc.close(force=True)
+
+    def _proc_alive(self) -> bool:
+        try:
+            return bool(self._proc.isalive())
+        except Exception:  # noqa: BLE001 - a closed console counts as gone
+            return False

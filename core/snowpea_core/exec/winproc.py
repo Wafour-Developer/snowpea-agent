@@ -62,6 +62,10 @@ CREATE_NO_WINDOW = 0x08000000
 #: What every snowpea-started child gets on Windows.
 SPAWN_FLAGS = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
 
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+
+JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x00000800
+JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK = 0x00001000
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
@@ -89,8 +93,44 @@ def spawn_kwargs() -> dict[str, Any]:
 
     ``{"creationflags": CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP}`` on
     Windows; nothing on POSIX, where every call keeps exactly what it had.
+    When the daemon itself runs in a job that lets children break away, they
+    are started outside it (``CREATE_BREAKAWAY_FROM_JOB``) so the job of their
+    own that :func:`contain` gives them is the only one they are in.
     """
-    return {"creationflags": SPAWN_FLAGS} if enabled() else {}
+    if not enabled():
+        return {}
+    flags = SPAWN_FLAGS | (CREATE_BREAKAWAY_FROM_JOB if breakaway_allowed() else 0)
+    return {"creationflags": flags}
+
+
+#: Whether the daemon's own job lets children break away; ``None`` = not asked yet.
+_BREAKAWAY: bool | None = None
+
+
+def breakaway_allowed() -> bool:
+    """True when the daemon runs in a job with ``JOB_OBJECT_LIMIT_BREAKAWAY_OK``.
+
+    Field report 2026-12-08: on a user's PC tool children's assignment to a
+    job of their own was refused (winerror 5) and their trees could then only
+    be stopped with ``taskkill``.  A child started outside the daemon's job,
+    where that job allows it, is free to join one of its own.  Asked once.
+    """
+    global _BREAKAWAY
+    if _BREAKAWAY is None:
+        flags = None
+        api = _api() if enabled() else None
+        own = getattr(api, "own_job_flags", None)
+        if own is not None:
+            try:
+                flags = own()
+            except (OSError, AttributeError):
+                flags = None
+        _BREAKAWAY = bool(
+            flags is not None
+            and flags & JOB_OBJECT_LIMIT_BREAKAWAY_OK
+            and not flags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK
+        )
+    return _BREAKAWAY
 
 
 # ---------------------------------------------------------------------------
@@ -211,6 +251,27 @@ class _Kernel32:
 
     def terminate_job(self, job: int, code: int = 1) -> bool:
         return bool(self._k.TerminateJobObject(job, code))
+
+    def own_job_flags(self) -> int | None:
+        """The ``LimitFlags`` of the job this process runs in, or ``None`` outside one."""
+        ctypes = self._ctypes
+        is_in_job = self._k.IsProcessInJob
+        is_in_job.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+        is_in_job.restype = ctypes.c_int
+        current = self._k.GetCurrentProcess
+        current.restype = ctypes.c_void_p
+        inside = ctypes.c_int(0)
+        if not is_in_job(current(), None, ctypes.byref(inside)) or not inside.value:
+            return None
+        info = self._extended()
+        ok = self._k.QueryInformationJobObject(
+            None,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+            None,
+        )
+        return int(info.BasicLimitInformation.LimitFlags) if ok else None
 
     def active_processes(self, job: int) -> int | None:
         info = self._accounting()
@@ -372,6 +433,39 @@ def _sweep() -> None:
             tree.release()
 
 
+#: Children whose job assignment was refused while they ran (logged once).
+_UNASSIGNED = 0
+
+
+def _note_unassigned(pid: int, exc: OSError, api: Any, process: int) -> None:
+    """Log a refused job assignment once per daemon, not once per child.
+
+    Field report 2026-12-08: "AssignProcessToJobObject failed (winerror 5)"
+    150 times in a day.  Windows answers that for a child that already ended
+    (a quick ``git status``): nothing is left to contain, so that is not
+    logged at all.  For a running child it means the daemon's own job does
+    not allow another (nested jobs, a launcher's job): said once, with what
+    it means; the tree is then stopped with ``taskkill /T`` for its pid.
+    """
+    global _UNASSIGNED
+    try:
+        alive = bool(api.is_running(process))
+    except OSError:
+        alive = False
+    if not alive:
+        log.debug("pid %s ended before it could join a job: %s", pid, exc)
+        return
+    _UNASSIGNED += 1
+    if _UNASSIGNED == 1:
+        log.warning(
+            "could not put pid %s in a job of its own (%s): the daemon runs inside a job "
+            "that allows no other. Tool processes are stopped with taskkill /T instead; "
+            "this is said once", pid, exc,
+        )
+    else:
+        log.debug("no job for pid %s (%d so far): %s", pid, _UNASSIGNED, exc)
+
+
 def contain(pid: int) -> ProcessTree | None:
     """Put the freshly started ``pid`` in a job of its own (Windows only).
 
@@ -395,11 +489,11 @@ def contain(pid: int) -> ProcessTree | None:
         job = api.create_job()
         api.assign(job, process)
     except OSError as exc:
-        log.info("no job for pid %s (falling back to taskkill): %s", pid, exc)
         if job is not None:
             with contextlib.suppress(OSError):
                 api.close(job)
         job = None
+        _note_unassigned(pid, exc, api, process)
     tree = ProcessTree(pid, job=job, process=process, api=api)
     with _LIVE_LOCK:
         _LIVE.add(tree)
