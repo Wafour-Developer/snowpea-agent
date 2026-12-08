@@ -120,6 +120,11 @@ TRUST_CHANGED = "trust_changed"
 FEEDBACK_REJECTED = "feedback_rejected"
 FEEDBACK_BUSY = "feedback_busy"
 FEEDBACK_UNREACHABLE = "feedback_unreachable"
+#: M90 §17 (``guidelines.set``, capability ``globalGuidelines``): the global
+#: guidelines changed since the caller read them (``baseSha256`` is not the
+#: file's SHA-256 now); nothing was written.  ``details {sha256}`` is the
+#: current one: read again (``guidelines.get``), show both, let the person pick.
+GUIDELINES_STALE = "guidelines_stale"
 
 #: ``error.data.details.reason`` values a client may switch on (1.55.0
 #: enumerates them): reason -> (the code it rides on, what it means).
@@ -281,6 +286,7 @@ ERROR_CODES: tuple[str, ...] = (
     FEEDBACK_REJECTED,
     FEEDBACK_BUSY,
     FEEDBACK_UNREACHABLE,
+    GUIDELINES_STALE,
 )
 
 # JSON-RPC 2.0 reserved codes.

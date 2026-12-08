@@ -67,6 +67,7 @@ Server capabilities advertised in the `system.hello` result:
 - `externalSessions`
 - `fork`
 - `fs`
+- `globalGuidelines`
 - `goals`
 - `hiddenModels`
 - `holdSec`
@@ -235,6 +236,8 @@ Server capabilities advertised in the `system.hello` result:
 | [`goal.pause`](#goalpause) | client → server | Pause and disarm the goal (1.43.0). |
 | [`goal.resume`](#goalresume) | client → server | Re-arm a paused or blocked goal, optionally with more rounds, and start a round when idle (1.43.0); goal_not_allowed on a delegated child or a scheduled run (1.50.0). |
 | [`goal.set`](#goalset) | client → server | Give the session a goal and arm it; rounds run until goal_update completes or blocks it, or the round cap (1.43.0, capability 'goals'). A delegated child or a scheduled run is refused with goal_not_allowed (1.50.0). |
+| [`guidelines.get`](#guidelinesget) | client → server | Global guidelines (M90 §17, capability globalGuidelines): the person's $SNOWPEA_HOME/AGENTS.md, merged before every project's own files in every session's prompt (never in an external CLI's). People only; a remote web login may read it. |
+| [`guidelines.set`](#guidelinesset) | client → server | Global guidelines (M90 §17, capability globalGuidelines): replace the file. Refused when baseSha256 is not the file's SHA-256 now (guidelines_stale, details.sha256) or the text is over agent.globalGuidelinesMaxChars (too_large, details {chars, maxChars}); a symbolic link there is protected. A local person only. Emits guidelines.changed {by: 'set'}. |
 | [`host.turnContext`](#hostturncontext) | server → client | At turn start, ask the session's host-tools connection for a note for the turn's first model call (1.31.0). Only on a browser connection that sent tool.register {capabilities: ['turnContext']}; 300 ms deadline, fail-open. |
 | [`integration.install`](#integrationinstall) | client → server | Install the hook entries into a CLI's config; human connection only (1.73.0). |
 | [`integration.list`](#integrationlist) | client → server | Hook integration status per CLI (1.73.0, cliIntegrations). |
@@ -1744,6 +1747,49 @@ Give the session a goal and arm it; rounds run until goal_update completes or bl
 | field | type | required | description |
 |---|---|---|---|
 | `goal` | `{ armed?: boolean; blockedReason?: { code: "round-limit" \| "needs-input" \| "no-credentials" \| "no-access" \| "external" \| "other"; message?: string; } \| null; createdAt: string; evidence?: string \| null; id: string; maxRounds: number; objective: string; phase: "active" \| "paused" \| "blocked" \| "complete"; revision: number; rounds?: number; updatedAt: string; } \| null` | no | The goal now; null when none. |
+
+### `guidelines.get`
+
+*Direction:* client → server
+
+Global guidelines (M90 §17, capability globalGuidelines): the person's $SNOWPEA_HOME/AGENTS.md, merged before every project's own files in every session's prompt (never in an external CLI's). People only; a remote web login may read it.
+
+**Params**
+
+_No params (send `{}`)._
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `changedOutside` | `boolean` | no | The file was edited outside snowpea since the last save. |
+| `chars` | `number` | yes | Characters in text. |
+| `enabled` | `boolean` | no | settings agent.globalGuidelines: false keeps the file out of every prompt. |
+| `lastOutside` | `{ at: string; baseSha256: string; previousText: string; sha256: string; } \| null` | no | The latest outside edit, until the next guidelines.set. |
+| `maxChars` | `number` | yes | Save cap, settings agent.globalGuidelinesMaxChars. |
+| `overCap` | `boolean` | yes | The file grew past maxChars outside snowpea: it is still loaded whole; show a warning. |
+| `path` | `string` | yes | The file's absolute path ($SNOWPEA_HOME/AGENTS.md). |
+| `sha256` | `string` | yes | SHA-256 of the file's bytes (of '' when missing); guidelines.set's baseSha256. |
+| `text` | `string` | yes | The file's text as stored ('' when there is none). |
+
+### `guidelines.set`
+
+*Direction:* client → server
+
+Global guidelines (M90 §17, capability globalGuidelines): replace the file. Refused when baseSha256 is not the file's SHA-256 now (guidelines_stale, details.sha256) or the text is over agent.globalGuidelinesMaxChars (too_large, details {chars, maxChars}); a symbolic link there is protected. A local person only. Emits guidelines.changed {by: 'set'}.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `baseSha256` | `string` | yes | guidelines.get's sha256 the text was edited from; a different file now is guidelines_stale. |
+| `text` | `string` | yes | The whole new text. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `sha256` | `string` | yes | SHA-256 of the file as saved. |
 
 ### `host.turnContext`
 
@@ -6524,6 +6570,13 @@ Set the sidebar order (1.47.0).
 | `kind` | `string` | yes | Event kind, e.g. 'message' or 'error'. |
 | `payload` | `Record<string, unknown>` | no | Kind-specific body. |
 
+### `guidelines.changed`
+
+| field | type | required | description |
+|---|---|---|---|
+| `by` | `"set" \| "outside"` | yes | 'set' (guidelines.set) or 'outside' (an editor outside snowpea). |
+| `sha256` | `string` | yes | SHA-256 of the file now. |
+
 ### `integration.changed`
 
 | field | type | required | description |
@@ -7406,6 +7459,7 @@ The numeric `error.code`: `-32601` means only that the **method** does not exist
 | `fork_running` |  |
 | `fork_turn_not_found` |  |
 | `goal_not_allowed` |  |
+| `guidelines_stale` |  |
 | `hook_failed` | `error` event (1.55.0): a plugin hook could not start, failed or timed out; the call goes on unless the hook is failClosed. details {plugin, hook (its command), event (PreToolUse, PostToolUse or Stop), reason, exitCode? (absent when it could not start or timed out), timedOut?}. |
 | `image_rejected` |  |
 | `internal` | Unexpected server-side failure. |

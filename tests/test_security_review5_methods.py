@@ -149,11 +149,15 @@ TABLE: dict[str, tuple[str, ...]] = {
         "web.tunnel.unlock",
         # 1.59.0 개선하기: a person sends a conversation (never a browser or connector).
         "feedback.preview", "feedback.send",
+        # M90 §17: people read the global guidelines (a remote login too).
+        "guidelines.get",
     ),
     # A local person only.
     "ynnnnn": (
         "jarvis.enable", "mcp.preset.apply", "mcp.preset.remove", "external.clis.confirmPath",
         "permission.allowlist.add",
+        # M90 §17: the global guidelines shape every session's prompt.
+        "guidelines.set",
         # Security review 8, H8-2 (was yynnnn): a grant persists; a remote login
         # still revokes, takes over and hands back.
         "jarvis.delegation.set",

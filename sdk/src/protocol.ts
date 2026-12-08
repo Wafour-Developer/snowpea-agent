@@ -29,6 +29,7 @@ export type ErrorCode =
   | "fork_running"
   | "fork_turn_not_found"
   | "goal_not_allowed"
+  | "guidelines_stale"
   | "hook_failed"
   | "image_rejected"
   | "internal"
@@ -80,6 +81,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "fork_running",
   "fork_turn_not_found",
   "goal_not_allowed",
+  "guidelines_stale",
   "hook_failed",
   "image_rejected",
   "internal",
@@ -2597,6 +2599,54 @@ export interface GoalSetResult {
     /** UTC ISO-8601. */
     updatedAt: string;
   } | null;
+}
+
+/** `guidelines.get` params. Global guidelines (M90 §17, capability globalGuidelines): the person's $SNOWPEA_HOME/AGENTS.md, merged before every project's own files in every session's prompt (never in an external CLI's). People only; a remote web login may read it. */
+export type GuidelinesGetParams = Record<string, unknown>;
+
+/** `guidelines.get` result. */
+export interface GuidelinesGetResult {
+  /** The file was edited outside snowpea since the last save. */
+  changedOutside?: boolean;
+  /** Characters in text. */
+  chars: number;
+  /** settings agent.globalGuidelines: false keeps the file out of every prompt. */
+  enabled?: boolean;
+  /** The latest outside edit, until the next guidelines.set. */
+  lastOutside?: {
+    /** When the daemon noticed the edit (ISO). */
+    at: string;
+    /** SHA-256 of previousText, the last version the daemon saw through snowpea. */
+    baseSha256: string;
+    /** The last version the daemon saw through snowpea ($SNOWPEA_HOME/guidelines/AGENTS.last.md), to diff the current text against. */
+    previousText: string;
+    /** SHA-256 of the file as the outside edit left it. */
+    sha256: string;
+  } | null;
+  /** Save cap, settings agent.globalGuidelinesMaxChars. */
+  maxChars: number;
+  /** The file grew past maxChars outside snowpea: it is still loaded whole; show a warning. */
+  overCap: boolean;
+  /** The file's absolute path ($SNOWPEA_HOME/AGENTS.md). */
+  path: string;
+  /** SHA-256 of the file's bytes (of '' when missing); guidelines.set's baseSha256. */
+  sha256: string;
+  /** The file's text as stored ('' when there is none). */
+  text: string;
+}
+
+/** `guidelines.set` params. Global guidelines (M90 §17, capability globalGuidelines): replace the file. Refused when baseSha256 is not the file's SHA-256 now (guidelines_stale, details.sha256) or the text is over agent.globalGuidelinesMaxChars (too_large, details {chars, maxChars}); a symbolic link there is protected. A local person only. Emits guidelines.changed {by: 'set'}. */
+export interface GuidelinesSetParams {
+  /** guidelines.get's sha256 the text was edited from; a different file now is guidelines_stale. */
+  baseSha256: string;
+  /** The whole new text. */
+  text: string;
+}
+
+/** `guidelines.set` result. */
+export interface GuidelinesSetResult {
+  /** SHA-256 of the file as saved. */
+  sha256: string;
 }
 
 /** `host.turnContext` params. At turn start, ask the session's host-tools connection for a note for the turn's first model call (1.31.0). Only on a browser connection that sent tool.register {capabilities: ['turnContext']}; 300 ms deadline, fail-open. */
@@ -11600,6 +11650,14 @@ export interface GatewayEventPayload {
   payload?: Record<string, unknown>;
 }
 
+/** `guidelines.changed` notification payload. */
+export interface GuidelinesChangedPayload {
+  /** 'set' (guidelines.set) or 'outside' (an editor outside snowpea). */
+  by: "set" | "outside";
+  /** SHA-256 of the file now. */
+  sha256: string;
+}
+
 /** `integration.changed` notification payload. */
 export interface IntegrationChangedPayload {
   integrations?: ({
@@ -13389,6 +13447,8 @@ export interface MethodMap {
   "goal.pause": { params: GoalPauseParams; result: GoalPauseResult };
   "goal.resume": { params: GoalResumeParams; result: GoalResumeResult };
   "goal.set": { params: GoalSetParams; result: GoalSetResult };
+  "guidelines.get": { params: GuidelinesGetParams; result: GuidelinesGetResult };
+  "guidelines.set": { params: GuidelinesSetParams; result: GuidelinesSetResult };
   "host.turnContext": { params: HostTurnContextParams; result: HostTurnContextResult };
   "integration.install": { params: IntegrationInstallParams; result: IntegrationInstallResult };
   "integration.list": { params: IntegrationListParams; result: IntegrationListResult };
@@ -13662,6 +13722,8 @@ export type ClientMethod =
   | "goal.pause"
   | "goal.resume"
   | "goal.set"
+  | "guidelines.get"
+  | "guidelines.set"
   | "integration.install"
   | "integration.list"
   | "integration.uninstall"
@@ -13883,6 +13945,7 @@ export interface EventMap {
   "external.event": ExternalEventPayload;
   "external.state": ExternalStatePayload;
   "gateway.event": GatewayEventPayload;
+  "guidelines.changed": GuidelinesChangedPayload;
   "integration.changed": IntegrationChangedPayload;
   "jarvis.access": JarvisAccessPayload;
   "jarvis.decision": JarvisDecisionPayload;
@@ -13930,6 +13993,7 @@ export const EVENT_NAMES: readonly EventName[] = [
   "external.event",
   "external.state",
   "gateway.event",
+  "guidelines.changed",
   "integration.changed",
   "jarvis.access",
   "jarvis.decision",

@@ -1028,6 +1028,9 @@ def build_dispatcher(core: Core) -> RpcDispatcher:
     from snowpea_core.server.feedback_handlers import register_feedback_handlers
 
     register_feedback_handlers(dispatcher)
+    from snowpea_core.server.guidelines_handlers import register_guidelines_handlers
+
+    register_guidelines_handlers(dispatcher)
     dispatcher.register("provider.configure", provider_configure_handler)
     dispatcher.register("provider.remove", provider_remove_handler)
     dispatcher.register("provider.loginWeb", provider_login_web_handler)
@@ -1328,6 +1331,11 @@ class Daemon:
                 log.warning("the home this daemon locked is gone; shutting down")
                 self.request_shutdown("home gone")
                 return
+            # M90 §17.3: an edit of $SNOWPEA_HOME/AGENTS.md outside snowpea is
+            # announced (guidelines.changed {by: "outside"}) within seconds.
+            from snowpea_core import guidelines
+
+            await guidelines.observe(self.core)
             try:
                 json.loads(path.read_text(encoding="utf-8"))
                 continue

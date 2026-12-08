@@ -12414,6 +12414,74 @@ class FeedbackSendResult(Payload):
 
 
 # --------------------------------------------------------------------------
+# Global guidelines, $SNOWPEA_HOME/AGENTS.md (M90 §17, capability globalGuidelines)
+# --------------------------------------------------------------------------
+
+GuidelinesChangedBy = Literal["set", "outside"]
+
+
+class GuidelinesOutsideChange(Payload):
+    at: str = Field(description="When the daemon noticed the edit (ISO).")
+    sha256: str = Field(description="SHA-256 of the file as the outside edit left it.")
+    baseSha256: str = Field(
+        description="SHA-256 of previousText, the last version the daemon saw through snowpea."
+    )
+    previousText: str = Field(
+        description=(
+            "The last version the daemon saw through snowpea ($SNOWPEA_HOME/guidelines/"
+            "AGENTS.last.md), to diff the current text against."
+        )
+    )
+
+
+class GuidelinesGetResult(Payload):
+    path: str = Field(description="The file's absolute path ($SNOWPEA_HOME/AGENTS.md).")
+    text: str = Field(description="The file's text as stored ('' when there is none).")
+    sha256: str = Field(
+        description="SHA-256 of the file's bytes (of '' when missing); guidelines.set's baseSha256."
+    )
+    chars: int = Field(description="Characters in text.")
+    maxChars: int = Field(description="Save cap, settings agent.globalGuidelinesMaxChars.")
+    overCap: bool = Field(
+        description=(
+            "The file grew past maxChars outside snowpea: it is still loaded whole; show a "
+            "warning."
+        )
+    )
+    enabled: bool = Field(
+        default=True,
+        description="settings agent.globalGuidelines: false keeps the file out of every prompt.",
+    )
+    changedOutside: bool = Field(
+        default=False, description="The file was edited outside snowpea since the last save."
+    )
+    lastOutside: GuidelinesOutsideChange | None = Field(
+        default=None, description="The latest outside edit, until the next guidelines.set."
+    )
+
+
+class GuidelinesSetParams(Payload):
+    text: str = Field(description="The whole new text.")
+    baseSha256: str = Field(
+        description=(
+            "guidelines.get's sha256 the text was edited from; a different file now is "
+            "guidelines_stale."
+        )
+    )
+
+
+class GuidelinesSetResult(Payload):
+    sha256: str = Field(description="SHA-256 of the file as saved.")
+
+
+class GuidelinesChangedNotification(Payload):
+    by: GuidelinesChangedBy = Field(
+        description="'set' (guidelines.set) or 'outside' (an editor outside snowpea)."
+    )
+    sha256: str = Field(description="SHA-256 of the file now.")
+
+
+# --------------------------------------------------------------------------
 # registries
 # --------------------------------------------------------------------------
 
@@ -13813,6 +13881,29 @@ METHODS: dict[str, RpcMethod] = {
             ),
         ),
         _m(
+            "guidelines.get",
+            Empty,
+            GuidelinesGetResult,
+            (
+                "Global guidelines (M90 §17, capability globalGuidelines): the person's "
+                "$SNOWPEA_HOME/AGENTS.md, merged before every project's own files in every "
+                "session's prompt (never in an external CLI's). People only; a remote web "
+                "login may read it."
+            ),
+        ),
+        _m(
+            "guidelines.set",
+            GuidelinesSetParams,
+            GuidelinesSetResult,
+            (
+                "Global guidelines (M90 §17, capability globalGuidelines): replace the file. "
+                "Refused when baseSha256 is not the file's SHA-256 now (guidelines_stale, "
+                "details.sha256) or the text is over agent.globalGuidelinesMaxChars (too_large, "
+                "details {chars, maxChars}); a symbolic link there is protected. A local person "
+                "only. Emits guidelines.changed {by: 'set'}."
+            ),
+        ),
+        _m(
             "security.presets.list",
             SecurityPresetsListParams,
             SecurityPresetsListResult,
@@ -14153,6 +14244,9 @@ EVENTS: dict[str, type[BaseModel]] = {
     "integration.changed": IntegrationChangedEvent,
     "web.tunnel.changed": TunnelChangedEvent,
     "machine.changed": MachineChangedEvent,
+    # M90 §17 (globalGuidelines): $SNOWPEA_HOME/AGENTS.md changed (a save, or an
+    # editor outside snowpea, noticed within seconds); daemon-wide.
+    "guidelines.changed": GuidelinesChangedNotification,
 }
 
 CAPABILITIES: list[str] = [
@@ -14412,6 +14506,9 @@ CAPABILITIES: list[str] = [
     # M77: session.resume {coalesce: true} merges each finished turn's runs of
     # message.delta / message.reasoning into one event per run (same text).
     "resumeCoalesce",
+    # M90 §17: guidelines.get / guidelines.set, guidelines.changed, settings
+    # agent.globalGuidelines / agent.globalGuidelinesMaxChars, error guidelines_stale.
+    "globalGuidelines",
 ]
 
 #: M19 capabilities (1.53.0) declared with the contract but not advertised in
@@ -14700,6 +14797,9 @@ IMPLEMENTED_METHODS: frozenset[str] = frozenset(
         "machine.answer",
         "machine.sshKeys",
         "machine.sshHosts",
+        # M90 §17 (capability globalGuidelines)
+        "guidelines.get",
+        "guidelines.set",
     }
 )
 
