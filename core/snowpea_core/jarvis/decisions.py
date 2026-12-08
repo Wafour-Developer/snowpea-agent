@@ -178,19 +178,20 @@ def fingerprint(texts: Sequence[str], options: Sequence[Sequence[str]],
 
 
 def _exact(value: Any) -> str:
-    return unicodedata.normalize("NFKC", str(value or ""))
+    """The text as the agent sent it: no case, spacing or Unicode folding (M90 round 2)."""
+    return "" if value is None else str(value)
 
 
 def options_digest(questions: Sequence[Any]) -> str:
-    """Hash of everything a choice depends on besides its label: each option's
-    description and preview (exact text), and the question's multi / allowOther /
-    secret switches.  The same label that now does something else is another question."""
+    """Hash of every option exactly as sent: label, description and preview, with the
+    question's multi / allowOther / secret switches.  Nothing is folded, so a label or
+    description that differs in case, spacing or width is another option."""
     rows: list[Any] = []
     for item in questions or ():
         options = sorted(
-            [normalise(_get(opt, "label")), _exact(_get(opt, "description")),
+            [_exact(_get(opt, "label")), _exact(_get(opt, "description")),
              _exact(_get(opt, "preview"))]
-            for opt in (_get(item, "options") or []) if normalise(_get(opt, "label")))
+            for opt in (_get(item, "options") or []))
         allow_other = _get(item, "allowOther")
         rows.append({"options": options, "multi": bool(_get(item, "multi")),
                      "allowOther": True if allow_other is None else bool(allow_other),
@@ -200,9 +201,14 @@ def options_digest(questions: Sequence[Any]) -> str:
 
 
 def question_fingerprint(questions: Sequence[Any]) -> str:
-    """The fingerprint a question record stores and a request is matched by."""
-    texts, options = question_shape(questions)
-    return fingerprint(texts, options, options_digest(questions))
+    """The fingerprint an exact record stores and a request is matched by: every
+    header and question text exactly as sent (M90 round 2: no folding of case,
+    spacing or Unicode width), and :func:`options_digest`.  Folding stays only on the
+    "similar" path (:func:`question_matches`)."""
+    texts = [[_exact(_get(item, "header")), _exact(_get(item, "question"))]
+             for item in questions or ()]
+    raw = json.dumps(["exact-v2", texts, options_digest(questions)], ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
 def answer_shape(answers: Sequence[Any]) -> list[dict[str, Any]]:

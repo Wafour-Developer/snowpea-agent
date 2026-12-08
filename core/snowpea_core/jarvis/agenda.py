@@ -384,19 +384,52 @@ class AgendaStore:
                        untrusted=actor == "jarvis" and tainted)
             if ref is not None:
                 db.execute("UPDATE agenda_items SET ref = ? WHERE id = ?", (ref, item.id))
+            if item.watch is not None:
+                self._bump_watch(db, item.id)
             if actor == "person" and item.watch is not None:
                 self._consent(db, item.id, item.watch)
             return item
 
-    # -- probe consent (M90 review §6) -------------------------------------------------
+    # -- watch generations (M90 round 2) ----------------------------------------------
 
     @staticmethod
-    def _consent(db: sqlite3.Connection, item_id: str, watch: dict[str, Any]) -> None:
-        """The person set this watch themselves: their consent to exactly this probe."""
+    def _watch_gen(db: sqlite3.Connection, item_id: str) -> int:
+        row = db.execute("SELECT value FROM agenda_state WHERE key = ?",
+                         (f"watch.gen.{item_id}",)).fetchone()
+        try:
+            return int(json.loads(row[0])) if row is not None else 0
+        except (TypeError, ValueError):
+            return 0
+
+    @classmethod
+    def _bump_watch(cls, db: sqlite3.Connection, item_id: str) -> int:
+        """Every edit that sets, replaces or removes a watch makes a new generation: a
+        result or a consent card of an earlier one never lands on it, even when the
+        new watch has the same condition."""
+        gen = cls._watch_gen(db, item_id) + 1
         db.execute(
             "INSERT INTO agenda_state (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (f"watch.person.{item_id}", json.dumps(watch_key(watch))),
+            (f"watch.gen.{item_id}", json.dumps(gen)),
+        )
+        return gen
+
+    def watch_generation(self, item_id: str) -> int:
+        """The generation of ``item_id``'s watch now (0: never set)."""
+        with self._transaction() as db:
+            return self._watch_gen(db, item_id)
+
+    # -- probe consent (M90 review §6) -------------------------------------------------
+
+    @classmethod
+    def _consent(cls, db: sqlite3.Connection, item_id: str, watch: dict[str, Any]) -> None:
+        """The person set this watch themselves: their consent to exactly this probe,
+        in this generation of the watch."""
+        db.execute(
+            "INSERT INTO agenda_state (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (f"watch.person.{item_id}",
+             json.dumps({"key": watch_key(watch), "gen": cls._watch_gen(db, item_id)})),
         )
 
     def person_set_watch(self, item: AgendaItem) -> bool:
@@ -404,7 +437,8 @@ class AgendaStore:
         if item.watch is None:
             return False
         stored = self.state_get(f"watch.person.{item.id}")
-        return stored is not None and stored == watch_key(item.watch)
+        return stored == {"key": watch_key(item.watch),
+                          "gen": self.watch_generation(item.id)}
 
     # -- server writes: derived items, mirrors, the todo import (§18.11) ---------
 
@@ -423,7 +457,7 @@ class AgendaStore:
 
     def watch_touch(
         self, item_id: str, *, watch: dict[str, Any], note: str | None = None, due: bool = False,
-        expect: dict[str, Any] | None = None,
+        expect: dict[str, Any] | None = None, expect_generation: int | None = None,
     ) -> AgendaItem | None:
         """Record what a watch learned; with ``due`` the item is due now.
 
@@ -444,6 +478,10 @@ class AgendaStore:
                 stored = json.loads(row["watch"]) if row["watch"] is not None else None
                 if stored is None or watch_key(stored) != watch_key(expect):
                     return None
+            # M90 round 2: the same condition set again is a new watch.
+            if expect_generation is not None and \
+                    self._watch_gen(db, item_id) != expect_generation:
+                return None
             now = iso(self.clock.now())
             db.execute(
                 "UPDATE agenda_items SET watch = ?, nextCheckAt = ? WHERE id = ?",
@@ -557,6 +595,8 @@ class AgendaStore:
                 )
                 self._save(db, item, "create", note, [])
                 db.execute("UPDATE agenda_items SET ref = ? WHERE id = ?", (ref, item.id))
+                if item.watch is not None:
+                    self._bump_watch(db, item.id)
                 return SyncOutcome(item, "created")
             before = self._item(db, row)
             if before.status in CLOSED:
@@ -574,6 +614,8 @@ class AgendaStore:
             values.update(changes, editedAt=iso(now), editedBy="jarvis")
             after = AgendaItem.model_validate(values)
             self._save(db, after, "update", note, [])
+            if "watch" in changes:
+                self._bump_watch(db, after.id)
             return SyncOutcome(after, "updated")
 
     def step_task(
@@ -691,6 +733,8 @@ class AgendaStore:
                 self._check_open_caps(db, after)
             self._save(db, after, operation, params.note, params.ledgerIds,
                        untrusted=actor == "jarvis" and untrusted)
+            if "watch" in changes:
+                self._bump_watch(db, after.id)
             if actor == "person" and "watch" in changes:
                 if after.watch is None:
                     db.execute("DELETE FROM agenda_state WHERE key = ?",

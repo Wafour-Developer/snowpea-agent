@@ -3,7 +3,9 @@
  * quoted note, a picker when there is one, and one key per button.
  *
  * Keys: `c` confirm, `d` decline, `l` later, `o` open on this PC (when offered),
- * ↑/↓ move in the picker, Space toggles a row, Esc declines. Enter does nothing
+ * ↑/↓ move in the picker, Space toggles a row, Esc declines. A long mcp_action or
+ * standing_order card scrolls (↑/↓, PgUp/PgDn), and `c` confirms it only after every
+ * row has been on screen (M90 security round 2). Enter does nothing
  * on purpose: a stray Return must never grant anything. Secrets are never typed
  * here; the card prints where the secure form is.
  */
@@ -16,6 +18,8 @@ import { mouseReports } from "../input/mouse.js";
 import { fit } from "../layout/fit.js";
 import {
   ACTION_KEYS,
+  cardWindow,
+  confirmBlocked,
   initialPicks,
   offeredActions,
   proposalAnswer,
@@ -45,14 +49,33 @@ export function ProposalCard({
   const [picks, setPicks] = useState<boolean[]>(() => initialPicks(card));
   const [cursor, setCursor] = useState(0);
   const [hint, setHint] = useState<string | null>(null);
-  const view = proposalView(card, now, Math.max(10, width - 4));
+  const inner = Math.max(10, width - 4);
+  // M90 security round 2: a long mcp_action / standing_order card scrolls, and its
+  // Confirm works only after every row was on screen.
+  const frame = cardWindow(card, inner);
+  const [offset, setOffset] = useState(0);
+  const [seenEnd, setSeenEnd] = useState(Math.min(frame.total, frame.cap));
+  const view = proposalView(card, now, inner, offset);
   const expired = proposalExpired(card, now);
   const actions = offeredActions(card);
   const rows = view.options.length;
+  const blocked = confirmBlocked(card, inner, seenEnd);
+
+  const scroll = (by: number): void => {
+    const last = Math.max(0, frame.total - frame.cap);
+    const next = Math.max(0, Math.min(last, offset + by));
+    setOffset(next);
+    setSeenEnd((seen) => Math.max(seen, Math.min(frame.total, next + frame.cap)));
+    setHint(null);
+  };
 
   const press = (id: ProposalActionId): void => {
     if (expired && id !== "decline" && id !== "later") {
       setHint("expired — decline it or press l");
+      return;
+    }
+    if (blocked && (id === "confirm" || id === "open_window" || id === "open_remote")) {
+      setHint(blocked);
       return;
     }
     const answer = proposalAnswer(card, id, picks);
@@ -68,6 +91,14 @@ export function ProposalCard({
       if (mouseReports(input).length > 0) return;
       if (key.escape) {
         press("decline");
+        return;
+      }
+      if (frame.scrolls && (key.pageDown || (rows === 0 && key.downArrow))) {
+        scroll(key.pageDown ? frame.cap : 1);
+        return;
+      }
+      if (frame.scrolls && (key.pageUp || (rows === 0 && key.upArrow))) {
+        scroll(key.pageUp ? -frame.cap : -1);
         return;
       }
       if (rows > 0 && key.upArrow) {
@@ -90,7 +121,12 @@ export function ProposalCard({
     { isActive },
   );
 
-  const inner = Math.max(10, width - 4);
+  const position =
+    view.above > 0 || view.moreLines > 0
+      ? frame.scrolls
+        ? `rows ${view.above + 1}–${view.above + view.lines.length} of ${frame.total} · ↑↓/PgUp/PgDn scroll${view.moreLines > 0 ? ` · ${view.moreLines} more below` : ""}`
+        : `… ${view.moreLines} more`
+      : null;
   return (
     <Box flexDirection="column" borderStyle="round" borderColor="magenta" paddingX={1} width={width}>
       <Text bold color="magenta" wrap="truncate-end">
@@ -102,7 +138,7 @@ export function ProposalCard({
           {fit(line, inner)}
         </Text>
       ))}
-      {view.moreLines > 0 ? <Text dimColor>{fit(`… ${view.moreLines} more`, inner)}</Text> : null}
+      {position ? <Text dimColor>{fit(position, inner)}</Text> : null}
       {view.note ? (
         <Text italic wrap="truncate-end">
           {fit(view.note, inner)}
@@ -138,7 +174,19 @@ export function ProposalCard({
             {actions.map((action, index) => (
               <React.Fragment key={action.id}>
                 {index > 0 ? " · " : ""}
-                <Text bold color={action.id === "confirm" || action.id === "open_window" ? "green" : action.id === "decline" ? "red" : undefined}>
+                <Text
+                  bold
+                  dimColor={Boolean(blocked) && action.id === "confirm"}
+                  color={
+                    action.id === "confirm" || action.id === "open_window"
+                      ? blocked && action.id === "confirm"
+                        ? undefined
+                        : "green"
+                      : action.id === "decline"
+                        ? "red"
+                        : undefined
+                  }
+                >
                   {ACTION_KEYS[action.id]}
                 </Text>
                 {` ${fit(action.label, 24)}`}

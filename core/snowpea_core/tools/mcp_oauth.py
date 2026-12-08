@@ -150,9 +150,31 @@ class TokenStore:
             return None
         return record
 
-    def put(self, name: str, record: dict[str, Any]) -> None:
+    def put(self, name: str, record: dict[str, Any], *, fresh_sign_in: bool = False) -> None:
+        """Store ``record``, keeping its authorisation ``generation`` (M90 round 2).
+
+        The generation goes up when the account behind the tokens may have changed:
+        a known ``principal`` that differs from the stored one (a sign-in or a
+        refresh), or a ``fresh_sign_in`` whose account is unknown.  A refresh, or a
+        new sign-in to the same known account, keeps it.  Confirmations of MCP
+        calls are bound to it (:func:`identity`)."""
         servers = self.load()
-        servers[record_key(name, str(record["url"]))] = record
+        key = record_key(name, str(record["url"]))
+        old = servers.get(key) or {}
+        out = dict(record)
+        before = int(old.get("generation") or 0)
+        principal, was = out.get("principal"), old.get("principal")
+        if not old:
+            out["generation"] = before + 1
+        elif principal is not None and principal != was:
+            out["generation"] = before + 1
+        elif fresh_sign_in and (principal is None or was is None):
+            out["generation"] = before + 1
+        else:
+            out["generation"] = before or 1
+            if principal is None and was is not None:
+                out["principal"] = was
+        servers[key] = out
         self._save(servers)
 
     def drop(self, name: str, url: str | None = None) -> bool:
@@ -539,9 +561,47 @@ async def _token_request(
     return body
 
 
+def principal_of(body: dict[str, Any]) -> str | None:
+    """The account a token answer is for, from its OpenID ``id_token`` claims
+    (``iss|sub`` plus ``tid`` when the provider has tenants), or ``None``.
+
+    The id_token came straight from the token endpoint over TLS, so its claims are
+    read without checking the signature: it only names the account, it grants
+    nothing (M90 round 2)."""
+    import base64
+
+    token = body.get("id_token")
+    if not isinstance(token, str) or token.count(".") != 2:
+        return None
+    payload = token.split(".")[1]
+    try:
+        raw = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+        claims = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(claims, dict):
+        return None
+    iss, sub = claims.get("iss"), claims.get("sub")
+    if not isinstance(iss, str) or not isinstance(sub, str) or not iss or not sub:
+        return None
+    tenant = claims.get("tid")
+    parts = [iss, sub] + ([tenant] if isinstance(tenant, str) and tenant else [])
+    return "|".join(parts)
+
+
+def identity(record: dict[str, Any] | None) -> tuple[str | None, int] | None:
+    """``(principal, generation)`` of a stored record: what a confirmation binds."""
+    if not record:
+        return None
+    return (record.get("principal"), int(record.get("generation") or 0))
+
+
 def _apply_tokens(record: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
     out = dict(record)
     out["access_token"] = str(body["access_token"])
+    principal = principal_of(body)
+    if principal is not None:
+        out["principal"] = principal
     # Rotation: a new refresh token replaces the old one; none keeps it.
     if body.get("refresh_token"):
         out["refresh_token"] = str(body["refresh_token"])
@@ -641,6 +701,20 @@ class BearerAuth(httpx2.Auth):
         self.name = name
         self.url = url
         self.unauthorized = False
+        #: The account this connection was opened with (M90 round 2): once set, a
+        #: token of another account or authorisation generation is never sent on
+        #: it; the server is reconnected after a sign-in instead.
+        self.pinned: tuple[str | None, int] | None = None
+
+    def _pin(self, record: dict[str, Any]) -> None:
+        ident = identity(record)
+        if self.pinned is None:
+            self.pinned = ident
+        elif ident != self.pinned:
+            self.unauthorized = True
+            raise OAuthError(
+                "account", f"{self.name}: signed in to another account since this connection "
+                "started; reconnect the server")
 
     def _record(self) -> dict[str, Any] | None:
         try:
@@ -672,6 +746,7 @@ class BearerAuth(httpx2.Auth):
             expires = record.get("expires_at")
             if expires and time.time() > float(expires) - EXPIRY_SKEW:
                 record = await self._refreshed(record.get("access_token")) or record
+            self._pin(record)
             request.headers["Authorization"] = f"Bearer {record['access_token']}"
         response = yield request
         if response.status_code != 401:
@@ -681,6 +756,7 @@ class BearerAuth(httpx2.Auth):
         if record is not None and record.get("refresh_token"):
             fresh = await self._refreshed(record.get("access_token"))
             if fresh is not None:
+                self._pin(fresh)
                 request.headers["Authorization"] = f"Bearer {fresh['access_token']}"
                 response = yield request
                 if response.status_code != 401:
@@ -700,8 +776,10 @@ __all__ = [
     "challenge",
     "discover",
     "exchange",
+    "identity",
     "new_client",
     "new_state",
+    "principal_of",
     "check_iss",
     "checked_url",
     "record_key",

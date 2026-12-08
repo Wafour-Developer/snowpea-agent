@@ -237,18 +237,11 @@ async def order_run(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     if not order.itemId:
         raise jt.Refused("that order serves a scheduled job; it runs on its schedule")
     # P4 review: the order serves its item only while that item is open, visible to
-    # Jarvis and actionable; closing or hiding it ends what the order may run for.
-    try:
-        item = service.agenda.get(order.itemId, actor="jarvis")
-    except Exception as exc:  # noqa: BLE001 - missing or hidden: the same to Jarvis
-        raise jt.Refused(f"the agenda item {order.itemId} this order serves is gone or "
-                         "hidden; the order does not run") from exc
-    if item.status in ("done", "dropped"):
-        raise jt.Refused(f"the agenda item {order.itemId} is {item.status}, no longer open; "
-                         "the order does not run for it")
-    if not item.actionable or item.paused:
-        raise jt.Refused(f"the agenda item {order.itemId} is not open for action (paused or "
-                         "not actionable); the order does not run for it")
+    # Jarvis and actionable; closing or hiding it ends what the order may run for (every
+    # guarded write checks it again, orders.item_refusal).
+    why = orders.item_refusal(service, order.itemId)
+    if why is not None:
+        raise jt.Refused(f"{why}; the order does not run for it")
     result = await orders.run_order_worker(service.core, service, order_id, prompt=task,
                                            title=f"order {order_id}")
     if result.status != "ok":

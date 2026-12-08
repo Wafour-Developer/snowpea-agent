@@ -214,22 +214,48 @@ export interface ProposalView {
   expiry: string;
   moreLines: number;
   moreOptions: number;
+  /** Rows scrolled past above the window (scrolling cards only). */
+  above: number;
 }
 
-export function proposalView(card: ProposalCard, now: number, width?: number): ProposalView {
-  const left = formatRemaining(card.expiresAt, now);
+function cardRows(card: ProposalCard, width?: number): { all: string[]; cap: number; scrolls: boolean } {
   const wrapped = width !== undefined && WRAPPED_KINDS.has(card.kind);
   const all = wrapped ? card.lines.flatMap((line) => wrapCardLine(line, width)) : card.lines;
   const cap = wrapped ? MAX_WRAPPED_ROWS : MAX_CARD_LINES;
+  return { all, cap, scrolls: wrapped && all.length > cap };
+}
+
+/** Wrapped rows of `card` at `width`, and how many fit in its window. */
+export function cardWindow(card: ProposalCard, width?: number): { total: number; cap: number; scrolls: boolean } {
+  const { all, cap, scrolls } = cardRows(card, width);
+  return { total: all.length, cap, scrolls };
+}
+
+/**
+ * Why Confirm does nothing yet, or null (M90 security round 2). An mcp_action or
+ * standing_order card longer than its window is confirmed only after the person has
+ * scrolled through every row: `seenEnd` is the furthest row they had on screen.
+ */
+export function confirmBlocked(card: ProposalCard, width: number | undefined, seenEnd: number): string | null {
+  const { total, scrolls } = cardWindow(card, width);
+  if (!scrolls || seenEnd >= total) return null;
+  return `${total - seenEnd} rows not seen yet — scroll to the end (↓ / PgDn) before confirming`;
+}
+
+export function proposalView(card: ProposalCard, now: number, width?: number, offset = 0): ProposalView {
+  const left = formatRemaining(card.expiresAt, now);
+  const { all, cap, scrolls } = cardRows(card, width);
+  const start = scrolls ? Math.max(0, Math.min(offset, all.length - cap)) : 0;
   return {
+    above: start,
     title: card.title,
-    lines: all.slice(0, cap),
+    lines: all.slice(start, start + cap),
     note: card.note ? `Jarvis says: “${card.note.replace(/\s+/g, " ")}”` : null,
     options: (card.options ?? []).slice(0, MAX_CARD_OPTIONS).map((option) => ({ label: option.label, detail: option.detail })),
     link: secureLinkLine(card),
     localOnly: card.localOnly ? "Finish this at this PC: only a person here can confirm it." : null,
     expiry: proposalExpired(card, now) ? "expired — it can no longer be confirmed" : left ? `expires in ${left}` : "",
-    moreLines: Math.max(0, all.length - cap),
+    moreLines: Math.max(0, all.length - start - cap),
     moreOptions: Math.max(0, (card.options ?? []).length - MAX_CARD_OPTIONS),
   };
 }
@@ -242,7 +268,8 @@ export function proposalCardRows(card: ProposalCard, now: number, width?: number
     1 + // title
     1 + // from
     view.lines.length +
-    (view.moreLines > 0 ? 1 : 0) +
+    (view.moreLines > 0 || view.above > 0 ? 1 : 0) + // "… more" / the scroll position
+
     (view.note ? 1 : 0) +
     view.options.length +
     (view.moreOptions > 0 ? 1 : 0) +

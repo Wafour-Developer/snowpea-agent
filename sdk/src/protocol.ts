@@ -3304,11 +3304,11 @@ export interface JarvisDecisionCorrectResult {
       commandPrefix?: string | null;
       /** Approval: the recorded decision; Jarvis's must equal it. */
       decision?: "allow" | "deny" | null;
-      /** Question: hash of the normalised questions and option sets, and of each option's description and preview (optionsDigest). */
+      /** Question: hash of the headers and questions exactly as sent (no case, spacing or Unicode folding) and of optionsDigest; an exact match compares it. */
       fingerprint?: string | null;
       /** Question: each question's normalised option labels. */
       options?: string[][] | null;
-      /** Question: hash of what each option does besides its label (description, preview, multi, allowOther, secret). A re-worded match (similar) needs it equal; a record without it matches only exactly. */
+      /** Question: hash of every option exactly as sent (label, description, preview) and the multi, allowOther and secret switches. A re-worded match (similar) needs it equal; a record without it matches only exactly. */
       optionsDigest?: string | null;
       /** Approval: this path, or anything under it (inside the scope's project). */
       path?: string | null;
@@ -3384,11 +3384,11 @@ export interface JarvisDecisionsListResult {
       commandPrefix?: string | null;
       /** Approval: the recorded decision; Jarvis's must equal it. */
       decision?: "allow" | "deny" | null;
-      /** Question: hash of the normalised questions and option sets, and of each option's description and preview (optionsDigest). */
+      /** Question: hash of the headers and questions exactly as sent (no case, spacing or Unicode folding) and of optionsDigest; an exact match compares it. */
       fingerprint?: string | null;
       /** Question: each question's normalised option labels. */
       options?: string[][] | null;
-      /** Question: hash of what each option does besides its label (description, preview, multi, allowOther, secret). A re-worded match (similar) needs it equal; a record without it matches only exactly. */
+      /** Question: hash of every option exactly as sent (label, description, preview) and the multi, allowOther and secret switches. A re-worded match (similar) needs it equal; a record without it matches only exactly. */
       optionsDigest?: string | null;
       /** Approval: this path, or anything under it (inside the scope's project). */
       path?: string | null;
@@ -3478,11 +3478,11 @@ export interface JarvisDecisionsRevokeResult {
     commandPrefix?: string | null;
     /** Approval: the recorded decision; Jarvis's must equal it. */
     decision?: "allow" | "deny" | null;
-    /** Question: hash of the normalised questions and option sets, and of each option's description and preview (optionsDigest). */
+    /** Question: hash of the headers and questions exactly as sent (no case, spacing or Unicode folding) and of optionsDigest; an exact match compares it. */
     fingerprint?: string | null;
     /** Question: each question's normalised option labels. */
     options?: string[][] | null;
-    /** Question: hash of what each option does besides its label (description, preview, multi, allowOther, secret). A re-worded match (similar) needs it equal; a record without it matches only exactly. */
+    /** Question: hash of every option exactly as sent (label, description, preview) and the multi, allowOther and secret switches. A re-worded match (similar) needs it equal; a record without it matches only exactly. */
     optionsDigest?: string | null;
     /** Approval: this path, or anything under it (inside the scope's project). */
     path?: string | null;
@@ -3539,11 +3539,11 @@ export interface JarvisDecisionsUpdateParams {
     commandPrefix?: string | null;
     /** Approval: the recorded decision; Jarvis's must equal it. */
     decision?: "allow" | "deny" | null;
-    /** Question: hash of the normalised questions and option sets, and of each option's description and preview (optionsDigest). */
+    /** Question: hash of the headers and questions exactly as sent (no case, spacing or Unicode folding) and of optionsDigest; an exact match compares it. */
     fingerprint?: string | null;
     /** Question: each question's normalised option labels. */
     options?: string[][] | null;
-    /** Question: hash of what each option does besides its label (description, preview, multi, allowOther, secret). A re-worded match (similar) needs it equal; a record without it matches only exactly. */
+    /** Question: hash of every option exactly as sent (label, description, preview) and the multi, allowOther and secret switches. A re-worded match (similar) needs it equal; a record without it matches only exactly. */
     optionsDigest?: string | null;
     /** Approval: this path, or anything under it (inside the scope's project). */
     path?: string | null;
@@ -3590,11 +3590,11 @@ export interface JarvisDecisionsUpdateResult {
     commandPrefix?: string | null;
     /** Approval: the recorded decision; Jarvis's must equal it. */
     decision?: "allow" | "deny" | null;
-    /** Question: hash of the normalised questions and option sets, and of each option's description and preview (optionsDigest). */
+    /** Question: hash of the headers and questions exactly as sent (no case, spacing or Unicode folding) and of optionsDigest; an exact match compares it. */
     fingerprint?: string | null;
     /** Question: each question's normalised option labels. */
     options?: string[][] | null;
-    /** Question: hash of what each option does besides its label (description, preview, multi, allowOther, secret). A re-worded match (similar) needs it equal; a record without it matches only exactly. */
+    /** Question: hash of every option exactly as sent (label, description, preview) and the multi, allowOther and secret switches. A re-worded match (similar) needs it equal; a record without it matches only exactly. */
     optionsDigest?: string | null;
     /** Approval: this path, or anything under it (inside the scope's project). */
     path?: string | null;
