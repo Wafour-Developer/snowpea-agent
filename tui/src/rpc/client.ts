@@ -155,6 +155,8 @@ export interface TuiClientListeners {
   onGuidelinesChanged?: (params: unknown) => void;
   /** The browser module's install job moved on (capability `browserModule`, M90 §16). */
   onBrowserModuleProgress?: (params: unknown) => void;
+  /** A browser waits on the person (capability `browserLoginHandoff`, M90 §9). */
+  onBrowserLoginPending?: (params: unknown) => void;
 }
 
 export class TuiClient {
@@ -243,6 +245,7 @@ export class TuiClient {
     untypedOn("project.trust.changed", (params) => this.listeners.onProjectTrustChanged?.(params));
     untypedOn("guidelines.changed", (params) => this.listeners.onGuidelinesChanged?.(params));
     untypedOn("browser.module.progress", (params) => this.listeners.onBrowserModuleProgress?.(params));
+    untypedOn("browser.login.pending", (params) => this.listeners.onBrowserLoginPending?.(params));
     untypedOn("sessions.changed", (params) => this.listeners.onSessionsChanged?.(params));
     untypedOn("settings.changed", (params: any) => {
       void this.loadUiLanguage();

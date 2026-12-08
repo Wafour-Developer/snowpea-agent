@@ -12,12 +12,14 @@
  */
 
 import { rpcErrorFacts } from "../state/external.js";
+import { loginLines, pickStep, readLoginSteps } from "../slash/browserLogin.js";
 import {
   AGENT_BROWSER_CAPABILITY,
   APPARMOR_NOTE,
   BROWSER_CAPABILITY,
   BROWSER_USAGE,
   JARVIS_BROWSER_CAPABILITY,
+  LOGIN_CAPABILITY,
   agentBrowserLine,
   jarvisBrowserLine,
   moduleLines,
@@ -37,6 +39,66 @@ export interface BrowserDeps {
   progress: ProgressPrinter;
   /** Asks the person to confirm (a keypress on a menu); resolves true only on an explicit yes. */
   confirm?: (question: string) => Promise<boolean>;
+  /**
+   * A masked prompt for a one-time code; resolves the typed text, or null when
+   * cancelled. The text goes to `browser.login.code` once and nowhere else: not
+   * a note, not the history, not a log.
+   */
+  askCode?: (question: string) => Promise<string | null>;
+}
+
+const LOGIN_REFUSED: Record<string, string> = {
+  terminal_locked: "the terminal is locked for web access: unlock it first (web.tunnel.unlock, in snowpea web settings or /web)",
+  local_only: "only the person on this computer may do that",
+};
+
+/** `/browser login [code|done|cancel <n>]` (capability `browserLoginHandoff`). */
+async function runLogin(command: Extract<BrowserCommand, { kind: "login" }>, deps: BrowserDeps): Promise<void> {
+  if (!deps.capabilities.includes(LOGIN_CAPABILITY)) {
+    deps.note("browser steps need a newer snowpea core (/update)");
+    return;
+  }
+  let steps;
+  try {
+    steps = readLoginSteps(await deps.call("browser.login.list", {}));
+  } catch (error: unknown) {
+    deps.note(failure("browser.login.list", error), true);
+    return;
+  }
+  if (command.action === "list" || command.ref === null) {
+    deps.note(loginLines(steps));
+    return;
+  }
+  const step = pickStep(steps, command.ref);
+  if (!step) {
+    deps.note(`no waiting step is named ${JSON.stringify(command.ref)}; /browser login lists them`);
+    return;
+  }
+  const params: Record<string, unknown> = { id: step.id };
+  let method = `browser.login.${command.action}`;
+  if (command.action === "code") {
+    if (!deps.askCode) {
+      deps.note("this terminal cannot take a code safely; nothing was sent", true);
+      return;
+    }
+    const code = await deps.askCode(`Code for ${step.origin}${step.otpLength ? ` (${step.otpLength} digits)` : ""}:`);
+    if (code === null || code === "") {
+      deps.toast("browser step: no code sent");
+      return;
+    }
+    params.code = code;
+    method = "browser.login.code";
+  }
+  try {
+    const answer = await deps.call(method, params);
+    const state = typeof answer?.state === "string" ? answer.state : "sent";
+    const wall = answer?.wall === true ? " The page still shows the sign-in wall." : "";
+    deps.note(`Browser step at ${step.origin}: ${command.action} — ${state}.${wall}`);
+  } catch (error: unknown) {
+    const facts = rpcErrorFacts(error);
+    // The error text is the daemon's; a code is never echoed from here.
+    deps.note(`browser step ${command.action} failed: ${(facts.code && LOGIN_REFUSED[facts.code]) ?? "the daemon refused it"}`, true);
+  }
 }
 
 const REFUSED: Record<string, string> = {
@@ -59,6 +121,10 @@ const NOT_STARTED: Record<string, string> = {
 export async function runBrowserCommand(command: BrowserCommand, deps: BrowserDeps): Promise<void> {
   if (command.kind === "invalid") {
     deps.note(`usage: ${BROWSER_USAGE}`);
+    return;
+  }
+  if (command.kind === "login") {
+    await runLogin(command, deps);
     return;
   }
   if (!deps.capabilities.includes(BROWSER_CAPABILITY)) {

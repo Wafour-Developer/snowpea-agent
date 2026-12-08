@@ -27,9 +27,12 @@ export type BrowserCommand =
   | { kind: "update"; check: boolean }
   | { kind: "uninstall" }
   | { kind: "apparmor" }
+  | { kind: "login"; action: "list" | "code" | "done" | "cancel"; ref: string | null }
   | { kind: "invalid"; usage: string };
 
-export const BROWSER_USAGE = "/browser [status | install | update [check] | uninstall | apparmor]";
+export const BROWSER_USAGE =
+  "/browser [status | install | update [check] | uninstall | apparmor | login [code|done|cancel <n>]]";
+export const LOGIN_CAPABILITY = "browserLoginHandoff";
 
 export const BROWSER_SUMMARY =
   "The headless snowpea browser: /browser status, install, update, uninstall, apparmor.";
@@ -40,6 +43,7 @@ export const BROWSER_ACTIONS: ReadonlyArray<{ action: string; summary: string }>
   { action: "update", summary: "Update the browser module (update check only reports)." },
   { action: "uninstall", summary: "Delete the browser module (profiles are kept)." },
   { action: "apparmor", summary: "How to give the module its sandbox on Linux." },
+  { action: "login", summary: "Steps a browser waits on you for: login code, done, cancel." },
 ];
 
 /** `null` when the line is not a `/browser` command. */
@@ -54,6 +58,13 @@ export function parseBrowserCommand(line: string): BrowserCommand | null {
   if (action === "install" && rest.length === 0) return { kind: "install" };
   if (action === "uninstall" && rest.length === 0) return { kind: "uninstall" };
   if (action === "apparmor" && rest.length === 0) return { kind: "apparmor" };
+  if (action === "login") {
+    if (rest.length === 0 || (rest.length === 1 && rest[0] === "list")) return { kind: "login", action: "list", ref: null };
+    const [sub, ref, ...more] = rest;
+    if ((sub === "code" || sub === "done" || sub === "cancel") && ref !== undefined && more.length === 0) {
+      return { kind: "login", action: sub, ref };
+    }
+  }
   if (action === "update") {
     if (rest.length === 0) return { kind: "update", check: false };
     if (rest.length === 1 && rest[0] === "check") return { kind: "update", check: true };

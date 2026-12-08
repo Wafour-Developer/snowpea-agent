@@ -58,6 +58,8 @@ import { OUTSIDE_CHANGE_NOTE, guidelinesSubCommands, parseGuidelinesCommand } fr
 import { GUIDELINES_CAPABILITY, runGuidelinesCommand } from "./hooks/guidelines.js";
 import { BROWSER_CAPABILITY, runBrowserCommand } from "./hooks/browser.js";
 import { ProgressPrinter, browserSubCommands, parseBrowserCommand } from "./slash/browser.js";
+import { pendingNote } from "./slash/browserLogin.js";
+import { CodePrompt } from "./components/CodePrompt.js";
 import { WebScreen } from "./components/WebScreen.js";
 import { useWebScreen, type WebScreenHook } from "./hooks/useWebScreen.js";
 import { webRemoteSupported } from "./state/web-remote.js";
@@ -714,6 +716,11 @@ export function App({
     question: string;
     answer: (yes: boolean) => void;
   } | null>(null);
+  /** `/browser login code`: the masked prompt for a one-time code, or null. The text is never kept here. */
+  const [codeAsk, setCodeAsk] = useState<{
+    question: string;
+    answer: (code: string | null) => void;
+  } | null>(null);
   /** The install job `/browser install|update` started: its progress events print as notes. */
   const browserProgressRef = useRef(new ProgressPrinter());
   /** What the open picker chooses: the session's model, or the vision model. */
@@ -1036,6 +1043,10 @@ export function App({
         }
       },
       // The browser module's install job (started by `/browser install|update`).
+      onBrowserLoginPending: (params) => {
+        const note = pendingNote(params);
+        if (note) dispatch({ type: "note", text: note, warning: true });
+      },
       onBrowserModuleProgress: (params) => {
         for (const text of browserProgressRef.current.accept(params)) dispatch({ type: "note", text });
       },
@@ -2305,6 +2316,16 @@ export function App({
         note: (text, warning) => dispatch({ type: "note", text, ...(warning ? { warning: true } : {}) }),
         toast: showToast,
         progress: browserProgressRef.current,
+        askCode: (question) =>
+          new Promise<string | null>((resolve) => {
+            setCodeAsk({
+              question,
+              answer: (code) => {
+                setCodeAsk(null);
+                resolve(code);
+              },
+            });
+          }),
         confirm: (question) =>
           new Promise<boolean>((resolve) => {
             setBrowserAsk({
@@ -3375,6 +3396,7 @@ export function App({
       update.phase === "confirm" ||
       guidelinesAsk !== null ||
       browserAsk !== null ||
+      codeAsk !== null ||
       modelPicker ||
       providers.ui !== null ||
       screens.ui !== null ||
@@ -3726,6 +3748,14 @@ export function App({
         </Box>
       ) : null}
 
+      {codeAsk !== null ? (
+        <CodePrompt
+          question={codeAsk.question}
+          onSubmit={codeAsk.answer}
+          isActive={state.pendingApproval === null && state.pendingQuestion === null}
+        />
+      ) : null}
+
       {browserAsk !== null ? (
         <Box flexDirection="column">
           <Text bold>{browserAsk.question}</Text>
@@ -3906,7 +3936,7 @@ export function App({
             setFocus(INPUT_FOCUS);
             void client.interrupt(sessionId).catch(() => undefined);
           }}
-          disabled={skillForm || mcpForm !== null || mcpCatalog !== null || mcpConfigure !== null || showHelp || update.phase === "confirm" || guidelinesAsk !== null || browserAsk !== null || update.phase === "running" || update.phase === "done" || approvalActive || queueFocused || !isInput(focus) || openAgent !== null || externalViewOnly !== null && externalOpen !== null || screens.ui !== null || security.ui !== null || web.ui !== null || trust.ui !== null || trust.gate !== null || feedback.ui !== null || providers.ui !== null || disk.open}
+          disabled={skillForm || mcpForm !== null || mcpCatalog !== null || mcpConfigure !== null || showHelp || update.phase === "confirm" || guidelinesAsk !== null || browserAsk !== null || codeAsk !== null || update.phase === "running" || update.phase === "done" || approvalActive || queueFocused || !isInput(focus) || openAgent !== null || externalViewOnly !== null && externalOpen !== null || screens.ui !== null || security.ui !== null || web.ui !== null || trust.ui !== null || trust.gate !== null || feedback.ui !== null || providers.ui !== null || disk.open}
         />
       )}
     </>
