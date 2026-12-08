@@ -25,10 +25,17 @@ Rules held here:
   steps (:meth:`Onboarding.on_enable`): when the file is missing, or setup is
   unfinished and nothing was touched for :data:`STALE_AFTER`.
 * The wake is a ``system`` turn: Jarvis may only greet and ask there.  It may
-  mark a step only in a turn the person started, or after the person answered
-  one of its *private* questions in this turn (``ask_user`` with
-  ``private: true`` reaches a messenger only in the bound person's private
-  chat, so a member of a group cannot answer it).
+  mark a step only in a turn that is verifiably the person's own request, or
+  with the person's answer to a *setup question* about that step
+  (``ask_user`` with ``setup_step``): the server writes its answers, asks it
+  privately (a messenger asks only in the bound person's private chat), and
+  the pick of a checked person — their own app, TUI or web login, or the
+  bound person in a chat; never a browser host, a connector or another chat
+  member — allows exactly one matching mark in that turn (Later: later, Skip:
+  skipped, Yes: done, Not now / Don't ask me again: every pending step).
+* ``onboarding_restart`` needs the person's own request *and* their press on
+  a server-written confirmation.
+* The store is under the tamper guard and written atomically (:class:`Onboarding`).
 * Every change emits ``jarvis.onboarding.changed`` (a person-only event).
 """
 
@@ -47,8 +54,10 @@ from typing import TYPE_CHECKING, Any
 from snowpea_core.agent import runtime_context
 from snowpea_core.jarvis import tools as jt
 from snowpea_core.jarvis.clock import iso, parse_iso
+from snowpea_core.security.tamper import FileGuard
 from snowpea_core.server.protocol import JarvisOnboardingState, JarvisOnboardingStep
 from snowpea_core.tools.registry import Tool, ToolContext, ToolResult
+from snowpea_core.util.atomic import write_atomic
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from snowpea_core.jarvis.service import JarvisService
@@ -111,8 +120,9 @@ STEP_GUIDE: dict[str, tuple[str, tuple[str, ...]]] = {
 
 #: What onboarding_mark tells Jarvis when it may not mark a step now.
 _NOT_PERSON = (
-    "mark a setup step only after the person answered: in a turn they started, or after "
-    "they answered your ask_user (private: true) in this turn. In a wake, only greet and ask"
+    "mark a setup step only after the person answered it: in a turn they started, or with "
+    "their answer to your ask_user with setup_step for this step in this turn, and only the "
+    "state their answer chose (each answer once). In a wake, only greet and ask"
 )
 
 
@@ -157,32 +167,54 @@ def _clean(raw: Any) -> dict[str, Any]:
 
 
 class Onboarding:
-    """The setup steps of one Jarvis service: store, conditions, wake, context line."""
+    """The setup steps of one Jarvis service: store, conditions, wake, context line.
+
+    The file is under the tamper guard (:class:`~snowpea_core.security.tamper.FileGuard`)
+    from the first use on (the service makes it at daemon start): the daemon is
+    its only writer, every decision reads the daemon's own copy, and a change
+    from outside — a setup marked finished, a reminder pushed away, the file
+    removed or replaced by a link — is put back and reported.  Writes go
+    through :func:`~snowpea_core.util.atomic.write_atomic` (a random temporary
+    name, opened exclusively and never through a link).
+    """
 
     def __init__(self, service: JarvisService) -> None:
         self.service = service
         self.path = Path(service.home) / FILE_NAME
         self._lock = threading.Lock()
+        home = getattr(getattr(getattr(service, "core", None), "paths", None), "home", None)
+        self.guard = FileGuard(self.path, home=home, what="Jarvis's setup record")
+        #: ``(path, what happened, note)`` when the file was changed from outside.
+        self.tamper_listeners: list[Any] = []
+        self.guard.listeners = self.tamper_listeners
 
     # -- the store -------------------------------------------------------------
     def _now(self) -> datetime:
         return self.service.clock.now()  # type: ignore[no-any-return]
 
-    def exists(self) -> bool:
-        return self.path.is_file()
+    def arm(self) -> None:
+        """Take the file as it is now; from here on only this store writes it."""
+        with self._lock:
+            self.guard.arm()
 
-    def read(self) -> dict[str, Any]:
+    def _bytes(self) -> bytes | None:
         try:
-            text = self.path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return _fresh()
+            return self.guard.verified()
         except OSError:
             log.warning("could not read %s", self.path, exc_info=True)
+            return None
+
+    def exists(self) -> bool:
+        return self._bytes() is not None
+
+    def read(self) -> dict[str, Any]:
+        data = self._bytes()
+        if data is None:
             return _fresh()
         try:
-            return _clean(json.loads(text))
-        except ValueError:
-            log.warning("%s is not JSON; starting setup afresh", self.path)
+            return _clean(json.loads(data.decode("utf-8")))
+        except (UnicodeDecodeError, ValueError):
+            log.warning("%s is unreadable; starting setup afresh", self.path)
             return _fresh()
 
     def _write(self, data: dict[str, Any]) -> None:
@@ -190,16 +222,10 @@ class Onboarding:
         folder.mkdir(parents=True, exist_ok=True)
         with contextlib.suppress(OSError):
             os.chmod(folder, 0o700)
-        body = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-        temp = self.path.with_name(f".{FILE_NAME}.{os.getpid()}.tmp")
-        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            with contextlib.suppress(OSError, AttributeError):
-                os.fchmod(fd, 0o600)
-            os.write(fd, body.encode("utf-8"))
-        finally:
-            os.close(fd)
-        os.replace(temp, self.path)
+        payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        # A guarded file is replaced even when a link was planted in its place.
+        write_atomic(self.path, payload, replace_link=self.guard.armed)
+        self.guard.wrote(payload)
 
     def _finish(self, data: dict[str, Any]) -> None:
         pending = [n for n in STEPS if data["steps"][n]["state"] == "pending"]
@@ -359,42 +385,61 @@ class Onboarding:
 
     # -- waking Jarvis ---------------------------------------------------------------
     async def on_enable(self) -> bool:
-        """Jarvis was just turned on: wake it once for setup when that is due (§2.3)."""
+        """Jarvis was just turned on: wake it once for setup when that is due (§2.3).
+
+        Every way of turning Jarvis on comes here (``jarvis.enable``, a
+        ``settings.set`` of ``jarvis.enabled``, an outside settings edit).  The
+        wake counts only once it reached Jarvis (a new turn, or a notice to a
+        running one): ``wokeAt`` is recorded after that, so a wake that found
+        no session is tried again the next time Jarvis comes on.
+        """
         existed = self.exists()
         data = self.read()
         if existed:
             if data.get("finishedAt"):
                 return False
-            touched = [parse_iso(data.get("startedAt")), parse_iso(data.get("wokeAt"))]
-            touched += [parse_iso(s.get("at")) for s in data["steps"].values()]
-            latest = max((t for t in touched if t is not None), default=None)
-            if latest is not None and self._now() - latest < STALE_AFTER:
-                return False
+            if data.get("wokeAt"):
+                touched = [parse_iso(data.get("startedAt")), parse_iso(data.get("wokeAt"))]
+                touched += [parse_iso(s.get("at")) for s in data["steps"].values()]
+                latest = max((t for t in touched if t is not None), default=None)
+                if latest is not None and self._now() - latest < STALE_AFTER:
+                    return False
+        satisfied = await self.conditions()
+        pending = [n for n in STEPS if data["steps"][n]["state"] == "pending"
+                   and not (satisfied.get(n) and not data.get("review"))]
+        if not pending:
+            await self._start()
+            await self.refresh()
+            return False
+        delivered = await self.service.deliver_wake(
+            wake_text(pending, first=not existed))
+        if delivered is None:
+            return False
+        await self._start(woke=True)
+        await self.refresh()
+        return True
+
+    async def _start(self, *, woke: bool = False) -> None:
+        """Record that setup started (and, with ``woke``, that Jarvis was told)."""
         now = iso(self._now())
         with self._lock:
             data = self.read()
             data["startedAt"] = data.get("startedAt") or now
+            if woke:
+                data["wokeAt"] = now
             self._write(data)
-        view = await self.refresh()
-        if view.next is None:
-            return False
-        with self._lock:
-            data = self.read()
-            data["wokeAt"] = iso(self._now())
-            self._write(data)
-        return bool(await self.service.deliver_wake(wake_text(view, first=not existed)))
 
     async def wake_for_restart(self) -> bool | None:
         """The person ran setup again from a surface: Jarvis continues it."""
         view = self.view()
         if view.next is None or not self.service.running:
             return None
-        return await self.service.deliver_wake(wake_text(view, restart=True))
+        pending = [n for n, s in view.steps.items() if s.state == "pending"]
+        return await self.service.deliver_wake(wake_text(pending, restart=True))
 
 
-def wake_text(view: JarvisOnboardingState, *, first: bool = False, restart: bool = False) -> str:
+def wake_text(pending: list[str], *, first: bool = False, restart: bool = False) -> str:
     """The fixed onboarding wake (§2.3): what is pending and how to start."""
-    pending = [n for n, s in view.steps.items() if s.state == "pending"]
     if restart:
         why = "The person asked to run setup again."
     elif first:
@@ -403,11 +448,11 @@ def wake_text(view: JarvisOnboardingState, *, first: bool = False, restart: bool
         why = "Jarvis mode was turned on again and setup is unfinished."
     return (
         f"{WAKE_MARK} {why} Pending setup steps: {', '.join(pending)}. Greet the person in one "
-        f"or two sentences and ask about the first step, {view.next}, with ask_user (private: "
-        "true; options such as Yes / Later / Skip, and 'Not now' / 'Don't ask me' for the whole "
-        "setup). This is a system wake: only greet and ask here. Mark steps and make proposals "
-        "after the person answers; one step per message. Call onboarding_state for what each "
-        "step asks."
+        f"or two sentences and ask about the first step, {pending[0]}, with ask_user and "
+        f"setup_step: \"{pending[0]}\" (the server adds the answers: Yes / Later / Skip, and "
+        "'Not now' / 'Don't ask me again' for the whole setup). This is a system wake: only "
+        "greet and ask here. Mark steps and make proposals after the person answers; one step "
+        "per message. Call onboarding_state for what each step asks."
     )
 
 
@@ -472,7 +517,28 @@ def onboarding_of(service: Any) -> Onboarding:
     if not isinstance(found, Onboarding):
         found = Onboarding(service)
         service.onboarding = found
+        try:
+            found.arm()
+        except Exception:  # noqa: BLE001 - the store works without its guard
+            log.warning("could not start the setup record's tamper guard", exc_info=True)
+        found.tamper_listeners.append(_tamper_listener(service))
     return found
+
+
+def _tamper_listener(service: Any) -> Any:
+    def on_tamper(path: str, happened: str, note: dict[str, Any] | None = None) -> None:
+        count = int((note or {}).get("count") or 1)
+        restored = bool((note or {}).get("restored", True))
+        again = f" ({count} times since the last notice)" if count > 1 else ""
+        back = "the file was put back" if restored else "putting the file back on disk failed"
+        summary = (f"Something outside snowpea changed Jarvis's setup record{again}; snowpea "
+                   f"did not use the change; {back}.")
+        with contextlib.suppress(Exception):
+            service.engine.ledger.record_decision(
+                kind="escalate", decided_by="auto", summary=summary[:160], decision="deny",
+                reason=f"tamper:{happened}", importance="high")
+
+    return on_tamper
 
 
 def _render_context(core: Any, session: Any) -> str:
@@ -500,14 +566,69 @@ def register_context_provider() -> None:
 
 # -- the tools ------------------------------------------------------------------------------
 
-#: ``session.<attr>``: the turn in which the person answered one of Jarvis's private questions.
-ANSWER_TURN_ATTR = "onboarding_answer_turn"
+#: ``session.<attr>``: ``(turn, {(step, state), …})`` — what the person's answers
+#: to Jarvis's setup questions in that turn let it mark, each once.
+GRANTS_ATTR = "onboarding_grants"
+
+#: The answers the server puts on a setup question (``ask_user`` with
+#: ``setup_step``): key -> (English, Korean) label.  Jarvis writes only the
+#: question; the options and what each one lets it mark are the server's.
+SETUP_ANSWERS: dict[str, tuple[str, str]] = {
+    "yes": ("Yes", "네"),
+    "later": ("Later", "나중에"),
+    "skip": ("Skip", "건너뛰기"),
+    "not_now": ("Not now (all setup)", "지금은 안 함 (설정 전체)"),
+    "never": ("Don't ask me again", "다시 묻지 않기"),
+}
+#: The answers a question about one step offers; a question about the whole setup
+#: (``setup_step: "all"``, the greeting) offers yes / not now / don't ask.
+STEP_ANSWERS: tuple[str, ...] = ("yes", "later", "skip", "not_now", "never")
+ALL_ANSWERS: tuple[str, ...] = ("yes", "not_now", "never")
+#: The server-owned confirmation ``onboarding_restart`` asks.
+RESTART_ANSWERS: dict[str, tuple[str, str]] = {
+    "run": ("Run setup again", "설정 다시 하기"),
+    "cancel": ("Cancel", "취소"),
+}
 
 
-def person_answered(session: Any) -> bool:
-    """The person answered a private ``ask_user`` of Jarvis's in the turn running now."""
+def _label(pair: tuple[str, str], locale: str) -> str:
+    return pair[1] if locale == "ko" else pair[0]
+
+
+def _answer_key(labels: dict[str, tuple[str, str]], selected: str) -> str | None:
+    for key, pair in labels.items():
+        if selected in pair:
+            return key
+    return None
+
+
+def grants_for(step: str, key: str) -> set[tuple[str, str]]:
+    """What one answer to a setup question about ``step`` lets Jarvis mark."""
+    if key == "not_now":
+        return {("all", "later")}
+    if key == "never":
+        return {("all", "skipped")}
+    if step == "all":
+        return set()  # "yes, let's set up": nothing to mark yet
+    return {"yes": {(step, "done")}, "later": {(step, "later")},
+            "skip": {(step, "skipped")}}.get(key, set())
+
+
+def _grants(session: Any) -> set[tuple[str, str]]:
+    """The marks the person's answers allow in the turn running now."""
     turn = getattr(session, "current_turn", None)
-    return bool(turn) and getattr(session, ANSWER_TURN_ATTR, None) == turn
+    held = getattr(session, GRANTS_ATTR, None)
+    if not turn or not held or held[0] != turn:
+        return set()
+    return held[1]  # type: ignore[no-any-return]
+
+
+def _grant(session: Any, allowed: set[tuple[str, str]]) -> None:
+    turn = getattr(session, "current_turn", None)
+    if not turn:
+        return
+    held = _grants(session)
+    setattr(session, GRANTS_ATTR, (turn, held | allowed))
 
 
 def _person_turn(ctx: ToolContext) -> bool:
@@ -517,9 +638,43 @@ def _person_turn(ctx: ToolContext) -> bool:
     return person_request(ctx) is not None
 
 
-def _may_change(ctx: ToolContext) -> None:
-    if not (_person_turn(ctx) or person_answered(ctx.session)):
+def _may_mark(ctx: ToolContext, step: str, state: str) -> None:
+    """The person's own request, or their answer to a setup question about this
+    step allowing this state; such an answer allows one mark (it is used up)."""
+    if _person_turn(ctx):
+        return
+    held = _grants(ctx.session)
+    if (step, state) not in held:
         raise jt.Refused(_NOT_PERSON)
+    held.discard((step, state))
+
+
+def _person_answer(result: ToolResult) -> str | None:
+    """The one option a checked person picked on a private question, or ``None``."""
+    rows = (result.meta or {}).get("answers") or []
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    selected = row.get("selected") or []
+    if (row.get("timed_out") or row.get("declined") or row.get("answeredBy") == "jarvis"
+            # Checked as the person by the queue: a person's own connection, or
+            # the messenger's bound person (a browser host or a connector is not).
+            or row.get("person") is not True or len(selected) != 1):
+        return None
+    return str(selected[0])
+
+
+async def _ask_person(ctx: ToolContext, question: str, header: str,
+                      labels: list[str]) -> str | None:
+    """Put a server-owned, private, single-choice question; the checked person's pick."""
+    from snowpea_core.tools import ask_user as ask_module
+
+    result = await ask_module.ask_user(ctx, {
+        "question": question, "header": header,
+        "options": [{"label": label} for label in labels],
+        "allowOther": False, "multi": False,
+    }, private=True)
+    return _person_answer(result) if result.ok else None
 
 
 def _state_text(service: Any, view: JarvisOnboardingState) -> str:
@@ -563,11 +718,11 @@ async def onboarding_state(ctx: ToolContext, args: dict[str, Any]) -> ToolResult
 
 async def onboarding_mark(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     service = jt._service(ctx)
-    _may_change(ctx)
     step = str(args.get("step") or "").strip()
     state = str(args.get("state") or "").strip()
     if state == "pending":
         raise jt.Refused("mark a step done, skipped or later; onboarding_restart reopens steps")
+    _may_mark(ctx, step, state)
     try:
         view = await onboarding_of(service).mark(step, state)
     except OnboardingError as exc:
@@ -580,47 +735,88 @@ async def onboarding_restart(ctx: ToolContext, args: dict[str, Any]) -> ToolResu
     service = jt._service(ctx)
     if not _person_turn(ctx):
         raise jt.Refused("run setup again only when the person asks for it in their own message")
-    view = await onboarding_of(service).restart(bool(args.get("review_all")))
+    from snowpea_core.util import i18n
+
+    locale = "ko" if str(i18n.current_locale() or "").lower().startswith("ko") else "en"
+    review = bool(args.get("review_all"))
+    if locale == "ko":
+        question = ("자비스 설정을 다시 할까요?" + (" 이미 마친 단계도 모두 다시 봅니다." if review
+                                              else " 미루거나 건너뛴 단계를 다시 묻습니다."))
+    else:
+        question = "Run Jarvis setup again?" + (
+            " Every step, done ones too, is asked again." if review
+            else " Steps you put off or skipped are asked again.")
+    picked = await _ask_person(ctx, question, "자비스 설정" if locale == "ko" else "Jarvis setup",
+                               [_label(pair, locale) for pair in RESTART_ANSWERS.values()])
+    if _answer_key(RESTART_ANSWERS, picked or "") != "run":
+        return jt._result("the person did not confirm running setup again; nothing changed")
+    view = await onboarding_of(service).restart(review)
     return jt._result(_state_text(service, view), next=view.next)
 
 
 def _private_ask_user(service: Any) -> Tool | None:
-    """Jarvis's ``ask_user`` with ``private``: and the note that the person answered."""
+    """Jarvis's ``ask_user`` with ``private`` and ``setup_step``.
+
+    ``setup_step`` makes it a setup question: private, one question, and the
+    answers are the server's (:data:`SETUP_ANSWERS`).  The checked person's pick
+    allows exactly the marks :func:`grants_for` gives, each once, in this turn.
+    """
     from snowpea_core.tools import ask_user as ask_module
 
     base = service.core.tools.get("ask_user")
     if base is None:
         return None
     schema = json.loads(json.dumps(base.input_schema or {"type": "object", "properties": {}}))
-    schema.setdefault("properties", {})["private"] = {
+    props = schema.setdefault("properties", {})
+    props["private"] = {
         "type": "boolean",
         "description": (
             "Ask only in the person's private chat, never in a group routed to you. Use it for "
-            "setup and anything about their accounts or settings."
+            "anything about their accounts or settings."
+        ),
+    }
+    props["setup_step"] = {
+        "type": "string",
+        "enum": [*STEPS, "all"],
+        "description": (
+            "A setup question about this step ('all': the whole setup, e.g. your greeting). "
+            "Write only 'question'; the server adds the answers (Yes / Later / Skip / Not now / "
+            "Don't ask me again) and asks it privately. The person's answer is what lets you "
+            "mark that step with onboarding_mark."
         ),
     }
 
     async def run(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         args = dict(args or {})
         private = bool(args.pop("private", False))
-        result = await ask_module.ask_user(ctx, args, private=private)
-        if private and result.ok and _answered_by_person(result):
-            setattr(ctx.session, ANSWER_TURN_ATTR, getattr(ctx.session, "current_turn", None))
+        step = args.pop("setup_step", None)
+        if step is None:
+            return await ask_module.ask_user(ctx, args, private=private)
+        if step not in (*STEPS, "all"):
+            return ToolResult(ok=False, error=f"setup_step is one of {', '.join(STEPS)} or all")
+        question = str(args.get("question") or "").strip()
+        if not question or args.get("questions"):
+            return ToolResult(ok=False, error=(
+                "a setup question is one 'question' (no 'questions' list); the server adds "
+                "the answers"))
+        from snowpea_core.util import i18n
+
+        locale = "ko" if str(i18n.current_locale() or "").lower().startswith("ko") else "en"
+        keys = ALL_ANSWERS if step == "all" else STEP_ANSWERS
+        header = str(args.get("header") or "").strip()[:40] or (
+            "자비스 설정" if locale == "ko" else "Jarvis setup")
+        result = await ask_module.ask_user(ctx, {
+            "question": question[:500], "header": header,
+            "options": [{"label": _label(SETUP_ANSWERS[k], locale)} for k in keys],
+            "allowOther": False, "multi": False,
+        }, private=True)
+        picked = _person_answer(result) if result.ok else None
+        key = _answer_key({k: SETUP_ANSWERS[k] for k in keys}, picked or "")
+        if key is not None:
+            _grant(ctx.session, grants_for(str(step), key))
         return result
 
     return dataclasses.replace(base, input_schema=schema, run=run)
-
-
-def _answered_by_person(result: ToolResult) -> bool:
-    rows = (result.meta or {}).get("answers") or []
-    return any(
-        (row.get("selected") or row.get("text")) and not row.get("timed_out")
-        and not row.get("declined") and row.get("answeredBy") != "jarvis"
-        # Checked as the person by the queue: a person's connection, or the
-        # messenger's bound person (a browser host or a connector is not).
-        and row.get("person") is True
-        for row in rows
-    )
 
 
 def factory(service: JarvisService) -> list[Tool]:
@@ -639,7 +835,8 @@ def factory(service: JarvisService) -> list[Tool]:
             "browser only once they are really set up), skipped (do not raise it again) or later "
             "(it may come back in a few days). step 'all' with later ('not now') or skipped "
             "('don't ask me') covers every pending step. Only after the person answered: in "
-            "their own turn, or after they answered your ask_user (private: true) in this turn.",
+            "their own turn, or as their answer to your ask_user with setup_step for this step "
+            "in this turn chose.",
             {
                 "step": {"type": "string", "enum": [*STEPS, "all"]},
                 "state": {"type": "string", "enum": ["done", "skipped", "later"]},
@@ -651,7 +848,8 @@ def factory(service: JarvisService) -> list[Tool]:
         jt._tool(
             "onboarding_restart",
             "Run setup again when the person asks for it: skipped and later steps return "
-            "(review_all: done ones too). Only in the person's own turn.",
+            "(review_all: done ones too). Only in the person's own turn; the server then asks "
+            "them to confirm with one press.",
             {"review_all": {"type": "boolean"}},
             [],
             onboarding_restart,
@@ -674,8 +872,9 @@ __all__ = [
     "Onboarding",
     "OnboardingError",
     "factory",
+    "SETUP_ANSWERS",
+    "grants_for",
     "onboarding_of",
-    "person_answered",
     "register_context_provider",
     "wake_text",
 ]

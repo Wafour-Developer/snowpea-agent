@@ -132,6 +132,9 @@ class Settled:
     record: JarvisProposal
     change: dict[str, Any]
     caller: Any = None
+    #: A "later" pressed by the person themselves (:func:`person_pressed`): anyone
+    #: who sees a card may press later, so a kind acts on it only when this is set.
+    person_later: bool = False
 
 
 #: ``apply(service, change, choices, action, caller) -> summary``: do what was confirmed.
@@ -573,7 +576,8 @@ class ProposalDesk:
                                error="not confirmed by a person; nothing changed")
             return
         if decision.action == "later":
-            await self._settle(live, spec, "later", by=by, action="later")
+            await self._settle(live, spec, "later", by=by, action="later",
+                               person_later=person_pressed(self.service, decision))
         elif decision.code == errors.APPROVAL_TIMEOUT:
             await self._settle(live, spec, "expired", by="system")
         elif decision.by == "interrupted":
@@ -586,7 +590,7 @@ class ProposalDesk:
         self, live: _Live, spec: ProposalKindSpec, state: str, *, by: str,
         choices: list[int] | None = None, action: str | None = None,
         error: str | None = None, summary: str | None = None, caller: Any = None,
-        tell: bool = True,
+        tell: bool = True, person_later: bool = False,
     ) -> None:
         self._live.pop(live.record.id, None)
         record = live.record.model_copy(update={
@@ -609,7 +613,8 @@ class ProposalDesk:
             })
         if spec.on_settled is not None:
             try:
-                await spec.on_settled(self.service, Settled(record, live.change(), caller))
+                await spec.on_settled(self.service, Settled(
+                    record, live.change(), caller, person_later=person_later))
             except Exception:  # noqa: BLE001 - a kind's follow-up never breaks the settle
                 log.warning("proposal %s follow-up failed", record.id, exc_info=True)
         await self._announce(record)
@@ -667,6 +672,26 @@ def _by(decision: Any, caller: Any) -> str:
     if by.startswith("gateway:"):
         return by.split(":")[1] or "messenger"
     return by or "unknown"
+
+
+def person_pressed(service: Any, decision: Any) -> bool:
+    """The card's answer came from the person: a person's own connection (the
+    app, the TUI, a web login), or the messenger chat's bound person.  A browser
+    host, a connector, another member of a chat and in-process callers are not."""
+    audit = getattr(decision, "audit", None) or {}
+    kind = audit.get("connection")
+    if kind in ("person", "remote_login"):
+        return True
+    by = str(getattr(decision, "by", "") or "")
+    if kind != "messenger" or not by.startswith("gateway:"):
+        return False
+    _gateway, platform, user = (by.split(":", 2) + ["", ""])[:3]
+    router = getattr(service.core, "gateway", None)
+    bindings = getattr(router, "_bindings", None) or {}
+    return bool(user) and any(
+        getattr(b, "platform", None) == platform and str(getattr(b, "user_id", "") or "") == user
+        and getattr(b, "state", None) == "active"
+        for b in bindings.values())
 
 
 def desk_of(service: Any) -> ProposalDesk:

@@ -437,6 +437,34 @@ async def test_a_later_does_not_reopen_a_step_the_person_skipped(rig: Rig) -> No
     assert steps.read()["steps"]["google"]["state"] == "skipped"
 
 
+async def test_a_later_someone_else_pressed_leaves_the_setup_step_alone(rig: Rig) -> None:
+    """Review #10: anyone who sees a card may say later; only the person's own press
+    changes their setup."""
+    from snowpea_core.jarvis import onboarding
+
+    await rig.jarvis_on(setup_open=True)
+    steps = onboarding.onboarding_of(rig.service)
+    # (A connector or a browser cannot answer this card at all: settings_gate refuses them.)
+    for respond in ({"by": f"gateway:telegram:{MEMBER}"}, {"by": "client"}):
+        result = await rig.tool("connect_propose", {"preset": "google"})
+        [request] = rig.pending()
+        await rig.core.approvals.respond(request.requestId, "deny", action="later", **respond)
+        await rig.settled(result.meta["proposalId"], "later")
+        await asyncio.sleep(0.05)
+        assert steps.read()["steps"]["google"]["state"] == "pending", respond
+    # The person's own press (their app) still counts.
+    result = await rig.tool("connect_propose", {"preset": "google"})
+    [request] = rig.pending()
+    await rig.core.approvals.respond(request.requestId, "deny", by="tui-s",
+                                     conn=_person("tui"), action="later")
+    await rig.settled(result.meta["proposalId"], "later")
+    for _ in range(int(TIMEOUT / 0.02)):
+        if steps.read()["steps"]["google"]["state"] == "later":
+            break
+        await asyncio.sleep(0.02)
+    assert steps.read()["steps"]["google"]["state"] == "later"
+
+
 # -- connect_status ----------------------------------------------------------------------
 
 

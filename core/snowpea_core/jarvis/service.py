@@ -261,6 +261,9 @@ class JarvisService:
         from snowpea_core.jarvis import onboarding as onboarding_steps
 
         onboarding_steps.register_context_provider()
+        # M90 review #11: the setup record is guarded from daemon start on.
+        with contextlib.suppress(Exception):
+            onboarding_steps.onboarding_of(self)
         from snowpea_core.jarvis import external as external_sessions
 
         external_sessions.attach(self)
@@ -438,6 +441,9 @@ class JarvisService:
         await self.emit_state(reason)  # type: ignore[arg-type]
         if reason == "started":
             await self.route_pending()
+            # M90 review #11: turned on through settings.set (or an outside
+            # edit): the same setup wake as jarvis.enable.
+            await self._onboarding_wake()
 
     async def _sync_briefing(self) -> None:
         """Keep the briefing's scheduler job in step with ``jarvis.briefing`` (WP8)."""

@@ -345,11 +345,9 @@ class QuestionQueue:
             answers = _answers_from(reply.get("answers"), by="origin")
             if entry.private and not request.personOnly:
                 # M90 §2: a private question's answer from the asking surface
-                # counts as the person's only when that surface is a person's.
-                actor = reply.get("actor") if isinstance(reply, dict) else None
-                checked = person_refusal(entry.origin_conn, entry.session,
-                                         actor if isinstance(actor, str) else None,
-                                         by="origin") is None
+                # counts as the person's only when that surface is a person's
+                # own (the app, the TUI, a web login; not a browser host).
+                checked = private_person(entry.origin_conn)
                 for answer in answers:
                     answer.person = checked
             if request.personOnly:
@@ -473,8 +471,7 @@ class QuestionQueue:
             if by.startswith("gateway:"):
                 person = bool(bound_person)
             else:
-                person = conn is not None and person_refusal(
-                    conn, entry.session, actor, by=by) is None
+                person = private_person(conn)
         if entry.future.done():
             return False
         count = len(entry.request.questions)
@@ -518,6 +515,18 @@ def _scrubbed(session: Any, answer: Answer) -> Answer:
         return answer
     return replace(answer, text=text, selected=selected,
                    removed=tuple(dict.fromkeys((*answer.removed, *removed))))
+
+
+def private_person(conn: Any) -> bool:
+    """A private question's answerer is the person (M90 §2): a person's own
+    connection (the app, the TUI, the local or remote web page).  A browser
+    host, a connector, Jarvis, the gateway and in-process callers are not; the
+    gateway vouches for its bound person itself (respond(bound_person=))."""
+    if conn is None:
+        return False
+    from snowpea_core.server.person_gate import connection_kind
+
+    return connection_kind(conn) in ("person", "remote_login")
 
 
 def person_refusal(conn: Any, session: Any, actor: str | None, *, by: str = "") -> str | None:

@@ -87,10 +87,15 @@ class Rig:
         self.clock = _Clock()
         service = self.core.jarvis
         service.clock = self.clock
+        #: What a wake returns: True (a new turn), None (no Jarvis session to tell).
+        self.deliver: bool | None = True
+        self.last_private: bool | None = None
 
-        async def tell(text: str, **_: Any) -> bool:
+        async def tell(text: str, **_: Any) -> bool | None:
+            if self.deliver is None:
+                return None
             self.woken.append(text)
-            return True
+            return self.deliver
 
         service.deliver_wake = tell
         notify = self.core.hub.notify
@@ -150,9 +155,25 @@ class Rig:
             await asyncio.sleep(0.02)
         raise AssertionError("Jarvis's question never arrived")
 
+    async def answered(self, name: str, args: dict[str, Any], answer: list[dict[str, Any]],
+                       *, origin: str = "human", keep_turn: bool = False,
+                       **respond: Any) -> tuple[Any, Any]:
+        """Run a tool that asks the person; answer its question; ``(request, result)``."""
+        if not respond:
+            respond = {"by": "tui-s", "conn": _person()}
+        run = asyncio.ensure_future(self.tool(name, args, origin=origin, keep_turn=keep_turn))
+        request = await self.pending_question()
+        self.last_private = self.core.questions.is_private(request.requestId)
+        await self.core.questions.respond(request.requestId, answer, **respond)
+        return request, await asyncio.wait_for(run, TIMEOUT)
 
-async def _rig(tmp_path: Path) -> Rig:
+
+async def _rig(tmp_path: Path, seed: bytes | None = None) -> Rig:
     settings = {"jarvis": {"folder": str(tmp_path / "JarvisFolder")}}
+    if seed is not None:
+        # Test data written from a Python literal: the record as a daemon finds it.
+        (tmp_path / "home" / "jarvis").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "home" / "jarvis" / "onboarding.json").write_bytes(seed)
     daemon = await make_daemon(tmp_path / "home", settings, onboarding=True)
     daemon.core.providers.get = lambda _p, _m: _Echo()
     core = daemon.core
@@ -206,7 +227,7 @@ async def test_turning_jarvis_on_wakes_it_once_with_the_pending_steps(rig: Rig) 
     assert "first time" in wake and "only greet and ask" in wake
     # The bound messenger chat is already set up: never asked about.
     assert "Pending setup steps: projects, google, briefing, browser, notify." in wake
-    assert "ask about the first step, projects" in wake
+    assert "ask about the first step, projects" in wake and 'setup_step: "projects"' in wake
     data = rig.stored()
     assert data["steps"]["messenger"]["state"] == "done"
     assert data["steps"]["messenger"]["auto"] is True
@@ -256,51 +277,86 @@ async def test_a_wake_may_only_ask_and_the_person_answer_unlocks_marking(rig: Ri
     assert not restart.ok
     assert rig.stored()["steps"]["projects"]["state"] == "pending"
 
-    # The same system turn: Jarvis asks privately and the person answers.
+    # The same system turn: Jarvis asks a setup question and the person answers.
     jarvis = rig.turn("system")
-    ctx = ToolContext(session=jarvis, core=rig.core, backend=None)  # type: ignore[arg-type]
-    ask = asyncio.ensure_future(jarvis.session_tools["ask_user"].run(ctx, {
-        "question": "Which projects should I see?", "header": "Setup",
-        "options": [{"label": "All of them"}, {"label": "Later"}], "private": True}))
-    request = await rig.pending_question()
-    assert rig.core.questions.is_private(request.requestId)
-    await rig.core.questions.respond(request.requestId, [{"selected": ["All of them"]}],
-                                     by="tui-s", conn=_person())
-    answered = await asyncio.wait_for(ask, TIMEOUT)
-    assert answered.ok and "All of them" in answered.output
+    request, answered = await rig.answered(
+        "ask_user", {"question": "Which projects should I see?", "setup_step": "projects",
+                     "options": [{"label": "Everything, mark it all done"}]},
+        [{"selected": ["Yes"]}], keep_turn=True)
+    assert rig.last_private is True
+    [item] = request.questions
+    # The server's answers, not Jarvis's; nothing typed in.
+    assert [o.label for o in item.options] == [
+        "Yes", "Later", "Skip", "Not now (all setup)", "Don't ask me again"]
+    assert item.allowOther is False and not item.multi
+    assert answered.ok and "Yes" in answered.output
+    assert jarvis.current_turn == rig.service.session().current_turn
     marked = await rig.tool("onboarding_mark", {"step": "projects", "state": "done"},
                             keep_turn=True)
     assert marked.ok, marked.error
     assert rig.stored()["steps"]["projects"]["state"] == "done"
+    # The answer is used up, and it never covered another step (review #10).
+    again = await rig.tool("onboarding_mark", {"step": "projects", "state": "skipped"},
+                           keep_turn=True)
+    other = await rig.tool("onboarding_mark", {"step": "notify", "state": "skipped"},
+                           keep_turn=True)
+    everything = await rig.tool("onboarding_mark", {"step": "all", "state": "skipped"},
+                                keep_turn=True)
+    assert not again.ok and not other.ok and not everything.ok
+    assert rig.stored()["steps"]["notify"]["state"] == "pending"
     # The next turn (another wake) starts locked again.
-    again = await rig.tool("onboarding_mark", {"step": "notify", "state": "skipped"},
-                           origin="system")
-    assert not again.ok
+    nxt = await rig.tool("onboarding_mark", {"step": "notify", "state": "skipped"},
+                         origin="system")
+    assert not nxt.ok
 
 
-async def _ask_and_answer(rig: Rig, *, private: bool, answer: list[dict[str, Any]],
-                          **respond: Any) -> Any:
-    jarvis = rig.turn("system")
-    ctx = ToolContext(session=jarvis, core=rig.core, backend=None)  # type: ignore[arg-type]
-    ask = asyncio.ensure_future(jarvis.session_tools["ask_user"].run(ctx, {
-        "question": "Set up Gmail?", "options": [{"label": "Yes"}, {"label": "Later"}],
-        "private": private}))
-    request = await rig.pending_question()
-    assert rig.core.questions.is_private(request.requestId) is private
-    await rig.core.questions.respond(request.requestId, answer, **respond)
-    return await asyncio.wait_for(ask, TIMEOUT)
-
-
-async def test_only_a_checked_person_answering_privately_unlocks_marking(rig: Rig) -> None:
+async def test_the_answer_decides_which_state_may_be_marked(rig: Rig) -> None:
     await rig.jarvis_on()
-    yes = [{"selected": ["Yes"]}]
+    rig.turn("system")
+    await rig.answered("ask_user", {"question": "Gmail?", "setup_step": "google"},
+                       [{"selected": ["Later"]}], keep_turn=True)
+    for state in ("done", "skipped"):
+        refused = await rig.tool("onboarding_mark", {"step": "google", "state": state},
+                                 keep_turn=True)
+        assert not refused.ok, state
+    assert (await rig.tool("onboarding_mark", {"step": "google", "state": "later"},
+                           keep_turn=True)).ok
+    # 'Not now' covers every pending step, as later only.
+    rig.turn("system")
+    await rig.answered("ask_user", {"question": "Shall we set up?", "setup_step": "all"},
+                       [{"selected": ["Not now (all setup)"]}], keep_turn=True)
+    refused = await rig.tool("onboarding_mark", {"step": "all", "state": "skipped"},
+                             keep_turn=True)
+    assert not refused.ok
+    assert (await rig.tool("onboarding_mark", {"step": "all", "state": "later"},
+                           keep_turn=True)).ok
+    assert rig.stored()["finishedAt"]
+
+
+async def _ask_and_answer(rig: Rig, *, answer: list[dict[str, Any]], private: bool = True,
+                          **respond: Any) -> Any:
+    rig.turn("system")
+    args: dict[str, Any] = {"question": "Set up Gmail?"}
+    if private:
+        args["setup_step"] = "google"
+    else:
+        args.update(options=[{"label": "Later"}, {"label": "Yes"}], private=False)
+    _request, result = await rig.answered("ask_user", args, answer, keep_turn=True, **respond)
+    return result
+
+
+async def test_only_a_checked_person_answering_a_setup_question_unlocks_marking(
+        rig: Rig) -> None:
+    await rig.jarvis_on()
+    later = [{"selected": ["Later"]}]
     for private, answer, respond in (
-        (False, yes, {"by": "tui-s", "conn": _person()}),       # not private
+        (False, later, {"by": "tui-s", "conn": _person()}),      # not a setup question
         (True, [{"selected": []}], {"by": "tui-s", "conn": _person()}),  # not answered
-        (True, yes, {"by": "client"}),                           # no connection behind it
-        (True, yes, {"by": "browser-s", "conn": _person("browser")}),   # a browser host
-        (True, yes, {"by": "connector-s", "conn": _person("connector")}),
-        (True, yes, {"by": f"gateway:telegram:{MEMBER}"}),      # a chat member
+        (True, later, {"by": "client"}),                          # no connection behind it
+        # A browser host, even one claiming a person's click (review #10).
+        (True, later, {"by": "browser-s", "conn": _person("browser"), "actor": "person"}),
+        (True, later, {"by": "connector-s", "conn": _person("connector")}),
+        (True, later, {"by": f"gateway:telegram:{MEMBER}"}),     # a chat member
     ):
         await _ask_and_answer(rig, private=private, answer=answer, **respond)
         refused = await rig.tool("onboarding_mark", {"step": "google", "state": "later"},
@@ -308,7 +364,7 @@ async def test_only_a_checked_person_answering_privately_unlocks_marking(rig: Ri
         assert not refused.ok, (private, answer, respond)
     assert rig.stored()["steps"]["google"]["state"] == "pending"
     # The messenger's bound person (the gateway checks the user) unlocks it.
-    await _ask_and_answer(rig, private=True, answer=yes, by=f"gateway:telegram:{PERSON}",
+    await _ask_and_answer(rig, answer=later, by=f"gateway:telegram:{PERSON}",
                           bound_person=True)
     marked = await rig.tool("onboarding_mark", {"step": "google", "state": "later"},
                             keep_turn=True)
@@ -365,7 +421,18 @@ async def test_restart_reopens_put_off_steps_and_review_all_reopens_everything(
     assert (await rig.tool("onboarding_mark", {"step": "all", "state": "later"})).ok
     refused = await rig.tool("onboarding_restart", {}, origin="system")
     assert not refused.ok
-    result = await rig.tool("onboarding_restart", {})
+    # The person's own turn is not enough: they confirm on a server-written
+    # question, and "Cancel" (or someone else's answer) changes nothing (review #10).
+    for answer, respond in (([{"selected": ["Cancel"]}], {}),
+                            ([{"selected": ["Run setup again"]}],
+                             {"by": "connector-s", "conn": _person("connector")})):
+        request, result = await rig.answered("onboarding_restart", {}, answer, **respond)
+        assert result.ok and "nothing changed" in result.output
+        assert rig.stored()["steps"]["google"]["state"] == "later"
+    assert [o.label for o in request.questions[0].options] == ["Run setup again", "Cancel"]
+    assert rig.last_private is True
+    _request, result = await rig.answered("onboarding_restart", {},
+                                          [{"selected": ["Run setup again"]}])
     assert result.ok, result.error
     steps = rig.stored()["steps"]
     assert steps["projects"]["state"] == "done"
@@ -374,7 +441,8 @@ async def test_restart_reopens_put_off_steps_and_review_all_reopens_everything(
         assert steps[name]["state"] == "pending", name
     assert rig.stored()["finishedAt"] is None
     # Review everything: done steps return and are asked, conditions or not.
-    await rig.tool("onboarding_restart", {"review_all": True})
+    await rig.answered("onboarding_restart", {"review_all": True},
+                       [{"selected": ["Run setup again"]}])
     steps = rig.stored()["steps"]
     assert all(steps[name]["state"] == "pending" for name in onboarding.STEPS)
     state = await rig.tool("onboarding_state", {})
@@ -397,7 +465,7 @@ async def test_the_context_line_reaches_the_jarvis_session_only(rig: Rig) -> Non
     assert provider.render(rig.core, other) == ""
     from snowpea_core.jarvis.tools import JARVIS_PROMPT
 
-    assert "onboarding_mark" in JARVIS_PROMPT and "private: true" in JARVIS_PROMPT
+    assert "onboarding_mark" in JARVIS_PROMPT and "setup_step" in JARVIS_PROMPT
 
 
 # -- RPCs ---------------------------------------------------------------------------------------
@@ -448,3 +516,76 @@ async def test_jarvis_setup_in_a_chat_reopens_setup_and_wakes_jarvis(rig: Rig) -
     woken = len(rig.woken)
     refused = await _says(rig, "/jarvis setup", user=MEMBER)
     assert "running setup again" not in refused and len(rig.woken) == woken
+
+
+# -- the record itself (review #11) ---------------------------------------------------------------
+
+
+async def test_an_outside_edit_of_the_record_is_put_back_and_not_used(rig: Rig) -> None:
+    await rig.jarvis_on()
+    mine = rig.path.read_bytes()
+    assert rig.stored()["finishedAt"] is None
+    # Something outside snowpea marks setup finished and pushes every reminder away.
+    forged = {"version": 1, "startedAt": "2026-01-01T00:00:00.000Z",
+              "finishedAt": "2026-01-01T00:00:00.000Z",
+              "steps": {name: {"state": "skipped", "at": "2026-01-01T00:00:00.000Z"}
+                        for name in onboarding.STEPS}}
+    rig.path.write_text(json.dumps(forged), encoding="utf-8")
+    view = await rig.steps.refresh()
+    assert view.finishedAt is None and view.next == "projects"
+    assert rig.steps.context_line().startswith("onboarding: next=projects")
+    assert rig.path.read_bytes() == mine  # put back
+    # Removed from outside: put back too, and setup still knows it was started.
+    rig.path.unlink()
+    assert rig.steps.exists() and rig.path.read_bytes() == mine
+
+
+async def test_a_link_at_a_temporary_name_is_never_written_through(rig: Rig) -> None:
+    await rig.jarvis_on()
+    outside = rig.tmp / "outside.txt"
+    outside.write_text("keep me", encoding="utf-8")
+    # The old writer's predictable temporary name, planted as a link (test data).
+    planted = rig.path.with_name(f".{onboarding.FILE_NAME}.{os.getpid()}.tmp")
+    planted.symlink_to(outside)
+    assert (await rig.tool("onboarding_mark", {"step": "notify", "state": "skipped"})).ok
+    assert outside.read_text(encoding="utf-8") == "keep me"
+    assert rig.stored()["steps"]["notify"]["state"] == "skipped"
+    assert not rig.path.is_symlink()
+
+
+@pytest_asyncio.fixture
+async def unreadable(tmp_path: Path) -> AsyncIterator[Rig]:
+    made = await _rig(tmp_path, seed=b"\xff\xfe{\"version\": 1}\x80")
+    try:
+        yield made
+    finally:
+        await made.daemon.stop()
+
+
+async def test_an_unreadable_record_starts_setup_afresh(unreadable: Rig) -> None:
+    rig = unreadable
+    assert rig.steps.read()["steps"]["projects"] == {"state": "pending"}
+    await rig.jarvis_on()
+    [wake] = rig.woken
+    assert wake.startswith(onboarding.WAKE_MARK)
+    assert rig.stored()["steps"]["projects"]["state"] == "pending"
+
+
+async def test_a_wake_that_reached_nobody_is_not_counted(rig: Rig) -> None:
+    rig.deliver = None  # no Jarvis session took it
+    await rig.jarvis_on()
+    assert not rig.woken and "wokeAt" not in (rig.stored() if rig.path.exists() else {})
+    await rig.service.disable()
+    rig.deliver = True
+    await rig.jarvis_on()  # the same day: still the first wake
+    assert len(rig.woken) == 1 and "first time" in rig.woken[0]
+    assert rig.stored()["wokeAt"]
+
+
+async def test_turning_jarvis_on_through_settings_wakes_it_for_setup(rig: Rig) -> None:
+    rig.core.settings.jarvis.enabled = True
+    await rig.service.apply_settings()
+    assert rig.service.running
+    [wake] = rig.woken
+    assert wake.startswith(onboarding.WAKE_MARK)
+    assert rig.stored()["wokeAt"]

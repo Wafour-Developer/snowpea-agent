@@ -11,9 +11,10 @@ not written by the model) and checks the result.
 ``connect_propose`` puts a card to the person.  It is a *local-only* kind: its
 one allow is "open on this PC" (``open_window``), pressed at the PC; a chat or a
 remote web login may only decline it or say later (the approval queue refuses
-anything else), and a later is remembered as the onboarding step ``google`` =
-``later``.  Nothing is written by the proposal itself: the settings form on the
-PC does the apply, behind its own person-only, local-only gate.
+anything else), and a later the person pressed themselves is remembered as the
+onboarding step ``google`` = ``later``.  Nothing is written by the proposal
+itself: the settings form on the PC does the apply, behind its own person-only,
+local-only gate.
 
 ``connect_status`` reads ``mcp.preset.check`` (masked account, no secrets) and,
 on request, returns the guide.
@@ -229,8 +230,12 @@ async def _apply(service: JarvisService, change: dict[str, Any], _choices: list[
 
 
 async def _settled(service: JarvisService, settled: Settled) -> None:
-    """A later (a chat can only say that) is remembered as the onboarding step ``later``."""
-    if settled.record.state != "later":
+    """A later (a chat can only say that) is remembered as the onboarding step ``later``.
+
+    Only the person's own press counts (``Settled.person_later``: their app, TUI or
+    web login, or the bound person in a chat); anyone who sees a card may press
+    later, and that must not change the person's setup."""
+    if settled.record.state != "later" or not settled.person_later:
         return
     step = GUIDED.get(str(settled.change.get("preset") or ""))
     if step is None:
