@@ -260,6 +260,14 @@ PERSON_METHODS: dict[str, bool] = {
     # them (a remote web login too); only a local person replaces them.
     "guidelines.get": False,
     "guidelines.set": True,
+    # M90 §16: the headless browser module downloads and later runs an
+    # executable; people read its status (a remote web login too), only a local
+    # person installs, updates, removes it or asks for the AppArmor root step.
+    "browser.module.status": False,
+    "browser.module.install": True,
+    "browser.module.update": True,
+    "browser.module.uninstall": True,
+    "browser.module.apparmor": True,
     # M90 §3: people read Jarvis's proposal history (a remote web login too).
     "jarvis.proposal.list": False,
     # M90 §2: Jarvis's setup steps are the person's (a remote web login too).

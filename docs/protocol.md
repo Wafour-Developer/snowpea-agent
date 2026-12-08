@@ -45,6 +45,7 @@ Server capabilities advertised in the `system.hello` result:
 - `batchedFileTools`
 - `browserActor`
 - `browserMemoryList`
+- `browserModule`
 - `browserPersonApprovals`
 - `browserProjectTrust`
 - `byteExactEdits`
@@ -201,6 +202,11 @@ Server capabilities advertised in the `system.hello` result:
 | [`audio.speak`](#audiospeak) | client → server | Synthesise speech, optionally playing it on the daemon's machine. |
 | [`audio.transcribe`](#audiotranscribe) | client → server | Transcribe recorded audio to text. |
 | [`audio.voices`](#audiovoices) | client → server | List the voices one speech engine offers here. |
+| [`browser.module.apparmor`](#browsermoduleapparmor) | client → server | Headless browser module (M90 §16.7): the AppArmor profile for the installed module (its template filled with the resolved versions folder; a symbolic link there is refused) and the root commands the PERSON runs. Core never runs them. A local person only. |
+| [`browser.module.install`](#browsermoduleinstall) | client → server | Headless browser module (M90 §16): install the newest module whose core range holds this core (or exactly version). The feed's ed25519 signature, its expiry and the archive's SHA-256 are checked first. Runs as a job: browser.module.progress events, the last one done or failed. Already installed: probes the sandbox again (after the AppArmor step). A local person only. |
+| [`browser.module.status`](#browsermodulestatus) | client → server | Headless browser module (M90 §16, capability browserModule): what core installed under $SNOWPEA_HOME/browser, whether this core may launch it, and the latest version from the last feed read (no network). People only; a remote web login may read it. |
+| [`browser.module.uninstall`](#browsermoduleuninstall) | client → server | Headless browser module (M90 §16): delete the version folders core recorded and its records. Profiles are kept. Refused while a module process runs (browser_module_busy): stop it first. A local person only. |
+| [`browser.module.update`](#browsermoduleupdate) | client → server | Headless browser module (M90 §16): update to the newest compatible module (check: report only; forCore: stage it for a core not running yet). While a module process runs, the switch waits (pending_restart_of_browser). Not installed: not_found. A local person only. |
 | [`checkpoint.delete`](#checkpointdelete) | client → server | Delete one checkpoint, or all checkpoints for a session. |
 | [`checkpoint.diff`](#checkpointdiff) | client → server | Show what restoring a checkpoint would change from the current workdir. |
 | [`checkpoint.list`](#checkpointlist) | client → server | List restore checkpoints for a session, newest first. |
@@ -877,6 +883,115 @@ List the voices one speech engine offers here.
 | field | type | required | description |
 |---|---|---|---|
 | `voices` | `({ gender?: string \| null; id: string; installed?: boolean; label: string; language?: string; sample?: boolean; sizeBytes?: number \| null; })[]` | no | Installed voices first, then by language and id. |
+
+### `browser.module.apparmor`
+
+*Direction:* client → server
+
+Headless browser module (M90 §16.7): the AppArmor profile for the installed module (its template filled with the resolved versions folder; a symbolic link there is refused) and the root commands the PERSON runs. Core never runs them. A local person only.
+
+**Params**
+
+_No params (send `{}`)._
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `commands` | `string[][]` | no | The exact commands (text goes to the first one's stdin). Core never runs them: the CLI runs them with sudo after the person says yes, the desktop app with pkexec. |
+| `needed` | `boolean` | yes | AppArmor restricts unprivileged user namespaces on this machine. |
+| `reason` | `string \| null` | no | Why no profile can be made. |
+| `sha256` | `string \| null` | no | SHA-256 of text. |
+| `target` | `string` | yes | Where the person's root step writes it. |
+| `text` | `string \| null` | no | The filled profile: show it to the person before the step. |
+
+### `browser.module.install`
+
+*Direction:* client → server
+
+Headless browser module (M90 §16): install the newest module whose core range holds this core (or exactly version). The feed's ed25519 signature, its expiry and the archive's SHA-256 are checked first. Runs as a job: browser.module.progress events, the last one done or failed. Already installed: probes the sandbox again (after the AppArmor step). A local person only.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `version` | `string \| null` | no | Exactly this version (from the feed or its history), if it fits this core. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `available` | `boolean \| null` | no | browser.module.update: a newer compatible module exists. |
+| `current` | `string \| null` | no | The installed version. |
+| `jobId` | `string \| null` | no | The job, as in the events. |
+| `reason` | `string \| null` | no | Why nothing started or nothing is available. |
+| `started` | `boolean` | yes | A job runs; its browser.module.progress events follow. |
+| `version` | `string \| null` | no | The version the job installs. |
+
+### `browser.module.status`
+
+*Direction:* client → server
+
+Headless browser module (M90 §16, capability browserModule): what core installed under $SNOWPEA_HOME/browser, whether this core may launch it, and the latest version from the last feed read (no network). People only; a remote web login may read it.
+
+**Params**
+
+_No params (send `{}`)._
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `apparmorNeeded` | `boolean` | no | Linux with AppArmor restricting user namespaces: the person's one-time root step (browser.module.apparmor) would give the module its sandbox. |
+| `compatible` | `boolean` | yes | The installed module may be launched by this core (range, protocol, sandbox). |
+| `installed` | `{ coreRange?: string[] \| null; installedAt?: string \| null; path?: string \| null; roles?: string[]; sandbox?: string \| null; sha256?: string \| null; version: string; } \| null` | no | current.json; null when no module is installed. |
+| `instances` | `({ pid?: number \| null; role: string; sessions?: number; state: string; })[]` | no | Running module processes (filled by the launcher). |
+| `latest` | `{ checkedAt?: string \| null; compatible: boolean; size?: number \| null; version: string; } \| null` | no | From the last feed read (no network on status). |
+| `pending` | `string \| null` | no | A staged version: switched to when no module process runs, or at the next daemon start (after snowpea update). |
+| `previous` | `string \| null` | no | The version kept for a rollback. |
+| `reason` | `string \| null` | no | Why not: 'not_installed', 'core_range', 'protocol', 'missing' (the executable is gone), 'sandbox_none'. |
+| `target` | `string` | yes | This machine's module key, e.g. 'linux_x64'. |
+
+### `browser.module.uninstall`
+
+*Direction:* client → server
+
+Headless browser module (M90 §16): delete the version folders core recorded and its records. Profiles are kept. Refused while a module process runs (browser_module_busy): stop it first. A local person only.
+
+**Params**
+
+_No params (send `{}`)._
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `removed` | `string[]` | no | Version folders deleted (only the ones core recorded); profiles are kept. |
+
+### `browser.module.update`
+
+*Direction:* client → server
+
+Headless browser module (M90 §16): update to the newest compatible module (check: report only; forCore: stage it for a core not running yet). While a module process runs, the switch waits (pending_restart_of_browser). Not installed: not_found. A local person only.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `auto` | `boolean` | no | Asked by plain snowpea update: nothing happens when browser.module.autoUpdate is false (reason 'auto_update_off'). |
+| `check` | `boolean` | no | Only report whether an update is available. |
+| `forCore` | `string \| null` | no | Stage the newest module that fits this core version instead of the running one (plain snowpea update, after the core upgrade). Never switches: the next daemon start does, when the new core runs. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `available` | `boolean \| null` | no | browser.module.update: a newer compatible module exists. |
+| `current` | `string \| null` | no | The installed version. |
+| `jobId` | `string \| null` | no | The job, as in the events. |
+| `reason` | `string \| null` | no | Why nothing started or nothing is available. |
+| `started` | `boolean` | yes | A job runs; its browser.module.progress events follow. |
+| `version` | `string \| null` | no | The version the job installs. |
 
 ### `checkpoint.delete`
 
@@ -5464,6 +5579,7 @@ _No params (send `{}`)._
 
 | field | type | required | description |
 |---|---|---|---|
+| `browserModule` | `{ compatible: boolean; version: string; } \| null` | no | M90 §16 (capability browserModule): the headless browser module core installed (snowpea install browser); null when none is. |
 | `clients` | `({ clientId?: string \| null; clientKind?: string \| null; clientVersion?: string \| null; you?: boolean; })[]` | no | Every authenticated connection, the caller included (1.26.0): an app that would restart a shared daemon checks that no other client is using it. |
 | `counters` | `Record<string, number>` | no | Lifecycle counters: sessions, jobs, gateway_bindings, named_agents. |
 | `home` | `string` | yes | Resolved SNOWPEA_HOME directory. |
@@ -6737,6 +6853,20 @@ Set the sidebar order (1.47.0).
 | `steps` | `number` | no | How many stages this engine has in total. |
 | `voice` | `string` | no | Set when a *voice* of that engine is installing, e.g. ko_KR-kss-medium; empty for the engine itself. A surface keys its progress row on the pair, so an engine install and a voice install never share a row. |
 
+### `browser.module.progress`
+
+| field | type | required | description |
+|---|---|---|---|
+| `done` | `number` | no | Bytes (download) or steps done. |
+| `error` | `string \| null` | no | With failed: what went wrong. |
+| `jobId` | `string` | yes | browser.module.install/update's jobId. |
+| `phase` | `"download" \| "verify" \| "extract" \| "switch" \| "done" \| "failed"` | yes | Where the job is. |
+| `reason` | `string \| null` | no | With failed: 'feed_unreachable', 'feed_invalid', 'feed_expired', 'bad_signature', 'no_module', 'incompatible', 'download_failed', 'size_mismatch', 'sha_mismatch', 'unsafe_archive', 'unsupported_archive', 'bad_module', 'bad_signature_os', 'smoke_failed', 'exists', 'unsafe_path', 'busy', 'not_installed'. |
+| `result` | `string \| null` | no | With done: 'installed', 'pending_restart_of_browser' (switches when no module process runs), 'staged' (switches at the next daemon start), 'already', 'current'. |
+| `sandbox` | `string \| null` | no | With done: --version-json's sandbox. |
+| `total` | `number` | no | Of this many. |
+| `version` | `string \| null` | no | The module version. |
+
 ### `commands.changed`
 
 | field | type | required | description |
@@ -7685,6 +7815,7 @@ The numeric `error.code`: `-32601` means only that the **method** does not exist
 | `approval_denied` | The user denied the approval request. |
 | `approval_timeout` | No approval arrived before `approvals.timeoutSec` elapsed. |
 | `auth_expired` |  |
+| `browser_module_busy` |  |
 | `context_window_too_small` | `error` event (1.55.0), the turn ends with reason error: the model's context window cannot hold the system prompt and tool definitions. details {windowTokens, neededTokens}. |
 | `daemon_shutting_down` |  |
 | `empty_response` |  |

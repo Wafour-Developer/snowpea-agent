@@ -507,6 +507,13 @@ class ConnectedClient(Payload):
     you: bool = Field(default=False, description="True for the connection that asked.")
 
 
+class BrowserModuleInfo(Payload):
+    """system.info browserModule (M90 §16.4)."""
+
+    version: str = Field(description="The installed module version.")
+    compatible: bool = Field(description="This core may launch it.")
+
+
 class InfoResult(Payload):
     version: str = Field(description="Daemon version.")
     protocolVersion: str = Field(description="Protocol semver the daemon speaks.")
@@ -552,6 +559,13 @@ class InfoResult(Payload):
             "and settings.set is refused (invalid_params, details.reason "
             "'settings_unreadable') until it is fixed and reloaded. Show it and offer to fix "
             "the file."
+        ),
+    )
+    browserModule: BrowserModuleInfo | None = Field(
+        default=None,
+        description=(
+            "M90 §16 (capability browserModule): the headless browser module core installed "
+            "(snowpea install browser); null when none is."
         ),
     )
 
@@ -12944,6 +12958,181 @@ class GuidelinesChangedNotification(Payload):
 
 
 # --------------------------------------------------------------------------
+# The headless browser module (M90 §16, capability browserModule)
+# --------------------------------------------------------------------------
+
+
+class BrowserModuleInstalled(Payload):
+    version: str = Field(description="Module version, e.g. '154.0.8037.57-40'.")
+    path: str | None = Field(default=None, description="The executable core launches.")
+    sha256: str | None = Field(default=None, description="SHA-256 of the archive installed.")
+    installedAt: str | None = Field(default=None, description="When it was installed (ISO).")
+    sandbox: str | None = Field(
+        default=None,
+        description=(
+            "What --version-json reported: 'userns' | 'setuid' | 'native' | 'none'. 'none' is "
+            "not run (unless browser.module.allowNoSandbox); on Linux the AppArmor step fixes it."
+        ),
+    )
+    roles: list[str] = Field(
+        default_factory=lambda: ["jarvis"],
+        description="Host roles the build serves ('jarvis', 'agents'); older builds: jarvis.",
+    )
+    coreRange: list[str] | None = Field(
+        default=None, description="[core_min, core_max] of the module's feed entry."
+    )
+
+
+class BrowserModuleLatest(Payload):
+    version: str = Field(description="The feed's newest module version for this machine.")
+    compatible: bool = Field(description="Its core range holds the running core.")
+    size: int | None = Field(default=None, description="Archive size in bytes.")
+    checkedAt: str | None = Field(default=None, description="When the feed was last read.")
+
+
+class BrowserModuleInstance(Payload):
+    role: str = Field(description="'jarvis' or 'agents'.")
+    state: str = Field(description="What the launcher reports.")
+    pid: int | None = Field(default=None, description="Process id.")
+    sessions: int = Field(default=0, description="Sessions it serves.")
+
+
+class BrowserModuleStatusResult(Payload):
+    target: str = Field(description="This machine's module key, e.g. 'linux_x64'.")
+    installed: BrowserModuleInstalled | None = Field(
+        default=None, description="current.json; null when no module is installed."
+    )
+    compatible: bool = Field(
+        description="The installed module may be launched by this core (range, protocol, sandbox)."
+    )
+    reason: str | None = Field(
+        default=None,
+        description=(
+            "Why not: 'not_installed', 'core_range', 'protocol', 'missing' (the executable is "
+            "gone), 'sandbox_none'."
+        ),
+    )
+    apparmorNeeded: bool = Field(
+        default=False,
+        description=(
+            "Linux with AppArmor restricting user namespaces: the person's one-time root step "
+            "(browser.module.apparmor) would give the module its sandbox."
+        ),
+    )
+    latest: BrowserModuleLatest | None = Field(
+        default=None, description="From the last feed read (no network on status)."
+    )
+    previous: str | None = Field(default=None, description="The version kept for a rollback.")
+    pending: str | None = Field(
+        default=None,
+        description=(
+            "A staged version: switched to when no module process runs, or at the next daemon "
+            "start (after snowpea update)."
+        ),
+    )
+    instances: list[BrowserModuleInstance] = Field(
+        default_factory=list, description="Running module processes (filled by the launcher)."
+    )
+
+
+class BrowserModuleInstallParams(Payload):
+    version: str | None = Field(
+        default=None,
+        pattern=r"^\d{1,6}\.\d{1,6}\.\d{1,6}\.\d{1,6}-\d{1,6}$",
+        description="Exactly this version (from the feed or its history), if it fits this core.",
+    )
+
+
+class BrowserModuleUpdateParams(Payload):
+    check: bool = Field(default=False, description="Only report whether an update is available.")
+    auto: bool = Field(
+        default=False,
+        description=(
+            "Asked by plain snowpea update: nothing happens when browser.module.autoUpdate is "
+            "false (reason 'auto_update_off')."
+        ),
+    )
+    forCore: str | None = Field(
+        default=None,
+        pattern=r"^\d{1,6}\.\d{1,6}\.\d{1,6}$",
+        description=(
+            "Stage the newest module that fits this core version instead of the running one "
+            "(plain snowpea update, after the core upgrade). Never switches: the next daemon "
+            "start does, when the new core runs."
+        ),
+    )
+
+
+class BrowserModuleJobResult(Payload):
+    started: bool = Field(description="A job runs; its browser.module.progress events follow.")
+    jobId: str | None = Field(default=None, description="The job, as in the events.")
+    available: bool | None = Field(
+        default=None, description="browser.module.update: a newer compatible module exists."
+    )
+    version: str | None = Field(default=None, description="The version the job installs.")
+    current: str | None = Field(default=None, description="The installed version.")
+    reason: str | None = Field(
+        default=None, description="Why nothing started or nothing is available."
+    )
+
+
+class BrowserModuleUninstallResult(Payload):
+    removed: list[str] = Field(
+        default_factory=list,
+        description="Version folders deleted (only the ones core recorded); profiles are kept.",
+    )
+
+
+class BrowserModuleApparmorResult(Payload):
+    needed: bool = Field(
+        description="AppArmor restricts unprivileged user namespaces on this machine."
+    )
+    text: str | None = Field(
+        default=None, description="The filled profile: show it to the person before the step."
+    )
+    sha256: str | None = Field(default=None, description="SHA-256 of text.")
+    target: str = Field(description="Where the person's root step writes it.")
+    commands: list[list[str]] = Field(
+        default_factory=list,
+        description=(
+            "The exact commands (text goes to the first one's stdin). Core never runs them: "
+            "the CLI runs them with sudo after the person says yes, the desktop app with "
+            "pkexec."
+        ),
+    )
+    reason: str | None = Field(default=None, description="Why no profile can be made.")
+
+
+BrowserModulePhase = Literal["download", "verify", "extract", "switch", "done", "failed"]
+
+
+class BrowserModuleProgressNotification(Payload):
+    jobId: str = Field(description="browser.module.install/update's jobId.")
+    phase: BrowserModulePhase = Field(description="Where the job is.")
+    done: int = Field(default=0, description="Bytes (download) or steps done.")
+    total: int = Field(default=0, description="Of this many.")
+    result: str | None = Field(
+        default=None,
+        description=(
+            "With done: 'installed', 'pending_restart_of_browser' (switches when no module "
+            "process runs), 'staged' (switches at the next daemon start), 'already', 'current'."
+        ),
+    )
+    version: str | None = Field(default=None, description="The module version.")
+    sandbox: str | None = Field(default=None, description="With done: --version-json's sandbox.")
+    error: str | None = Field(default=None, description="With failed: what went wrong.")
+    reason: str | None = Field(
+        default=None,
+        description=(
+            "With failed: 'feed_unreachable', 'feed_invalid', 'feed_expired', 'bad_signature', "
+            "'no_module', 'incompatible', 'download_failed', 'size_mismatch', 'sha_mismatch', "
+            "'unsafe_archive', 'unsupported_archive', 'bad_module', 'bad_signature_os', "
+            "'smoke_failed', 'exists', 'unsafe_path', 'busy', 'not_installed'."
+        ),
+    )
+
+
+# --------------------------------------------------------------------------
 # Jarvis proposals (M90 §3, capability jarvisProposals)
 # --------------------------------------------------------------------------
 
@@ -14566,6 +14755,61 @@ METHODS: dict[str, RpcMethod] = {
             ),
         ),
         _m(
+            "browser.module.status",
+            Empty,
+            BrowserModuleStatusResult,
+            (
+                "Headless browser module (M90 §16, capability browserModule): what core installed "
+                "under $SNOWPEA_HOME/browser, whether this core may launch it, and the latest "
+                "version from the last feed read (no network). People only; a remote web login "
+                "may read it."
+            ),
+        ),
+        _m(
+            "browser.module.install",
+            BrowserModuleInstallParams,
+            BrowserModuleJobResult,
+            (
+                "Headless browser module (M90 §16): install the newest module whose core range "
+                "holds this core (or exactly version). The feed's ed25519 signature, its expiry "
+                "and the archive's SHA-256 are checked first. Runs as a job: "
+                "browser.module.progress events, the last one done or failed. Already installed: "
+                "probes the sandbox again (after the AppArmor step). A local person only."
+            ),
+        ),
+        _m(
+            "browser.module.update",
+            BrowserModuleUpdateParams,
+            BrowserModuleJobResult,
+            (
+                "Headless browser module (M90 §16): update to the newest compatible module "
+                "(check: report only; forCore: stage it for a core not running yet). While a "
+                "module process runs, the switch waits (pending_restart_of_browser). Not "
+                "installed: not_found. A local person only."
+            ),
+        ),
+        _m(
+            "browser.module.uninstall",
+            Empty,
+            BrowserModuleUninstallResult,
+            (
+                "Headless browser module (M90 §16): delete the version folders core recorded and "
+                "its records. Profiles are kept. Refused while a module process runs "
+                "(browser_module_busy): stop it first. A local person only."
+            ),
+        ),
+        _m(
+            "browser.module.apparmor",
+            Empty,
+            BrowserModuleApparmorResult,
+            (
+                "Headless browser module (M90 §16.7): the AppArmor profile for the installed "
+                "module (its template filled with the resolved versions folder; a symbolic link "
+                "there is refused) and the root commands the PERSON runs. Core never runs them. "
+                "A local person only."
+            ),
+        ),
+        _m(
             "jarvis.proposal.list",
             JarvisProposalListParams,
             JarvisProposalListResult,
@@ -14958,6 +15202,8 @@ EVENTS: dict[str, type[BaseModel]] = {
     "jarvis.onboarding.changed": JarvisOnboardingChangedNotification,
     # M90 §5 (jarvisProjectExposure): a project was exposed or hidden; person-only.
     "jarvis.project.changed": JarvisProjectChangedNotification,
+    # M90 §16 (browserModule): a module install/update job's phases; daemon-wide.
+    "browser.module.progress": BrowserModuleProgressNotification,
 }
 
 CAPABILITIES: list[str] = [
@@ -15246,6 +15492,10 @@ CAPABILITIES: list[str] = [
     # storage.stats / storage.compact / storage.vacuum and settings storage.*
     # (state.db growth control, all off by default).
     "storageMaintenance",
+    # M90 §16: browser.module.status/install/update/uninstall/apparmor,
+    # browser.module.progress, system.info browserModule, settings browser.module.*,
+    # error browser_module_busy.
+    "browserModule",
 ]
 
 #: M19 capabilities (1.53.0) declared with the contract but not advertised in
@@ -15554,6 +15804,12 @@ IMPLEMENTED_METHODS: frozenset[str] = frozenset(
         "storage.stats",
         "storage.compact",
         "storage.vacuum",
+        # M90 §16 (capability browserModule)
+        "browser.module.status",
+        "browser.module.install",
+        "browser.module.update",
+        "browser.module.uninstall",
+        "browser.module.apparmor",
     }
 )
 

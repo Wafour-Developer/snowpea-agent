@@ -62,6 +62,15 @@ PERSON_LOCAL_ONLY: tuple[Pattern, ...] = (
     # state.db growth control: it rewrites and drops stored history.
     ("storage",),
 )
+#: Keys under a section other connections may write that stay a local person's
+#: when the patch sets or deletes them or anything under them (``matches``):
+#: deleting the whole section only takes away (back to the defaults) and stays
+#: allowed.  M90 §16: where the headless browser module comes from, whether it
+#: updates itself and whether it runs without a sandbox — an executable the
+#: daemon downloads and starts.
+PERSON_LOCAL_ONLY_LEAVES: tuple[Pattern, ...] = (
+    ("browser", "module"),
+)
 #: The same for the project scope (every other project key is refused to
 #: non-local callers too: no client but a local one writes the project scope).
 PROJECT_PERSON_LOCAL_ONLY: tuple[Pattern, ...] = (("jarvis",), ("allowlist",))
@@ -621,7 +630,9 @@ def judge_patch(
         local_only = (
             (*PERSON_LOCAL_ONLY, *PROJECT_PERSON_LOCAL_ONLY) if project else PERSON_LOCAL_ONLY
         )
-        if any(touches(path, pattern) for pattern in local_only):
+        if any(touches(path, pattern) for pattern in local_only) or any(
+            matches(path, pattern) for pattern in PERSON_LOCAL_ONLY_LEAVES
+        ):
             refused.append(dotted)
             continue
         if project:
@@ -938,6 +949,9 @@ REMOTE_LOGIN_ALLOWED: frozenset[str] = REMOTE_LOGIN_METHODS | frozenset({
     "jarvis.proposal.list",
     # M90 §2: Jarvis's setup steps (none applies a setting; the proposals do).
     "jarvis.onboarding.get", "jarvis.onboarding.restart", "jarvis.onboarding.set",
+    # M90 §16: the browser module's status (install/update/remove stay local: they
+    # download and run an executable; "install it from the app on your PC").
+    "browser.module.status",
     # external CLIs (the external manager's own trust and ownership rules apply)
     "external.clis", "external.list", "external.get", "external.read", "external.open",
     "external.send", "external.setMode", "external.interrupt", "external.create",
@@ -1543,6 +1557,7 @@ __all__ = [
     "BROWSER_PERSON_KEYS",
     "CONNECTOR_KEYS",
     "PERSON_LOCAL_ONLY",
+    "PERSON_LOCAL_ONLY_LEAVES",
     "PROJECT_PERSON_LOCAL_ONLY",
     "REMOTE_LOGIN_KEYS",
     "jarvis_authority",

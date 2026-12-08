@@ -130,6 +130,9 @@ GUIDELINES_STALE = "guidelines_stale"
 #: new advert).  Nothing was done.  Field fix 2026-12-08: such a request used
 #: to reach a closed store and come back ``internal``.
 DAEMON_SHUTTING_DOWN = "daemon_shutting_down"
+#: M90 §16 (capability ``browserModule``): another module install, update or
+#: uninstall holds the lock, or (uninstall) a module process runs: stop it first.
+BROWSER_MODULE_BUSY = "browser_module_busy"
 
 #: ``error.data.details.reason`` values a client may switch on (1.55.0
 #: enumerates them): reason -> (the code it rides on, what it means).
@@ -293,6 +296,7 @@ ERROR_CODES: tuple[str, ...] = (
     FEEDBACK_UNREACHABLE,
     GUIDELINES_STALE,
     DAEMON_SHUTTING_DOWN,
+    BROWSER_MODULE_BUSY,
 )
 
 # JSON-RPC 2.0 reserved codes.

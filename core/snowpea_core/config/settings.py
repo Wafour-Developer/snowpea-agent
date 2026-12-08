@@ -570,6 +570,18 @@ class SearchSettings(_Model):
     credentials: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
+class BrowserModuleSettings(_Model):
+    """The headless browser module core installs (M90 §16).  A local person's only."""
+
+    #: Plain ``snowpea update`` (and its daemon check) updates the installed module too.
+    autoUpdate: bool = True
+    #: Feed URL override (https; http only on loopback, for tests).  The feed is
+    #: still verified with the key pinned in core.
+    feed: str | None = None
+    #: Run a module whose ``--version-json`` reports ``sandbox: none``.
+    allowNoSandbox: bool = False
+
+
 class BrowserSettings(_Model):
     """Which browser provider the ``browser_*`` tools drive (M2 contract §4)."""
 
@@ -589,6 +601,8 @@ class BrowserSettings(_Model):
     #: ``vendor:model`` pair or a bare vendor.  Unset, ``models.categories.fast``
     #: answers, and then the session's own model.
     fastModel: str | None = None
+    #: M90 §16: the headless module (``snowpea install browser``).
+    module: BrowserModuleSettings = Field(default_factory=BrowserModuleSettings)
 
 
 class ToolsSettings(_Model):

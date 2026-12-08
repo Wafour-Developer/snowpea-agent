@@ -15,6 +15,7 @@ export type ErrorCode =
   | "approval_denied"
   | "approval_timeout"
   | "auth_expired"
+  | "browser_module_busy"
   | "context_window_too_small"
   | "daemon_shutting_down"
   | "empty_response"
@@ -68,6 +69,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "approval_denied",
   "approval_timeout",
   "auth_expired",
+  "browser_module_busy",
   "context_window_too_small",
   "daemon_shutting_down",
   "empty_response",
@@ -927,6 +929,140 @@ export interface AudioVoicesResult {
     /** Roughly what the download weighs, when it is one. */
     sizeBytes?: number | null;
   })[];
+}
+
+/** `browser.module.apparmor` params. Headless browser module (M90 §16.7): the AppArmor profile for the installed module (its template filled with the resolved versions folder; a symbolic link there is refused) and the root commands the PERSON runs. Core never runs them. A local person only. */
+export type BrowserModuleApparmorParams = Record<string, unknown>;
+
+/** `browser.module.apparmor` result. */
+export interface BrowserModuleApparmorResult {
+  /** The exact commands (text goes to the first one's stdin). Core never runs them: the CLI runs them with sudo after the person says yes, the desktop app with pkexec. */
+  commands?: string[][];
+  /** AppArmor restricts unprivileged user namespaces on this machine. */
+  needed: boolean;
+  /** Why no profile can be made. */
+  reason?: string | null;
+  /** SHA-256 of text. */
+  sha256?: string | null;
+  /** Where the person's root step writes it. */
+  target: string;
+  /** The filled profile: show it to the person before the step. */
+  text?: string | null;
+}
+
+/** `browser.module.install` params. Headless browser module (M90 §16): install the newest module whose core range holds this core (or exactly version). The feed's ed25519 signature, its expiry and the archive's SHA-256 are checked first. Runs as a job: browser.module.progress events, the last one done or failed. Already installed: probes the sandbox again (after the AppArmor step). A local person only. */
+export interface BrowserModuleInstallParams {
+  /** Exactly this version (from the feed or its history), if it fits this core. */
+  version?: string | null;
+}
+
+/** `browser.module.install` result. */
+export interface BrowserModuleInstallResult {
+  /** browser.module.update: a newer compatible module exists. */
+  available?: boolean | null;
+  /** The installed version. */
+  current?: string | null;
+  /** The job, as in the events. */
+  jobId?: string | null;
+  /** Why nothing started or nothing is available. */
+  reason?: string | null;
+  /** A job runs; its browser.module.progress events follow. */
+  started: boolean;
+  /** The version the job installs. */
+  version?: string | null;
+}
+
+/** `browser.module.status` params. Headless browser module (M90 §16, capability browserModule): what core installed under $SNOWPEA_HOME/browser, whether this core may launch it, and the latest version from the last feed read (no network). People only; a remote web login may read it. */
+export type BrowserModuleStatusParams = Record<string, unknown>;
+
+/** `browser.module.status` result. */
+export interface BrowserModuleStatusResult {
+  /** Linux with AppArmor restricting user namespaces: the person's one-time root step (browser.module.apparmor) would give the module its sandbox. */
+  apparmorNeeded?: boolean;
+  /** The installed module may be launched by this core (range, protocol, sandbox). */
+  compatible: boolean;
+  /** current.json; null when no module is installed. */
+  installed?: {
+    /** [core_min, core_max] of the module's feed entry. */
+    coreRange?: string[] | null;
+    /** When it was installed (ISO). */
+    installedAt?: string | null;
+    /** The executable core launches. */
+    path?: string | null;
+    /** Host roles the build serves ('jarvis', 'agents'); older builds: jarvis. */
+    roles?: string[];
+    /** What --version-json reported: 'userns' | 'setuid' | 'native' | 'none'. 'none' is not run (unless browser.module.allowNoSandbox); on Linux the AppArmor step fixes it. */
+    sandbox?: string | null;
+    /** SHA-256 of the archive installed. */
+    sha256?: string | null;
+    /** Module version, e.g. '154.0.8037.57-40'. */
+    version: string;
+  } | null;
+  /** Running module processes (filled by the launcher). */
+  instances?: ({
+    /** Process id. */
+    pid?: number | null;
+    /** 'jarvis' or 'agents'. */
+    role: string;
+    /** Sessions it serves. */
+    sessions?: number;
+    /** What the launcher reports. */
+    state: string;
+  })[];
+  /** From the last feed read (no network on status). */
+  latest?: {
+    /** When the feed was last read. */
+    checkedAt?: string | null;
+    /** Its core range holds the running core. */
+    compatible: boolean;
+    /** Archive size in bytes. */
+    size?: number | null;
+    /** The feed's newest module version for this machine. */
+    version: string;
+  } | null;
+  /** A staged version: switched to when no module process runs, or at the next daemon start (after snowpea update). */
+  pending?: string | null;
+  /** The version kept for a rollback. */
+  previous?: string | null;
+  /** Why not: 'not_installed', 'core_range', 'protocol', 'missing' (the executable is gone), 'sandbox_none'. */
+  reason?: string | null;
+  /** This machine's module key, e.g. 'linux_x64'. */
+  target: string;
+}
+
+/** `browser.module.uninstall` params. Headless browser module (M90 §16): delete the version folders core recorded and its records. Profiles are kept. Refused while a module process runs (browser_module_busy): stop it first. A local person only. */
+export type BrowserModuleUninstallParams = Record<string, unknown>;
+
+/** `browser.module.uninstall` result. */
+export interface BrowserModuleUninstallResult {
+  /** Version folders deleted (only the ones core recorded); profiles are kept. */
+  removed?: string[];
+}
+
+/** `browser.module.update` params. Headless browser module (M90 §16): update to the newest compatible module (check: report only; forCore: stage it for a core not running yet). While a module process runs, the switch waits (pending_restart_of_browser). Not installed: not_found. A local person only. */
+export interface BrowserModuleUpdateParams {
+  /** Asked by plain snowpea update: nothing happens when browser.module.autoUpdate is false (reason 'auto_update_off'). */
+  auto?: boolean;
+  /** Only report whether an update is available. */
+  check?: boolean;
+  /** Stage the newest module that fits this core version instead of the running one (plain snowpea update, after the core upgrade). Never switches: the next daemon start does, when the new core runs. */
+  forCore?: string | null;
+}
+
+/** `browser.module.update` result. */
+export interface BrowserModuleUpdateResult {
+  /** browser.module.update: a newer compatible module exists. */
+  available?: boolean | null;
+  /** The installed version. */
+  current?: string | null;
+  /** The job, as in the events. */
+  jobId?: string | null;
+  /** Why nothing started or nothing is available. */
+  reason?: string | null;
+  /** A job runs; its browser.module.progress events follow. */
+  started: boolean;
+  /** The version the job installs. */
+  version?: string | null;
 }
 
 /** `checkpoint.delete` params. Delete one checkpoint, or all checkpoints for a session. */
@@ -10025,6 +10161,13 @@ export type SystemInfoParams = Record<string, unknown>;
 
 /** `system.info` result. */
 export interface SystemInfoResult {
+  /** M90 §16 (capability browserModule): the headless browser module core installed (snowpea install browser); null when none is. */
+  browserModule?: {
+    /** This core may launch it. */
+    compatible: boolean;
+    /** The installed module version. */
+    version: string;
+  } | null;
   /** Every authenticated connection, the caller included (1.26.0): an app that would restart a shared daemon checks that no other client is using it. */
   clients?: ({
     /** The caller's own stable id; null for the other clients. */
@@ -11941,6 +12084,28 @@ export interface AudioInstallProgressPayload {
   steps?: number;
   /** Set when a *voice* of that engine is installing, e.g. ko_KR-kss-medium; empty for the engine itself. A surface keys its progress row on the pair, so an engine install and a voice install never share a row. */
   voice?: string;
+}
+
+/** `browser.module.progress` notification payload. */
+export interface BrowserModuleProgressPayload {
+  /** Bytes (download) or steps done. */
+  done?: number;
+  /** With failed: what went wrong. */
+  error?: string | null;
+  /** browser.module.install/update's jobId. */
+  jobId: string;
+  /** Where the job is. */
+  phase: "download" | "verify" | "extract" | "switch" | "done" | "failed";
+  /** With failed: 'feed_unreachable', 'feed_invalid', 'feed_expired', 'bad_signature', 'no_module', 'incompatible', 'download_failed', 'size_mismatch', 'sha_mismatch', 'unsafe_archive', 'unsupported_archive', 'bad_module', 'bad_signature_os', 'smoke_failed', 'exists', 'unsafe_path', 'busy', 'not_installed'. */
+  reason?: string | null;
+  /** With done: 'installed', 'pending_restart_of_browser' (switches when no module process runs), 'staged' (switches at the next daemon start), 'already', 'current'. */
+  result?: string | null;
+  /** With done: --version-json's sandbox. */
+  sandbox?: string | null;
+  /** Of this many. */
+  total?: number;
+  /** The module version. */
+  version?: string | null;
 }
 
 /** `commands.changed` notification payload. */
@@ -13987,6 +14152,11 @@ export interface MethodMap {
   "audio.speak": { params: AudioSpeakParams; result: AudioSpeakResult };
   "audio.transcribe": { params: AudioTranscribeParams; result: AudioTranscribeResult };
   "audio.voices": { params: AudioVoicesParams; result: AudioVoicesResult };
+  "browser.module.apparmor": { params: BrowserModuleApparmorParams; result: BrowserModuleApparmorResult };
+  "browser.module.install": { params: BrowserModuleInstallParams; result: BrowserModuleInstallResult };
+  "browser.module.status": { params: BrowserModuleStatusParams; result: BrowserModuleStatusResult };
+  "browser.module.uninstall": { params: BrowserModuleUninstallParams; result: BrowserModuleUninstallResult };
+  "browser.module.update": { params: BrowserModuleUpdateParams; result: BrowserModuleUpdateResult };
   "checkpoint.delete": { params: CheckpointDeleteParams; result: CheckpointDeleteResult };
   "checkpoint.diff": { params: CheckpointDiffParams; result: CheckpointDiffResult };
   "checkpoint.list": { params: CheckpointListParams; result: CheckpointListResult };
@@ -14270,6 +14440,11 @@ export type ClientMethod =
   | "audio.speak"
   | "audio.transcribe"
   | "audio.voices"
+  | "browser.module.apparmor"
+  | "browser.module.install"
+  | "browser.module.status"
+  | "browser.module.uninstall"
+  | "browser.module.update"
   | "checkpoint.delete"
   | "checkpoint.diff"
   | "checkpoint.list"
@@ -14539,6 +14714,7 @@ export interface EventMap {
   "approval.resolved": ApprovalResolvedPayload;
   "approval.route.changed": ApprovalRouteChangedPayload;
   "audio.install.progress": AudioInstallProgressPayload;
+  "browser.module.progress": BrowserModuleProgressPayload;
   "commands.changed": CommandsChangedPayload;
   "external.clis.changed": ExternalClisChangedPayload;
   "external.event": ExternalEventPayload;
@@ -14590,6 +14766,7 @@ export const EVENT_NAMES: readonly EventName[] = [
   "approval.resolved",
   "approval.route.changed",
   "audio.install.progress",
+  "browser.module.progress",
   "commands.changed",
   "external.clis.changed",
   "external.event",

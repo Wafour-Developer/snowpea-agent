@@ -101,6 +101,10 @@ COMMAND_LIKE: dict[str, tuple[str, frozenset[str]]] = {
     "web.remote.tunnel.hostname": (DAEMON, NOBODY),
     "web.remote.tunnel.binary": (PROGRAM, NOBODY),
     "updates.channel": (DAEMON, NOBODY),
+    # M90 §16: what the daemon downloads and runs as the headless browser module.
+    "browser.module.feed": (ENDPOINT, NOBODY),
+    "browser.module.autoUpdate": (DAEMON, NOBODY),
+    "browser.module.allowNoSandbox": (DAEMON, NOBODY),
     # 1.56.0: lets a remote web login give Jarvis grants (with its password
     # again): authority of the daemon itself, a local person's switch only.
     "jarvis.delegation.remoteGrant": (DAEMON, NOBODY),
