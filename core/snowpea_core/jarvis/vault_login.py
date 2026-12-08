@@ -59,6 +59,32 @@ STEPS = ("auto", "username", "password", "submit")
 #: The host's answer to one login call.
 HOST_CALL_TIMEOUT = 30.0
 OUTCOMES = ("ok", "wrong_password", "locked", "captcha", "otp_required", "unknown")
+#: ``host.credential.fill`` refusals the browser names (browser team, final B9).
+#: Any other code is a failure as ``fill_failed``: a host string never reaches
+#: the ledger, an event or the model as it is.
+FILL_REFUSALS = frozenset({
+    "insecure", "origin_changed", "cross_origin_frame", "field_gone", "not_password_field",
+    "not_username_field", "not_otp_field", "taken_over", "pay_quiet", "busy", "fill_failed",
+    "not_agent_tab", "agent_scripted", "focus_moved",
+})
+#: ``host.credential.submit`` refusals ("and others": the fill ones too).
+SUBMIT_REFUSALS = FILL_REFUSALS | frozenset({"no_fill", "not_submit_control"})
+#: Refusals after which core reads the page again and tries once more: the
+#: refs went stale (a navigation, a re-render), or the page's own script
+#: touched the field (``agent_scripted``; a second one hands the login over).
+RETRY_ONCE = frozenset({"field_gone", "origin_changed", "focus_moved", "agent_scripted",
+                        "no_fill", "not_submit_control"})
+#: ``host.loginWall.check`` ``kind`` -> outcome when the host gives no outcome
+#: (``outcome`` is there only within 10 minutes of a host submit on that tab).
+WALL_KIND_OUTCOME = {"captcha": "captcha", "otp": "otp_required", "totp": "otp_required",
+                     "2fa": "otp_required", "email_code": "otp_required",
+                     "sms_code": "otp_required", "locked": "locked"}
+#: The keys core reads from a host answer; the rest (``meta``, anything a
+#: ``sensitive`` answer carries) is dropped unread and never logged.
+_ANSWER_KEYS = frozenset({
+    "filled", "submitted", "refused", "code", "outcome", "wall", "kind", "origin",
+    "targetId", "topOrigin", "frames", "fields", "submitRef", "certError", "forgotten",
+})
 _USER_TYPES = ("text", "email", "")
 _OTP_TYPES = ("text", "tel", "number", "")
 
@@ -177,16 +203,21 @@ class HostDriver:
         from snowpea_core.server.errors import RpcError
 
         try:
-            return await self.conn.call(method, {"sessionId": self.session_id, **params},
-                                        timeout=HOST_CALL_TIMEOUT)
+            answer = await self.conn.call(method, {"sessionId": self.session_id, **params},
+                                          timeout=HOST_CALL_TIMEOUT)
         except RpcError as exc:
-            if "unknown method" in str(exc).lower() or "not found" in str(exc).lower():
+            text = str(exc).lower()
+            if getattr(exc, "code", None) in ("method_not_found", "not_implemented") or (
+                    "unknown method" in text or "method not found" in text
+                    or "not found" in text):
                 raise LoginRefused("unsupported", (
                     "this snowpea browser cannot fill logins yet (it needs B9); hand the login "
                     "to the person")) from None
-            raise LoginRefused("host_error", f"the browser refused: {str(exc)[:200]}") from None
+            # Its text is not passed on: an answer may be marked sensitive.
+            raise LoginRefused("host_error", "the browser refused the login call") from None
         except TimeoutError:
             raise LoginRefused("host_error", "the browser did not answer") from None
+        return scrub(answer)
 
     async def inspect(self, target_id: str | None) -> dict[str, Any]:
         return await self._call("host.loginForm.inspect",
@@ -298,6 +329,37 @@ class ChromiumDriver:
                 if facts.get("visible"):
                     return {"outcome": "unknown"}
         return {"outcome": "ok"}
+
+
+def scrub(answer: Any) -> dict[str, Any]:
+    """Only the keys core reads from a host answer (``meta`` and the rest dropped)."""
+    if not isinstance(answer, dict):
+        return {}
+    return {k: v for k, v in answer.items() if k in _ANSWER_KEYS}
+
+
+def refusal_code(answer: dict[str, Any], known: frozenset[str]) -> str:
+    """The host's refusal code when it is one the browser names, else ``fill_failed``."""
+    code = answer.get("refused") or answer.get("code")
+    return code if isinstance(code, str) and code in known else "fill_failed"
+
+
+def wall_outcome(checked: dict[str, Any]) -> str:
+    """``host.loginWall.check`` -> an outcome of :data:`OUTCOMES`.
+
+    The host's ``outcome`` when it gives one (only shortly after its own
+    submit); otherwise from ``wall`` / ``kind``: no wall left is ``ok``, a
+    known wall kind its outcome, anything else ``unknown``.
+    """
+    outcome = checked.get("outcome")
+    if isinstance(outcome, str) and outcome in OUTCOMES:
+        return outcome
+    wall = checked.get("wall")
+    if wall is False:
+        return "ok"
+    if wall is True:
+        return WALL_KIND_OUTCOME.get(str(checked.get("kind") or ""), "unknown")
+    return "unknown"
 
 
 def _origin_of(url: str) -> str:
@@ -537,6 +599,8 @@ class _Run:
     driver: Any
     task: str
     lines: list[str] = field(default_factory=list)
+    #: The page facts after a re-read (stale refs): submit uses its submitRef.
+    facts: dict[str, Any] | None = None
 
 
 def _fail(code: str, message: str) -> ToolResult:
@@ -563,22 +627,39 @@ async def _fill(run: _Run, facts: dict[str, Any], kind: str, value: str | None =
             await _used(core, run.row, target.origin, kind, session.id, "rate_limited")
             raise LoginRefused("rate_limited", why)
         run.vault.record_attempt(run.row["id"], target.origin, run.task)
-    if value is None:
-        try:
-            username, password = run.vault.reveal(run.row["id"])
-        except VaultError as exc:
-            raise LoginRefused(exc.code, str(exc)) from None
-        value = password if kind == "password" else username
-        del username, password
     fill_id = f"fill-{uuid.uuid4().hex[:12]}"
+    given = value
     try:
-        answer = await run.driver.fill(fill_id, target, value)
+        for attempt in (1, 2):
+            if value is None:
+                try:
+                    username, password = run.vault.reveal(run.row["id"])
+                except VaultError as exc:
+                    raise LoginRefused(exc.code, str(exc)) from None
+                value = password if kind == "password" else username
+                del username, password
+            try:
+                answer = scrub(await run.driver.fill(fill_id, target, value))
+            finally:
+                value = given if given is not None and attempt == 1 else None
+            if answer.get("filled") is True:
+                break
+            code = refusal_code(answer, FILL_REFUSALS)
+            await _used(core, run.row, target.origin, kind, session.id, code)
+            if attempt == 2 or code not in RETRY_ONCE:
+                if code == "agent_scripted":
+                    raise LoginRefused(code, (
+                        f"the page's own script keeps touching the {kind} field; hand the "
+                        "login to the person (the login hand-off)"))
+                raise LoginRefused(code, f"the browser refused the {kind} fill ({code})")
+            # The refs went stale (a navigation, a re-render) or the page's script
+            # touched the field: read the page again and try once more.
+            facts = scrub(await run.driver.inspect(target.target_id))
+            run.facts = facts
+            target = pick_field(facts, origins, kind)
     finally:
         value = None
-    if not (isinstance(answer, dict) and answer.get("filled") is True):
-        code = str((answer or {}).get("refused") or (answer or {}).get("code") or "refused")
-        await _used(core, run.row, target.origin, kind, session.id, code)
-        raise LoginRefused(code, f"the browser refused the {kind} fill ({code})")
+        given = None
     await _used(core, run.row, target.origin, kind, session.id, "filled")
     run.lines.append(f"filled the {kind} on {target.origin}")
     return target, fill_id
@@ -587,16 +668,26 @@ async def _fill(run: _Run, facts: dict[str, Any], kind: str, value: str | None =
 async def _submit_and_check(run: _Run, facts: dict[str, Any], origin: str, fill_id: str
                             ) -> ToolResult:
     core, session = run.ctx.core, run.ctx.session
-    answer = await run.driver.submit(fill_id, facts.get("targetId"), facts.get("submitRef"))
-    if isinstance(answer, dict) and answer.get("refused"):
-        code = str(answer["refused"])
+    facts = run.facts or facts
+    for attempt in (1, 2):
+        answer = scrub(await run.driver.submit(fill_id, facts.get("targetId"),
+                                               facts.get("submitRef")))
+        if not (answer.get("refused") or answer.get("code")) and answer.get(
+                "submitted", True) is not False:
+            break
+        code = refusal_code(answer, SUBMIT_REFUSALS)
         await _used(core, run.row, origin, "submit", session.id, code)
-        return _fail(code, f"the browser refused to submit the login form ({code})")
+        if attempt == 2 or code not in RETRY_ONCE:
+            if code == "agent_scripted":
+                return _fail(code, (
+                    "the page's own script keeps touching the login form; hand the login to "
+                    "the person (the login hand-off)"))
+            return _fail(code, f"the browser refused to submit the login form ({code})")
+        # A stale submitRef (or a re-render): read the page again, once.
+        facts = scrub(await run.driver.inspect(facts.get("targetId")))
     await _used(core, run.row, origin, "submit", session.id, "submitted")
-    checked = await run.driver.check(facts.get("targetId"))
-    outcome = str((checked or {}).get("outcome") or "unknown")
-    if outcome not in OUTCOMES:
-        outcome = "unknown"
+    checked = scrub(await run.driver.check(facts.get("targetId")))
+    outcome = wall_outcome(checked)
     row = run.vault.record_outcome(run.row["id"], outcome)
     await _used(core, run.row, origin, "outcome", session.id, outcome)
     handle = run.row["handle"]
@@ -656,8 +747,8 @@ async def browser_login(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         driver = await driver_for(ctx)
         task = str(_root(core, session).id)
         run = _Run(ctx, vault, row, driver, task)
-        facts = await driver.inspect(None)
-        if not isinstance(facts, dict):
+        facts = scrub(await driver.inspect(None))
+        if not facts:
             raise LoginRefused("host_error", "the browser gave no page facts")
         try:
             origin = page_origin(facts, list(row.get("origins") or []))
@@ -700,8 +791,9 @@ async def browser_login(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
                 if not (step == "auto" and exc.code == "no_field" and fill_id):
                     raise
                 # Identifier first: only the username was on this page.
-                answer = await driver.submit(fill_id, facts.get("targetId"),
-                                             facts.get("submitRef"))
+                facts = run.facts or facts
+                answer = scrub(await driver.submit(fill_id, facts.get("targetId"),
+                                                   facts.get("submitRef")))
                 await _used(core, row, origin, "submit", session.id,
                             "submitted" if not (answer or {}).get("refused") else "refused")
                 return ToolResult(ok=True, output=(
@@ -786,4 +878,7 @@ __all__ = [
     "fill_step",
     "install",
     "pick_field",
+    "refusal_code",
+    "scrub",
+    "wall_outcome",
 ]

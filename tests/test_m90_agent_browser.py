@@ -86,6 +86,7 @@ async def main():
     advert = json.loads((home / "daemon.json").read_text())
     pending = {}
     counter = [0]
+    counts = {}
     async with aiohttp.ClientSession() as http:
         ws = await http.ws_connect(f"http://127.0.0.1:{advert['port']}/ws")
 
@@ -138,16 +139,42 @@ async def main():
             if "value" in p:
                 safe["valueSha"] = hashlib.sha256(str(p["value"]).encode()).hexdigest()
             note(event="host", method=method, params=safe)
+            def scripted(value, slot):
+                # A list scripts one answer per call (the last one repeats).
+                if isinstance(value, list):
+                    index = counts.get(slot, 0)
+                    counts[slot] = index + 1
+                    return value[min(index, len(value) - 1)] if value else None
+                return value
+
+            if method in login.get("unsupported", []):
+                await ws.send_json({"jsonrpc": "2.0", "id": frame["id"], "error": {
+                    "code": -32601, "message": "Method not found"}})
+                return
             if method == "host.loginForm.inspect":
-                result = login.get("inspect") or {}
+                result = scripted(login.get("inspect"), "inspect") or {}
             elif method == "host.credential.fill":
-                result = (login.get("fills") or {}).get(p.get("kind")) or {"filled": True}
+                kind = p.get("kind")
+                result = scripted((login.get("fills") or {}).get(kind), "fill-" + str(kind)) \
+                    or {"filled": True}
+                # Final B9: credential answers are marked sensitive.
+                result = {**result, "meta": {"sensitive": True}}
             elif method == "host.credential.submit":
-                result = login.get("submit") or {"submitted": True}
+                result = scripted(login.get("submit"), "submit") or {"submitted": True}
+                result = {**result, "meta": {"sensitive": True}}
             elif method == "host.loginWall.check":
-                result = {"outcome": login.get("outcome", "ok")}
+                result = login.get("check") or {"targetId": p.get("targetId"),
+                                                "wall": False,
+                                                "outcome": login.get("outcome", "ok")}
             elif method == "host.site.forget":
-                result = {"forgotten": len(p.get("origins") or [])}
+                origins = p.get("origins") or ([p["origin"]] if p.get("origin") else [])
+                bad = [o for o in origins if not str(o).startswith("https://")]
+                if not 1 <= len(origins) <= 20 or bad:
+                    # Final B3: one bad origin refuses the whole call.
+                    await ws.send_json({"jsonrpc": "2.0", "id": frame["id"], "error": {
+                        "code": -32602, "message": "invalid origins"}})
+                    return
+                result = {"forgotten": len(origins)}
             else:
                 await ws.send_json({"jsonrpc": "2.0", "id": frame["id"], "error": {
                     "code": -32601, "message": "unknown method: " + method}})

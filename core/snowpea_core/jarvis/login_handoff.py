@@ -68,6 +68,15 @@ MAX_INPUT_PER_SEC = 40
 #: Wait for the browser's answer to one step answer (it has 15 s).
 ANSWER_TIMEOUT_SEC = 20.0
 VIEW_START_TIMEOUT_SEC = 10.0
+#: The host's view defaults (browser team, final B6): fps, JPEG quality, width.
+VIEW_DEFAULTS = {"maxFps": 5, "quality": 60, "maxWidth": 1024}
+#: ``host.view.ended`` reasons core passes on to the viewer (anything else: stopped).
+#: ``navigation_refused`` keeps the step open; ``pay_quiet``: a payment page.
+VIEW_END_REASONS = frozenset({"stopped", "idle", "step_closed", "tab_closed",
+                              "navigation_refused", "pay_quiet", "replaced", "host_gone",
+                              "closed", "answered"})
+#: CDP modifier bits the host drops (Alt 1, Ctrl 2, Meta 4; Shift 8 stays).
+DROPPED_MODIFIERS = 1 | 2 | 4
 #: The longest code core passes on (digits or letters; spaces and dashes dropped).
 CODE_RE = re.compile(r"^[0-9A-Za-z]{4,10}$")
 EMAIL_CODE_RE = re.compile(r"^[0-9]{4,8}$")
@@ -162,12 +171,17 @@ class View:
     width: int = 0
     height: int = 0
     max_fps: int = MAX_FPS
+    quality: int = 60
+    max_width: int = 1024
     #: Frames sent to the viewer and not acknowledged (seq numbers).
     unacked: set[int] = field(default_factory=set)
     last_frame: float = 0.0
     input_window: float = 0.0
     input_count: int = 0
     started: bool = False
+    #: The newest frame that came before the start's answer (the host may send
+    #: right after it answers): relayed once the view is registered.
+    early: dict[str, Any] | None = None
 
 
 @dataclass
@@ -438,6 +452,10 @@ class HandoffStore:
                             "host_timeout") from exc
         except Exception as exc:  # noqa: BLE001 - its error text names the reason only
             text = str(exc)
+            if getattr(exc, "code", None) in ("method_not_found", "not_implemented") or (
+                    "method not found" in text.lower() or "unknown method" in text.lower()):
+                raise StepError("unavailable", "this browser does not answer human steps",
+                                "unsupported") from None
             reason = next((name for name in ("StepUnknown", "StepClosed", "OriginMismatch",
                                              "FieldNotFound", "FillFailed", "StepBusy")
                            if name in text), "host_error")
@@ -445,6 +463,10 @@ class HandoffStore:
                 await self.finish(step, "expired", tell_host=False)
             raise StepError("unavailable", f"the browser refused the answer ({reason})",
                             reason) from None
+        if step.view is not None and answer.get("type") != "cancel":
+            # The host ends an open view when it takes an answer (final B6); a
+            # cancel closes the step, which stops the view itself.
+            await self.stop_view(step.view, "answered", tell_host=False)
         return result if isinstance(result, dict) else {}
 
     def _after_answer(self, step: Step, result: dict[str, Any]) -> dict[str, Any]:
@@ -688,26 +710,42 @@ class HandoffStore:
             await self.stop_view(step.view, "replaced", tell_host=True)
         view = View(view_id=f"hv_{secrets.token_hex(8)}", step_id=step.id, conn=viewer)
         params: dict[str, Any] = {"viewId": view.view_id, "stepId": step.host_step,
-                                  "maxFps": MAX_FPS, "quality": 60,
-                                  "maxWidth": int(max_width or 1280)}
+                                  "maxFps": MAX_FPS, "quality": VIEW_DEFAULTS["quality"],
+                                  "maxWidth": int(max_width or VIEW_DEFAULTS["maxWidth"])}
+        # Known before the call: a frame the host sends right after its answer
+        # may be read before the answer itself.
+        self.views[view.view_id] = view
         try:
             result = await conn.call("host.view.start", params, timeout=VIEW_START_TIMEOUT_SEC)
         except Exception as exc:  # noqa: BLE001 - the reason only
+            self.views.pop(view.view_id, None)
             raise StepError("unavailable", "the browser could not start the view",
                             "view_failed") from exc
         try:
             view.width = max(1, min(8192, int(result.get("width") or 0)))
             view.height = max(1, min(8192, int(result.get("height") or 0)))
+            # What the host settled on (it may lower what core asked for).
+            view.max_fps = max(1, min(MAX_FPS, int(result.get("maxFps")
+                                                   or VIEW_DEFAULTS["maxFps"])))
+            view.quality = max(1, min(100, int(result.get("quality")
+                                               or VIEW_DEFAULTS["quality"])))
+            view.max_width = max(1, min(8192, int(result.get("maxWidth")
+                                                  or VIEW_DEFAULTS["maxWidth"])))
         except (TypeError, ValueError, AttributeError) as exc:
+            self.views.pop(view.view_id, None)
             raise StepError("unavailable", "the browser could not start the view",
                             "view_failed") from exc
         view.started = True
         if step.ended:
+            self.views.pop(view.view_id, None)
             with contextlib.suppress(Exception):
                 await conn.notify("host.view.stop", {"viewId": view.view_id})
             raise StepError("not_found", "the step ended", "step_unknown")
         step.view = view
-        self.views[view.view_id] = view
+        early, view.early = view.early, None
+        if early is not None:
+            # Relayed before anything else can yield, so it keeps its fps slot.
+            await self.frame(conn, early)
         hooks = getattr(viewer, "on_close", None)
         if isinstance(hooks, list):
             hooks.append(self._viewer_closed)
@@ -759,6 +797,16 @@ class HandoffStore:
         surface = str(getattr(conn, "surface_id", "") or "")
         if view is None or step is None or step.surface != surface:
             return False  # not this host's view: dropped, never relayed
+        if not view.started:
+            # Before the start's answer was read: keep the first one (its fps
+            # slot); later ones are dropped and acked, as a too-soon frame is.
+            if view.early is None and _jpeg_within(str(raw.get("data") or "")):
+                view.early = dict(raw)
+            else:
+                with contextlib.suppress(Exception):
+                    await conn.notify("host.view.ack", {"viewId": view.view_id,
+                                                         "seq": int(raw.get("seq") or 0)})
+            return False
         seq = int(raw.get("seq") or 0)
         data = str(raw.get("data") or "")
         ok = _jpeg_within(data)
@@ -806,6 +854,13 @@ class HandoffStore:
                 value = event.get(axis)
                 if value is not None and limit and value > limit:
                     raise StepError("invalid_params", "input outside the frame", "bad_input")
+        # The host drops Ctrl/Alt/Meta combinations and middle clicks: core does
+        # not send them (no shortcut reaches the page through the view).
+        events = [e for e in events
+                  if not (int(e.get("modifiers") or 0) & DROPPED_MODIFIERS)
+                  and e.get("button") != "middle"]
+        if not events:
+            return True
         step = self.steps.get(view.step_id)
         conn = self._host_conn(step.surface) if step is not None else None
         if conn is None or getattr(conn, "closed", False):
@@ -819,7 +874,9 @@ class HandoffStore:
         if view is None or step is None or step.surface != str(
                 getattr(conn, "surface_id", "") or ""):
             return
-        await self.stop_view(view, reason[:40] or "stopped", tell_host=False)
+        # navigation_refused and pay_quiet end the view only; the step stays open.
+        await self.stop_view(view, reason if reason in VIEW_END_REASONS else "stopped",
+                             tell_host=False)
 
     # -- surfaces ----------------------------------------------------------------------
     async def _announce(self, step: Step) -> None:

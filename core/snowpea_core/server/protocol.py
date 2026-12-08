@@ -13457,8 +13457,9 @@ class BrowserViewEndedNotification(Payload):
     viewId: str
     reason: str = Field(
         description=(
-            "stopped, idle, step_closed, tab_closed, navigation_refused, replaced, "
-            "host_gone or closed."
+            "stopped, idle, step_closed, tab_closed, navigation_refused (the step stays "
+            "open), pay_quiet (a payment page), answered (an answer to the step ended it), "
+            "replaced, host_gone or closed."
         )
     )
 # -- M90 §9.6: the Jarvis vault (capability jarvisVault) ---------------------------

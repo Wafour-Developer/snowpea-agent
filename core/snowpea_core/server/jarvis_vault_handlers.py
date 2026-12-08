@@ -179,6 +179,10 @@ async def vault_update_handler(conn: RpcConnection, params: Any, core: Core
     return JarvisVaultCredentialResult.model_validate({"credential": row})
 
 
+#: Origins per ``host.site.forget`` call (the host's limit).
+FORGET_CHUNK = 20
+
+
 async def _forget_sites(core: Core, origins: list[str]) -> None:
     """``host.site.forget {origins}`` on Jarvis's browser, when it runs."""
     from snowpea_core import browser_agents
@@ -188,10 +192,17 @@ async def _forget_sites(core: Core, origins: list[str]) -> None:
     conn = HOST_TOOLS.connection(inst.surface) if inst is not None and inst.surface else None
     if conn is None or getattr(conn, "closed", False):
         return
-    try:
-        await conn.call("host.site.forget", {"origins": origins}, timeout=15)
-    except Exception:  # noqa: BLE001 - an older browser: cookies stay; the login is gone
-        log.info("host.site.forget not done for a revoked login", exc_info=True)
+    from snowpea_core.jarvis.vault import normalize_origin
+
+    # The host takes 1-20 origins per call and refuses the whole call for one
+    # bad origin (final B3): only valid ones, in chunks of 20.
+    clean = list(dict.fromkeys(o for o in (normalize_origin(x) for x in origins) if o))
+    for start in range(0, len(clean), FORGET_CHUNK):
+        try:
+            await conn.call("host.site.forget",
+                            {"origins": clean[start:start + FORGET_CHUNK]}, timeout=15)
+        except Exception:  # noqa: BLE001 - an older browser: cookies stay; the login is gone
+            log.info("host.site.forget not done for a revoked login", exc_info=True)
 
 
 async def vault_revoke_handler(conn: RpcConnection, params: Any, core: Core

@@ -256,8 +256,10 @@ async def test_the_host_refuses_after_a_navigation(daemon: Any, tmp_path: Path) 
     result = await worker.session_tools["browser_login"].run(
         _ctx(daemon, worker), {"credential": "example"})
     assert not result.ok and result.meta["code"] == "origin_changed"
+    # Final B9: the refs went stale; core reads the page again and tries once more.
     assert [c["params"]["kind"] for c in _host_calls(daemon)
-            if c["method"] == "host.credential.fill"] == ["username"]
+            if c["method"] == "host.credential.fill"] == ["username", "username"]
+    assert [c["method"] for c in _host_calls(daemon)].count("host.loginForm.inspect") == 2
 
 
 async def test_only_the_tasks_allowance_and_never_a_page_picks_a_login(

@@ -13008,7 +13008,7 @@ export interface BrowserModuleProgressPayload {
 
 /** `browser.view.ended` notification payload. */
 export interface BrowserViewEndedPayload {
-  /** stopped, idle, step_closed, tab_closed, navigation_refused, replaced, host_gone or closed. */
+  /** stopped, idle, step_closed, tab_closed, navigation_refused (the step stays open), pay_quiet (a payment page), answered (an answer to the step ended it), replaced, host_gone or closed. */
   reason: string;
   viewId: string;
 }

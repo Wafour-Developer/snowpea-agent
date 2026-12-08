@@ -7581,7 +7581,7 @@ Set the sidebar order (1.47.0).
 
 | field | type | required | description |
 |---|---|---|---|
-| `reason` | `string` | yes | stopped, idle, step_closed, tab_closed, navigation_refused, replaced, host_gone or closed. |
+| `reason` | `string` | yes | stopped, idle, step_closed, tab_closed, navigation_refused (the step stays open), pay_quiet (a payment page), answered (an answer to the step ended it), replaced, host_gone or closed. |
 | `viewId` | `string` | yes |  |
 
 ### `browser.view.frame`
