@@ -674,6 +674,13 @@ async def test_the_old_todo_file_is_imported_once_and_kept(
         again = await _jcall(core, "todo_done", {"id": "t-2"})
         assert "next due" in again.output
         assert service.agenda.by_ref("todo:t-2").status == "open"  # type: ignore[union-attr]
+        # M90 review H3: a person's to-do needs a verified person behind the turn.
+        from snowpea_core.server import person_gate
+
+        jarvis = core.jarvis.session()
+        jarvis.turn_callers["t-human"] = person_gate.snapshot(SimpleNamespace(
+            authenticated=True, closed=False, client_kind="tui", remote_login=False,
+            client_version="0.3.0", client_id="tui-1", surface_id="tui-s", locale=None))
         added = await _jcall(core, "todo_add", {"text": "from the person"})
         assert service.agenda.get(added.meta["id"], actor="person").createdBy == "person"
         wake = await _jcall(core, "todo_add", {"text": "from a wake"}, human=False)

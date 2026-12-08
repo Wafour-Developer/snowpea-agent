@@ -77,6 +77,11 @@ class ChatMessage:
     #: own message (or one stored before sources existed).  Never sent on the
     #: wire; stored, and read by compaction and surfaces.
     source: dict[str, str] | None = None
+    #: M90 review H2 (Jarvis's session): the message belongs to a turn that read
+    #: untrusted content — what it read, as a short label.  Stored with the
+    #: message; later turns and compaction see a placeholder, never its text
+    #: (``jarvis/taint.py``).  Never sent on the wire.
+    untrusted: str | None = None
 
 
 #: What a sensitive message's content becomes outside the running turn.

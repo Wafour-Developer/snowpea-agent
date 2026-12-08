@@ -286,13 +286,17 @@ async def test_routed_items_wake_once_after_two_seconds(harness: Harness) -> Non
     await harness.tick(ROUTED_BATCH_SEC - 1.0 - 0.01)
     assert harness.wakes == []
     await harness.tick(0.02)
-    assert len(harness.wakes) == 1
-    text = harness.wakes[0]
-    assert "approval ap-a" in text and "question q-b" in text
-    assert "Waiting for your decision" in text
+    # M90 review H1: one batch, but each session's requests get their own wake, so
+    # one agent's words never sit beside another agent's request.
+    assert len(harness.wakes) == 2
+    first, second = harness.wakes
+    assert "approval ap-a" in first and "q-b" not in first
+    assert "question q-b" in second and "ap-a" not in second
+    assert "Waiting for your decision" in first and "Waiting for your decision" in second
+    assert f'source="agent:{a.id}"' in first and f'source="agent:{b.id}"' in second
     await harness.tick(10)
-    assert len(harness.wakes) == 1
-    assert harness.intake.budget.wakes_this_hour() == 1
+    assert len(harness.wakes) == 2
+    assert harness.intake.budget.wakes_this_hour() == 2
     # Routed to Jarvis: nothing waits on the person.
     rows = {row.sessionId: row for row in overview.build_rows(harness.service)}
     assert rows[a.id].waitingOnPerson == 0 or rows[a.id].pendingApprovals == 0

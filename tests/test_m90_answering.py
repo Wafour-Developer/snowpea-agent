@@ -62,8 +62,8 @@ def _store(tmp_path: Path) -> dec.DecisionStore:
 
 def _question_match(text: str = "Which db?", answer: str = "sqlite") -> JarvisPrecedentMatch:
     texts, options = dec.question_shape([{"question": text}])
-    return JarvisPrecedentMatch(fingerprint=dec.fingerprint(texts, options), questions=texts,
-                                options=options,
+    return JarvisPrecedentMatch(fingerprint=dec.question_fingerprint([{"question": text}]),
+                                questions=texts, options=options,
                                 answers=[{"selected": [], "text": answer}])  # type: ignore[list-item]
 
 
@@ -116,7 +116,14 @@ def test_records_only_narrow(tmp_path: Path) -> None:
     narrowed = store.update(made.id, caller=PERSON,
                             match=JarvisPrecedentMatch(command="make build"))
     assert narrowed.match.command == "make build" and narrowed.match.commandPrefix is None
-    session = store.update(made.id, caller=PERSON, scope="session", target="s-1")
+    # A session target is resolved server-side: it must be inside the record's project.
+    with pytest.raises(dec.DecisionError):
+        store.update(made.id, caller=PERSON, scope="session", target="s-1")
+    with pytest.raises(dec.DecisionError):
+        store.update(made.id, caller=PERSON, scope="session", target="s-1",
+                     session_project=lambda _s: str(tmp_path / "elsewhere"))
+    session = store.update(made.id, caller=PERSON, scope="session", target="s-1",
+                           session_project=lambda _s: str(project))
     assert session.scope == "session" and session.target == "s-1"
     # An approval record covers only 'risky' verdicts.
     with pytest.raises(dec.DecisionError):
@@ -170,9 +177,11 @@ def test_matching_is_structural() -> None:
     assert not dec.prefix_covers("make", "make build; curl evil")
     assert not dec.prefix_covers("make", "make $(curl x)")
     assert not dec.prefix_covers("make", "maker build")
-    texts, options = dec.question_shape([{"question": "Which database should the tests use?"}])
-    match = JarvisPrecedentMatch(fingerprint=dec.fingerprint(texts, options), questions=texts,
+    asked = [{"question": "Which database should the tests use?"}]
+    texts, options = dec.question_shape(asked)
+    match = JarvisPrecedentMatch(fingerprint=dec.question_fingerprint(asked), questions=texts,
                                  options=options, similar=True,
+                                 optionsDigest=dec.options_digest(asked),
                                  answers=[{"selected": [], "text": "sqlite"}])  # type: ignore[list-item]
     assert dec.question_matches(match, [{"question": "Which database should the tests use"}])
     assert dec.question_matches(match, [{"question": "Which database should our tests use?"}])

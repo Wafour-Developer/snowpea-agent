@@ -22,10 +22,12 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import unicodedata
 from typing import Any
 
 from snowpea_core.jarvis import orders, proposals
 from snowpea_core.jarvis import tools as jt
+from snowpea_core.jarvis.orders import payment_refusal
 from snowpea_core.jarvis.proposals import Draft, ProposalKindSpec, ProposalRefused, Rendered
 from snowpea_core.tools.registry import Tool, ToolContext, ToolResult
 
@@ -67,8 +69,9 @@ def _prepare_action(service: Any, args: dict[str, Any]) -> Draft:
     registered = orders._registered(service.core, server, tool)
     if registered is None:
         raise ProposalRefused(f"{server} has no tool {tool!r}, or it is not connected")
-    if orders.PAYMENT_TOOL.search(tool):
-        raise ProposalRefused("payments are never made for the person")
+    paying = payment_refusal(tool, registered.input_schema, call)
+    if paying is not None:
+        raise ProposalRefused(paying)
     try:
         text = json.dumps(call, ensure_ascii=False, allow_nan=False)
     except (TypeError, ValueError) as exc:
@@ -79,6 +82,8 @@ def _prepare_action(service: Any, args: dict[str, Any]) -> Draft:
     change: dict[str, Any] = {
         "server": server, "tool": tool, "args": call,
         "tag": mcp_client.permission_for(service.core, server, tool),
+        # P4 review: the confirmation is for this connector and this tool as they are now.
+        "binding": orders.binding_of(service.core, server, tool),
     }
     if args.get("itemId"):
         change["itemId"] = str(args["itemId"])[:80]
@@ -88,12 +93,22 @@ def _prepare_action(service: Any, args: dict[str, Any]) -> Draft:
     return Draft(target=f"mcp:{server}/{tool}:{digest}", change=change)
 
 
+def _visible(text: str) -> str:
+    """``text`` with every invisible or control character written as an escape."""
+    out: list[str] = []
+    for ch in text:
+        if unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp"):
+            code = ord(ch)
+            out.append(f"\\u{code:04x}" if code <= 0xFFFF else f"\\U{code:08x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def _value(value: Any) -> str:
-    if isinstance(value, str):
-        return value
-    if isinstance(value, list) and all(isinstance(v, str) for v in value):
-        return ", ".join(value)
-    return json.dumps(value, ensure_ascii=False)
+    """One argument as typed JSON (P4 review): a list stays a list, every string keeps
+    its quotes and boundaries, and control or invisible characters are escaped."""
+    return _visible(json.dumps(value, ensure_ascii=False, allow_nan=False))
 
 
 def _render_action(change: dict[str, Any], locale: str) -> Rendered:
@@ -103,7 +118,7 @@ def _render_action(change: dict[str, Any], locale: str) -> Rendered:
     lines = [f"서버: {server}" if ko else f"Server: {server}",
              f"도구: {tool}" if ko else f"Tool: {tool}"]
     if call:
-        lines += [f"{key}: {_value(value)}" for key, value in call.items()]
+        lines += [f"{_value(str(key))}: {_value(value)}" for key, value in call.items()]
     else:
         lines.append("인자 없음" if ko else "No arguments")
     lines.append("확인하면 서버가 정확히 이 인자로 한 번 호출합니다. "
@@ -128,8 +143,16 @@ async def _apply_action(service: Any, change: dict[str, Any], _choices: list[int
     registered = orders._registered(core, server, tool)
     if registered is None:
         raise RuntimeError(f"{server}/{tool} is not connected any more; nothing was called")
+    if not orders.same_binding(change.get("binding"), orders.binding_of(core, server, tool)):
+        raise RuntimeError(f"{server} or its tool {tool} changed since the card was shown "
+                           "(connector, configuration or schema); nothing was called. Ask again")
+    paying = payment_refusal(tool, registered.input_schema, call)
+    if paying is not None:
+        raise RuntimeError(f"{paying}; nothing was called")
     session = service.session()
     ctx = ToolContext(session=session, core=core, backend=None)  # type: ignore[arg-type]
+    # No await between the checks above and this call: the runner looks up the
+    # connector just verified.
     result = await registered.run(ctx, call)
     ok = bool(getattr(result, "ok", False))
     output = str(getattr(result, "output", "") or getattr(result, "error", "") or "")
@@ -179,11 +202,11 @@ async def standing_order_propose(ctx: ToolContext, args: dict[str, Any]) -> Tool
     quote = str(args.get("quote") or "")
     message_ref = str(args.get("messageRef") or "")
     try:
-        await verify_person_message(ctx, message_ref, quote)
+        words = await verify_person_message(ctx, message_ref, quote)
     except ProposalRefused as exc:
         raise jt.Refused(str(exc)) from exc
     built = {
-        "statement": " ".join(quote.split()), "messageRef": message_ref,
+        "statement": " ".join(words.split()), "messageRef": message_ref,
         "server": args.get("server"), "tools": args.get("tools"),
         "constraints": args.get("constraints"), "itemId": args.get("itemId"),
         "jobId": args.get("jobId"), "dailyCap": args.get("dailyCap"),
@@ -213,6 +236,19 @@ async def order_run(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         raise jt.Refused(f"no active standing order {order_id}")
     if not order.itemId:
         raise jt.Refused("that order serves a scheduled job; it runs on its schedule")
+    # P4 review: the order serves its item only while that item is open, visible to
+    # Jarvis and actionable; closing or hiding it ends what the order may run for.
+    try:
+        item = service.agenda.get(order.itemId, actor="jarvis")
+    except Exception as exc:  # noqa: BLE001 - missing or hidden: the same to Jarvis
+        raise jt.Refused(f"the agenda item {order.itemId} this order serves is gone or "
+                         "hidden; the order does not run") from exc
+    if item.status in ("done", "dropped"):
+        raise jt.Refused(f"the agenda item {order.itemId} is {item.status}, no longer open; "
+                         "the order does not run for it")
+    if not item.actionable or item.paused:
+        raise jt.Refused(f"the agenda item {order.itemId} is not open for action (paused or "
+                         "not actionable); the order does not run for it")
     result = await orders.run_order_worker(service.core, service, order_id, prompt=task,
                                            title=f"order {order_id}")
     if result.status != "ok":
@@ -306,4 +342,4 @@ def tools() -> list[Tool]:
 
 
 __all__ = ["ACTION_KIND", "mcp_action_propose", "order_list", "order_run",
-           "standing_order_propose", "tools"]
+           "payment_refusal", "standing_order_propose", "tools"]

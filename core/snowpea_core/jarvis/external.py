@@ -501,6 +501,10 @@ async def external_send(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     text = _plain(_text(args, "text", limit=PROMPT_MAX_CHARS))
     _not_paused(service, found.session_id)
     _authorized(service, ctx, found.session_id, found.project)
+    # M90 review §7: one hourly limit per target, shared with prompts and asks.
+    from snowpea_core.jarvis.tools import _not_over_cap
+
+    _not_over_cap(service, found.session_id)
     _not_unrestricted(row)
     manager = _manager(service)
     assert manager is not None

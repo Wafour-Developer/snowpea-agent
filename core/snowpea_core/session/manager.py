@@ -768,6 +768,11 @@ async def persist_history(store: Any, session: Any) -> bool:
 
     if store is None:
         return False
+    if getattr(session, "role", None) == "jarvis":
+        # M90 review H2: a tainted turn's messages carry their provenance to disk.
+        from snowpea_core.jarvis import taint
+
+        taint.seal(session)
     try:
         async with session.history_persist_lock:
             current_len = len(session.history)

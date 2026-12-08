@@ -2495,7 +2495,7 @@ Mark an agenda item done with an optional outcome. Local person only (jarvisAgen
 | `dueAt` | `string \| null` | no |  |
 | `editedAt` | `string` | yes |  |
 | `editedBy` | `"person" \| "jarvis"` | yes |  |
-| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; })[]` | no |  |
+| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; untrusted?: boolean \| null; })[]` | no |  |
 | `id` | `string` | yes |  |
 | `jobId` | `string \| null` | no |  |
 | `kind` | `"project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other"` | no |  |
@@ -2545,7 +2545,7 @@ Create a person-owned agenda item. Local person only (jarvisAgenda).
 | `dueAt` | `string \| null` | no |  |
 | `editedAt` | `string` | yes |  |
 | `editedBy` | `"person" \| "jarvis"` | yes |  |
-| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; })[]` | no |  |
+| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; untrusted?: boolean \| null; })[]` | no |  |
 | `id` | `string` | yes |  |
 | `jobId` | `string \| null` | no |  |
 | `kind` | `"project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other"` | no |  |
@@ -2583,7 +2583,7 @@ Get one agenda item and its history. People only, a remote web login too (jarvis
 | `dueAt` | `string \| null` | no |  |
 | `editedAt` | `string` | yes |  |
 | `editedBy` | `"person" \| "jarvis"` | yes |  |
-| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; })[]` | no |  |
+| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; untrusted?: boolean \| null; })[]` | no |  |
 | `id` | `string` | yes |  |
 | `jobId` | `string \| null` | no |  |
 | `kind` | `"project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other"` | no |  |
@@ -2615,7 +2615,7 @@ List agenda items, including paused items. People only, a remote web login too (
 
 | field | type | required | description |
 |---|---|---|---|
-| `items` | `({ action?: "follow_up" \| "ask_agent" \| "ask_person" \| "watch" \| "report" \| "digest" \| "remind" \| "prepare" \| "person_task" \| "run" \| "propose"; actionable?: boolean; createdAt: string; createdBy: "person" \| "jarvis"; detail?: string; dueAt?: string \| null; editedAt: string; editedBy: "person" \| "jarvis"; history?: ({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; })[]; id: string; jobId?: string \| null; kind?: "project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other"; nextCheckAt?: string \| null; paused?: boolean; project?: string \| null; sessionId?: string \| null; source: "person" \| "jarvis" \| "loop" \| "request" \| "briefing" \| "schedule" \| "calendar" \| "mail" \| "news" \| "mcp"; status?: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; title: string; tools?: string; watch?: Record<string, unknown> \| null; })[]` | yes |  |
+| `items` | `({ action?: "follow_up" \| "ask_agent" \| "ask_person" \| "watch" \| "report" \| "digest" \| "remind" \| "prepare" \| "person_task" \| "run" \| "propose"; actionable?: boolean; createdAt: string; createdBy: "person" \| "jarvis"; detail?: string; dueAt?: string \| null; editedAt: string; editedBy: "person" \| "jarvis"; history?: ({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; untrusted?: boolean \| null; })[]; id: string; jobId?: string \| null; kind?: "project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other"; nextCheckAt?: string \| null; paused?: boolean; project?: string \| null; sessionId?: string \| null; source: "person" \| "jarvis" \| "loop" \| "request" \| "briefing" \| "schedule" \| "calendar" \| "mail" \| "news" \| "mcp"; status?: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; title: string; tools?: string; watch?: Record<string, unknown> \| null; })[]` | yes |  |
 
 ### `jarvis.agenda.update`
 
@@ -2655,7 +2655,7 @@ Edit an agenda item or append a note. Local person only (jarvisAgenda).
 | `dueAt` | `string \| null` | no |  |
 | `editedAt` | `string` | yes |  |
 | `editedBy` | `"person" \| "jarvis"` | yes |  |
-| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; })[]` | no |  |
+| `history` | `({ at: string; by: "person" \| "jarvis"; ledgerIds?: string[]; note?: string \| null; operation: "create" \| "update" \| "close"; status: "open" \| "waiting_person" \| "waiting_agent" \| "done" \| "dropped"; untrusted?: boolean \| null; })[]` | no |  |
 | `id` | `string` | yes |  |
 | `jobId` | `string \| null` | no |  |
 | `kind` | `"project" \| "calendar" \| "mail" \| "news" \| "recurring" \| "mcp" \| "other"` | no |  |
@@ -2831,7 +2831,7 @@ _No params (send `{}`)._
 | `askPrecedent` | `boolean` | no | The answer cited a record and no precedentAction was given: ask the person to revoke, narrow or keep it (jarvis.decisions.revoke/update). |
 | `correctionId` | `string` | yes | The correction's ledger id. |
 | `delivered` | `"steered" \| "started" \| "none"` | yes | steered into the running turn, started a turn, or none (session gone). |
-| `precedent` | `{ corrections?: number; createdAt: string; expired?: boolean; expiresAt?: string \| null; id: string; kind: "question" \| "approval"; lastUsedAt?: string \| null; match: { answers?: ({ selected?: string[]; text?: string \| null; })[] \| null; classification?: "risky" \| null; command?: string \| null; commandPrefix?: string \| null; decision?: "allow" \| "deny" \| null; fingerprint?: string \| null; options?: string[][] \| null; path?: string \| null; questions?: string[] \| null; similar?: boolean; tool?: string \| null; }; scope: "session" \| "project" \| "global"; source: { at: string; by: string; messageRef?: string \| null; proposalId?: string \| null; requestId?: string \| null; type: "answer" \| "proposal"; }; state?: "active" \| "revoked" \| "disabled"; stateAt?: string \| null; stateBy?: string \| null; statement: string; target?: string \| null; uses?: number; } \| null` | no | The cited record as it stands after the correction. |
+| `precedent` | `{ corrections?: number; createdAt: string; expired?: boolean; expiresAt?: string \| null; id: string; kind: "question" \| "approval"; lastUsedAt?: string \| null; match: { answers?: ({ selected?: string[]; text?: string \| null; })[] \| null; classification?: "risky" \| null; command?: string \| null; commandPrefix?: string \| null; decision?: "allow" \| "deny" \| null; fingerprint?: string \| null; options?: string[][] \| null; optionsDigest?: string \| null; path?: string \| null; questions?: string[] \| null; similar?: boolean; tool?: string \| null; }; scope: "session" \| "project" \| "global"; source: { at: string; by: string; messageRef?: string \| null; proposalId?: string \| null; requestId?: string \| null; type: "answer" \| "proposal"; }; state?: "active" \| "revoked" \| "disabled"; stateAt?: string \| null; stateBy?: string \| null; statement: string; target?: string \| null; uses?: number; } \| null` | no | The cited record as it stands after the correction. |
 
 ### `jarvis.decisions.list`
 
@@ -2850,7 +2850,7 @@ The person's decision records (precedents Jarvis may cite) and Jarvis's direct-a
 
 | field | type | required | description |
 |---|---|---|---|
-| `records` | `({ corrections?: number; createdAt: string; expired?: boolean; expiresAt?: string \| null; id: string; kind: "question" \| "approval"; lastUsedAt?: string \| null; match: { answers?: ({ selected?: string[]; text?: string \| null; })[] \| null; classification?: "risky" \| null; command?: string \| null; commandPrefix?: string \| null; decision?: "allow" \| "deny" \| null; fingerprint?: string \| null; options?: string[][] \| null; path?: string \| null; questions?: string[] \| null; similar?: boolean; tool?: string \| null; }; scope: "session" \| "project" \| "global"; source: { at: string; by: string; messageRef?: string \| null; proposalId?: string \| null; requestId?: string \| null; type: "answer" \| "proposal"; }; state?: "active" \| "revoked" \| "disabled"; stateAt?: string \| null; stateBy?: string \| null; statement: string; target?: string \| null; uses?: number; })[]` | no | Newest first. |
+| `records` | `({ corrections?: number; createdAt: string; expired?: boolean; expiresAt?: string \| null; id: string; kind: "question" \| "approval"; lastUsedAt?: string \| null; match: { answers?: ({ selected?: string[]; text?: string \| null; })[] \| null; classification?: "risky" \| null; command?: string \| null; commandPrefix?: string \| null; decision?: "allow" \| "deny" \| null; fingerprint?: string \| null; options?: string[][] \| null; optionsDigest?: string \| null; path?: string \| null; questions?: string[] \| null; similar?: boolean; tool?: string \| null; }; scope: "session" \| "project" \| "global"; source: { at: string; by: string; messageRef?: string \| null; proposalId?: string \| null; requestId?: string \| null; type: "answer" \| "proposal"; }; state?: "active" \| "revoked" \| "disabled"; stateAt?: string \| null; stateBy?: string \| null; statement: string; target?: string \| null; uses?: number; })[]` | no | Newest first. |
 | `stats` | `{ accuracy?: number \| null; answers: number; byKind?: Record<string, { answers: number; corrected: number; }>; corrected: number; days: number; precedentAnswers?: number; }` | yes | Jarvis's direct-answer accuracy (M90 §18.7): answers without a correction / all. |
 
 ### `jarvis.decisions.revoke`
@@ -2876,7 +2876,7 @@ Revoke a decision record: Jarvis may no longer cite it. People only (jarvisPrece
 | `id` | `string` | yes | 'dr-…'. |
 | `kind` | `"question" \| "approval"` | yes |  |
 | `lastUsedAt` | `string \| null` | no |  |
-| `match` | `{ answers?: ({ selected?: string[]; text?: string \| null; })[] \| null; classification?: "risky" \| null; command?: string \| null; commandPrefix?: string \| null; decision?: "allow" \| "deny" \| null; fingerprint?: string \| null; options?: string[][] \| null; path?: string \| null; questions?: string[] \| null; similar?: boolean; tool?: string \| null; }` | yes | What a decision record matches; the server checks it on structured fields only (M90 §18.6).  Question fields for kind 'question', approval fields for 'approval'. |
+| `match` | `{ answers?: ({ selected?: string[]; text?: string \| null; })[] \| null; classification?: "risky" \| null; command?: string \| null; commandPrefix?: string \| null; decision?: "allow" \| "deny" \| null; fingerprint?: string \| null; options?: string[][] \| null; optionsDigest?: string \| null; path?: string \| null; questions?: string[] \| null; similar?: boolean; tool?: string \| null; }` | yes | What a decision record matches; the server checks it on structured fields only (M90 §18.6).  Question fields for kind 'question', approval fields for 'approval'. |
 | `scope` | `"session" \| "project" \| "global"` | yes |  |
 | `source` | `{ at: string; by: string; messageRef?: string \| null; proposalId?: string \| null; requestId?: string \| null; type: "answer" \| "proposal"; }` | yes | Where a decision record came from: always a person's own act. |
 | `state` | `"active" \| "revoked" \| "disabled"` | no |  |
@@ -2898,7 +2898,7 @@ Narrow a decision record (scope, expiry, match); widening is a new record. Peopl
 |---|---|---|---|
 | `expiresAt` | `string \| null` | no | An earlier expiry (UTC ISO); never later than the current one. |
 | `id` | `string` | yes |  |
-| `match` | `{ answers?: ({ selected?: string[]; text?: string \| null; })[] \| null; classification?: "risky" \| null; command?: string \| null; commandPrefix?: string \| null; decision?: "allow" \| "deny" \| null; fingerprint?: string \| null; options?: string[][] \| null; path?: string \| null; questions?: string[] \| null; similar?: boolean; tool?: string \| null; } \| null` | no | A tighter match: similar off, a commandPrefix replaced by an exact command it covers, a path under the old one. Fields left out keep their value. |
+| `match` | `{ answers?: ({ selected?: string[]; text?: string \| null; })[] \| null; classification?: "risky" \| null; command?: string \| null; commandPrefix?: string \| null; decision?: "allow" \| "deny" \| null; fingerprint?: string \| null; options?: string[][] \| null; optionsDigest?: string \| null; path?: string \| null; questions?: string[] \| null; similar?: boolean; tool?: string \| null; } \| null` | no | A tighter match: similar off, a commandPrefix replaced by an exact command it covers, a path under the old one. Fields left out keep their value. |
 | `scope` | `"session" \| "project" \| "global" \| null` | no | A narrower scope: global -> project -> session. |
 | `target` | `string \| null` | no | With scope: the project root (inside the old project) or the session id. |
 
@@ -2913,7 +2913,7 @@ Narrow a decision record (scope, expiry, match); widening is a new record. Peopl
 | `id` | `string` | yes | 'dr-…'. |
 | `kind` | `"question" \| "approval"` | yes |  |
 | `lastUsedAt` | `string \| null` | no |  |
-| `match` | `{ answers?: ({ selected?: string[]; text?: string \| null; })[] \| null; classification?: "risky" \| null; command?: string \| null; commandPrefix?: string \| null; decision?: "allow" \| "deny" \| null; fingerprint?: string \| null; options?: string[][] \| null; path?: string \| null; questions?: string[] \| null; similar?: boolean; tool?: string \| null; }` | yes | What a decision record matches; the server checks it on structured fields only (M90 §18.6).  Question fields for kind 'question', approval fields for 'approval'. |
+| `match` | `{ answers?: ({ selected?: string[]; text?: string \| null; })[] \| null; classification?: "risky" \| null; command?: string \| null; commandPrefix?: string \| null; decision?: "allow" \| "deny" \| null; fingerprint?: string \| null; options?: string[][] \| null; optionsDigest?: string \| null; path?: string \| null; questions?: string[] \| null; similar?: boolean; tool?: string \| null; }` | yes | What a decision record matches; the server checks it on structured fields only (M90 §18.6).  Question fields for kind 'question', approval fields for 'approval'. |
 | `scope` | `"session" \| "project" \| "global"` | yes |  |
 | `source` | `{ at: string; by: string; messageRef?: string \| null; proposalId?: string \| null; requestId?: string \| null; type: "answer" \| "proposal"; }` | yes | Where a decision record came from: always a person's own act. |
 | `state` | `"active" \| "revoked" \| "disabled"` | no |  |

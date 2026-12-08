@@ -586,6 +586,10 @@ async def terminal_send(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
                     f"a line starting with {' '.join(prefixes)} is a shell escape, memory note "
                     "or command to this CLI, not a message; send plain text"
                 )
+        # M90 review §7: one hourly limit per target, shared with every transport.
+        from snowpea_core.jarvis.tools import _not_over_cap
+
+        _not_over_cap(service, raw_id)
         sent = await jarvis_proxy_call(
             service.core,
             view.machine_id,
@@ -625,6 +629,10 @@ async def terminal_send(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
             )
     # Never force: the input gate refuses a blocked terminal (its prompt is answered
     # with terminal_keys, under the prompt rules) and waits for the person's typing.
+    # M90 review §7: one hourly limit per target, shared with every transport.
+    from snowpea_core.jarvis.tools import _not_over_cap
+
+    _not_over_cap(service, term.id)
     sent = await term.manager.send(term.id, text, force=False)
     if not sent.get("sent"):
         raise Refused(

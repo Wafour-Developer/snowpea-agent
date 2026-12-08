@@ -13,6 +13,7 @@
  */
 
 import { formatRemaining } from "./jarvis.js";
+import { graphemes, textWidth } from "../layout/text-width.js";
 
 export type ProposalActionId = "confirm" | "decline" | "later" | "open_window" | "open_remote";
 
@@ -51,6 +52,56 @@ const KNOWN_ACTIONS: readonly ProposalActionId[] = ["confirm", "decline", "later
 /** Most fact lines and picker rows a card draws; more are summarised so the prompt keeps a fixed height. */
 export const MAX_CARD_LINES = 8;
 export const MAX_CARD_OPTIONS = 8;
+
+/**
+ * Cards whose fact lines carry typed-JSON arguments (an MCP call, a standing order's
+ * constraints): drawn wrapped, never cut off at the edge, so the person reads all
+ * of what they confirm. More rows are allowed for them.
+ */
+const WRAPPED_KINDS: ReadonlySet<string> = new Set(["mcp_action", "standing_order"]);
+export const MAX_WRAPPED_ROWS = 24;
+
+/** `line` broken into rows of at most `width` cells, keeping its indentation (a hard break inside a long token). */
+export function wrapCardLine(line: string, width: number): string[] {
+  const flat = line.replace(/[\r\t]+/g, " ");
+  const parts = flat.split("\n");
+  const rows: string[] = [];
+  for (const part of parts) {
+    const indent = /^ */.exec(part)![0].slice(0, Math.max(0, Math.floor(width / 2)));
+    const room = Math.max(4, width - indent.length - 2);
+    let row = "";
+    let used = 0;
+    let first = true;
+    const flush = (): void => {
+      rows.push(first ? row : `${indent}  ${row}`);
+      first = false;
+      row = "";
+      used = 0;
+    };
+    // Break at the last space inside the row when there is one, else inside the token.
+    for (const g of graphemes(part)) {
+      const limit = first ? Math.max(4, width) : room;
+      if (used + g.width > limit) {
+        const cut = row.lastIndexOf(" ");
+        if (cut > 0 && cut > row.length / 3 && g.text !== " ") {
+          const keep = row.slice(0, cut);
+          const carry = row.slice(cut + 1);
+          row = keep;
+          flush();
+          row = carry;
+          used = textWidth(carry);
+        } else {
+          flush();
+        }
+      }
+      if (g.text === " " && row === "" && !first) continue;
+      row += g.text;
+      used += g.width;
+    }
+    flush();
+  }
+  return rows;
+}
 
 function str(value: unknown): string | null {
   return typeof value === "string" && value.trim() !== "" ? value : null;
@@ -165,24 +216,27 @@ export interface ProposalView {
   moreOptions: number;
 }
 
-export function proposalView(card: ProposalCard, now: number): ProposalView {
+export function proposalView(card: ProposalCard, now: number, width?: number): ProposalView {
   const left = formatRemaining(card.expiresAt, now);
+  const wrapped = width !== undefined && WRAPPED_KINDS.has(card.kind);
+  const all = wrapped ? card.lines.flatMap((line) => wrapCardLine(line, width)) : card.lines;
+  const cap = wrapped ? MAX_WRAPPED_ROWS : MAX_CARD_LINES;
   return {
     title: card.title,
-    lines: card.lines.slice(0, MAX_CARD_LINES),
+    lines: all.slice(0, cap),
     note: card.note ? `Jarvis says: “${card.note.replace(/\s+/g, " ")}”` : null,
     options: (card.options ?? []).slice(0, MAX_CARD_OPTIONS).map((option) => ({ label: option.label, detail: option.detail })),
     link: secureLinkLine(card),
     localOnly: card.localOnly ? "Finish this at this PC: only a person here can confirm it." : null,
     expiry: proposalExpired(card, now) ? "expired — it can no longer be confirmed" : left ? `expires in ${left}` : "",
-    moreLines: Math.max(0, card.lines.length - MAX_CARD_LINES),
+    moreLines: Math.max(0, all.length - cap),
     moreOptions: Math.max(0, (card.options ?? []).length - MAX_CARD_OPTIONS),
   };
 }
 
 /** Rows the card occupies (border, title, from-line, content, hint), so the layout reserves them. */
-export function proposalCardRows(card: ProposalCard, now: number): number {
-  const view = proposalView(card, now);
+export function proposalCardRows(card: ProposalCard, now: number, width?: number): number {
+  const view = proposalView(card, now, width);
   return (
     2 + // border
     1 + // title

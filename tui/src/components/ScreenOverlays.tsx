@@ -57,7 +57,7 @@ export function screenOverlayRows(screens: JarvisScreens, width: number): number
       if (item.kind === "question") return questionPromptRows(item.request as never, width) + 1;
       const request = item.request as ApprovalEntry;
       const card = proposalOf(request);
-      if (card) return proposalCardRows(card, 0);
+      if (card) return proposalCardRows(card, 0, Math.max(10, width - 4));
       const view = personOnlyView(request, 0);
       if (view) return delegationConfirmRows(view);
       return approvalPromptRows(Object.keys(request.args ?? {}).length);

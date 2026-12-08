@@ -284,6 +284,9 @@ class QueuedTurn:
     #: M90 §18.4: a Jarvis status turn — no tools are offered or run, and it is
     #: never folded into a running turn (it waits for its own).
     no_tools: bool = False
+    #: M90 review §7: ``async () -> reason | None``, asked when the queued turn
+    #: is about to start; a reason drops it (what authorised it no longer holds).
+    precheck: Any = None
 
 
 @dataclass(frozen=True)
@@ -2005,6 +2008,7 @@ def start_turn(
     show_prompt: bool = False,
     who: Any = None,
     no_tools: bool = False,
+    precheck: Any = None,
 ) -> str:
     """Schedule a turn, or queue it behind the session's active turn.
 
@@ -2050,6 +2054,7 @@ def start_turn(
         show_prompt=show_prompt,
         who=who,
         no_tools=no_tools,
+        precheck=precheck,
     )
     task = session.turn_task
     if task is not None and not task.done():
@@ -2485,6 +2490,21 @@ async def _next_queued(core: Core, session: Session) -> QueuedTurn | None:
                 events.turn_dequeued(queued.turn_id, "dropped", len(session.queued_turns)),
             )
             continue
+        if queued.precheck is not None:
+            try:
+                why = await queued.precheck()
+            except Exception as exc:  # noqa: BLE001 - fail closed
+                why = f"could not be rechecked ({type(exc).__name__})"
+            if why:
+                log.info("dropped queued turn %s at its start: %s", queued.turn_id, why)
+                session.no_tools_turns.discard(queued.turn_id)
+                await core.hub.emit_event(
+                    session.id,
+                    events.turn_dequeued(queued.turn_id, "dropped", len(session.queued_turns)),
+                )
+                await core.hub.emit_event(session.id,
+                                          events.turn_done(queued.turn_id, "interrupted"))
+                continue
         await core.hub.emit_event(
             session.id,
             events.turn_dequeued(queued.turn_id, "started", len(session.queued_turns)),
@@ -2573,6 +2593,11 @@ async def run_turn(
         # whose origin nobody recorded (a command's nested run).
         session.agent_guard = False
     session.current_turn = turn_id
+    if getattr(session, "role", None) == "jarvis":
+        # M90 review H2: what this turn adds to the history is told apart from before.
+        from snowpea_core.jarvis import taint
+
+        taint.begin_turn(session, turn_id)
     hub = core.hub
     from snowpea_core.agent.session_agent import ensure_applied
 

@@ -182,6 +182,9 @@ class Session:
     #: ``turn id -> {"content": [sources], "agents": [session ids]}`` beside
     #: :attr:`tainted_turns` (what the turn read), trimmed with it.
     taint_detail: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    #: M90 review H2: ``(turn id, ids of the history messages before it)`` for
+    #: the Jarvis session's running turn (``jarvis/taint.py`` begin_turn/seal).
+    turn_history_base: Any = None
     #: M90 §18.4: queued or running turns with tools off (a Jarvis status turn,
     #: ``agent.loop.start_turn(no_tools=True)``); dropped when the turn ends.
     no_tools_turns: set[str] = field(default_factory=set)

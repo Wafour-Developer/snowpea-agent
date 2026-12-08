@@ -179,7 +179,9 @@ def render_table(service: JarvisService, rows: list[JarvisOverviewRow], total: i
     lines = [
         head,
         f'<untrusted source="session-overview" nonce="{_NONCE}">',
-        "session | project | title | status | waiting (you) | level | last | digest",
+        # M90 review H1: no agent-written digest here — this table reaches every
+        # turn unattributed; the digests are read with session_read/session_list.
+        "session | project | title | status | waiting (you) | level | last",
     ]
     for row in rows:
         waiting = row.pendingApprovals + row.pendingQuestions
@@ -202,7 +204,6 @@ def render_table(service: JarvisService, rows: list[JarvisOverviewRow], total: i
                     f"{waiting} ({row.waitingOnPerson})" if waiting else "-",
                     level,
                     _when(row.lastActivityAt),
-                    _cell(row.digest or "-", 160),
                 ]
             )
         )

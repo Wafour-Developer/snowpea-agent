@@ -85,13 +85,16 @@ def decisions_of(service: Any) -> DecisionStore:
     """The service's decision records, made (and put under the tamper guard) on first use."""
     store = getattr(service, "decisions", None)
     if isinstance(store, DecisionStore):
+        if store.require_guard and not store.guarded:
+            _start_guard(service, store)
         return store
     store = DecisionStore(service.core.paths.home, now=service.clock.now)
     service.decisions = store
-    try:
-        store.guard()
-    except Exception:  # noqa: BLE001 - the store works without its guard
-        log.warning("could not start the decision records' tamper guard", exc_info=True)
+    # P4 review: records and orders widen what runs unasked, so they are used only
+    # while the tamper guard holds the store (fail closed, retried below).
+    store.require_guard = True
+    store.session_project = lambda session_id: _session_project(service, session_id)
+    _start_guard(service, store)
 
     def changed(operation: str, record_id: str, by: str) -> None:
         _soon(service, service.core.hub.notify(
@@ -110,6 +113,52 @@ def decisions_of(service: Any) -> DecisionStore:
     store.listeners.append(changed)
     store.tamper_listeners.append(tampered)
     return store
+
+
+#: How often a store whose guard did not start tries again (seconds).
+GUARD_RETRY_SEC = 60.0
+
+
+def _start_guard(service: Any, store: DecisionStore) -> None:
+    """Put ``store`` under its tamper guard; on failure the records and orders stay off
+    (:meth:`DecisionStore.unavailable`), the person is told once, and a later use
+    tries again after :data:`GUARD_RETRY_SEC`."""
+    import time
+
+    if time.monotonic() < store.guard_retry_at:
+        return
+    try:
+        store.guard()
+    except Exception as exc:  # noqa: BLE001 - any failure leaves the records off
+        first = store.guard_error is None
+        store.guard_error = f"{type(exc).__name__}: {exc}"[:200]
+        store.guard_retry_at = time.monotonic() + GUARD_RETRY_SEC
+        log.error("the decision records' tamper guard could not start; records and "
+                  "standing orders are off until it does", exc_info=True)
+        if first:
+            summary = ("Jarvis's decision records and standing orders are off: their tamper "
+                       "guard could not start. Nothing is answered or run from them until it "
+                       "does; check the log.")
+            with contextlib.suppress(Exception):
+                service.engine.ledger.record_decision(
+                    kind="escalate", decided_by="auto", summary=summary, decision="deny",
+                    reason="guard:unavailable", importance="high")
+            _soon(service, service.escalate(reason="error", summary=summary,
+                                             importance="high", kind="tamper"))
+        return
+    if store.guard_error is not None:
+        log.warning("the decision records' tamper guard started; records are on again")
+    store.guard_error = None
+    store.guard_retry_at = 0.0
+
+
+def _session_project(service: Any, session_id: str) -> str | None:
+    """The canonical project of a session the daemon knows, or ``None``."""
+    from snowpea_core.session.workspaces import canonical
+
+    session = service.core.sessions.get(str(session_id or ""))
+    workdir = getattr(session, "workdir", None) if session is not None else None
+    return canonical(workdir) if workdir else None
 
 
 def _soon(service: Any, coro: Any) -> None:
@@ -227,8 +276,7 @@ def note_answered(service: Any, session_id: str | None, fp: str | None) -> None:
 
 
 def question_fp(request: Any) -> str:
-    texts, options = dec.question_shape(_questions(request))
-    return dec.fingerprint(texts, options)
+    return dec.question_fingerprint(_questions(request))
 
 
 def _questions(request: Any) -> list[Any]:
@@ -252,6 +300,36 @@ def approval_text(request: Any) -> str:
 def always_ask(service: Any, text: str) -> str | None:
     patterns = list(getattr(_loop_settings(service), "alwaysAsk", None) or [])
     return dec.always_ask_hit(patterns, text)
+
+
+_GUARDED_RECORD = ("a question about deploying, deleting, secrets or sending is always the "
+                   "person's; a decision record cannot cover it")
+
+
+def precedent_refusal(service: Any, kind: str, match: JarvisPrecedentMatch, *,
+                      text: str | None = None) -> str | None:
+    """Why a durable precedent of ``kind`` matching ``match`` may not exist or be used,
+    or ``None``.  One check for proposal creation, "Remember", confirmation and
+    application (P4 review): the person's ``alwaysAsk`` patterns and, for a question,
+    the guarded classes.  ``text`` is the live request's own text when there is one."""
+    if kind == "approval":
+        subject = match.command or match.commandPrefix
+        probe = approval_text({"tool": match.tool or "",
+                               "args": {"command": subject} if subject else
+                               {"path": match.path or ""}})
+    else:
+        probe = "\n".join([*(match.questions or []),
+                           *(label for labels in (match.options or []) for label in labels)])
+    for candidate in (text, probe):
+        if not candidate:
+            continue
+        hit = always_ask(service, candidate)
+        if hit is not None:
+            return (f"alwaysAsk: the person always answers requests matching {hit!r}; such a "
+                    "request is never remembered or answered for Jarvis")
+    if kind == "question" and any(_GUARDED_QUESTION.search(c) for c in (text, probe) if c):
+        return _GUARDED_RECORD
+    return None
 
 
 def status_turn(session: Any) -> bool:
@@ -385,7 +463,11 @@ def _record_for(service: Any, precedent_id: str, kind: str, *, session_id: str |
                 project: str | None) -> JarvisDecisionRecord:
     if not bool(getattr(_loop_settings(service), "precedents", True)):
         raise DecisionRefused("precedent answers are off (jarvis.loop.precedents)")
-    record = decisions_of(service).get(precedent_id)
+    store = decisions_of(service)
+    off = store.unavailable()
+    if off is not None:
+        raise DecisionRefused(off)
+    record = store.get(precedent_id)
     if record is None or record.kind != kind:
         raise DecisionRefused(f"no {kind} decision record {precedent_id}")
     if record.state != "active":
@@ -395,6 +477,9 @@ def _record_for(service: Any, precedent_id: str, kind: str, *, session_id: str |
     if not dec.scope_covers(record.scope, record.target, session_id=session_id,
                             project=project):
         raise DecisionRefused(f"decision record {precedent_id} does not cover this session")
+    refusal = precedent_refusal(service, kind, record.match)
+    if refusal is not None:
+        raise DecisionRefused(refusal)
     return record
 
 
@@ -669,13 +754,31 @@ def _describe(record: JarvisDecisionRecord) -> str:
 # ---------------------------------------------------------------------------
 
 
+def literal_slice(text: str, quote: str) -> str | None:
+    """The part of ``text`` that ``quote`` is, character for character (case kept);
+    only runs of whitespace may differ.  ``None`` when the quote is not in it."""
+    wanted = str(quote or "").strip()
+    if not wanted:
+        return None
+    at = text.find(wanted)
+    if at >= 0:
+        return text[at:at + len(wanted)]
+    import re
+
+    pattern = r"\s+".join(re.escape(word) for word in wanted.split())
+    found = re.search(pattern, text)
+    return found.group(0) if found else None
+
+
 async def verify_person_message(ctx: Any, message_ref: str, quote: str) -> str:
-    """The text of the person's own message ``message_ref`` when ``quote`` is in it.
+    """The person's own words: the slice of message ``message_ref`` that ``quote`` is.
 
     The message must be a turn of the Jarvis session that the person started
     (origin ``human`` and a person's connection or the chat's bound person,
-    with no notice folded in), and the quote must be a substring of its text.
-    Raises :class:`ProposalRefused`.
+    with no notice folded in), and the quote must be a literal slice of its text
+    (:func:`literal_slice`; P4 review: case and characters as the person typed
+    them).  The returned slice, not the model's quote, is what a card shows and a
+    record keeps.  Raises :class:`ProposalRefused`.
     """
     from snowpea_core.jarvis.proposal_tools import _PERSON_KINDS, person_request
 
@@ -711,9 +814,10 @@ async def verify_person_message(ctx: Any, message_ref: str, quote: str) -> str:
         text = await _message_text(ctx.core, session.id, ref)
     if text is None:
         raise ProposalRefused(f"could not find the text of message {ref}")
-    if normal_quote not in dec.normalise(text):
+    words = literal_slice(text, quote)
+    if words is None or len(dec.normalise(words)) < QUOTE_MIN:
         raise ProposalRefused("the quote is not in that message; quote the person exactly")
-    return text
+    return words
 
 
 async def _message_text(core: Any, session_id: str, turn_id: str) -> str | None:
@@ -770,9 +874,7 @@ def _prepare_record(service: Any, args: dict[str, Any]) -> Draft:
 
         text, _secret = question_text({"questions": items})
         if _GUARDED_QUESTION.search(text):
-            raise ProposalRefused(
-                "a question about deploying, deleting, secrets or sending is always the "
-                "person's; a decision record cannot cover it")
+            raise ProposalRefused(_GUARDED_RECORD)
         answer = q.get("answer") or {}
         if not isinstance(answer, dict):
             raise ProposalRefused("answer is {selected?: [labels], text?}")
@@ -785,7 +887,8 @@ def _prepare_record(service: Any, args: dict[str, Any]) -> Draft:
             raise ProposalRefused("the record needs the answer to give")
         texts, options = dec.question_shape(items)
         match = JarvisPrecedentMatch(
-            fingerprint=dec.fingerprint(texts, options), questions=texts, options=options,
+            fingerprint=dec.question_fingerprint(items), questions=texts, options=options,
+            optionsDigest=dec.options_digest(items),
             answers=[QuestionAnswerItem(selected=selected, text=reply or None)],
             similar=bool(q.get("similar", False)))
         subject = match.fingerprint or ""
@@ -830,6 +933,9 @@ def _prepare_record(service: Any, args: dict[str, Any]) -> Draft:
         subject = f"{tool}:{command or prefix or path}"
     else:
         raise ProposalRefused("kind is question or approval")
+    refusal = precedent_refusal(service, kind, match)
+    if refusal is not None:
+        raise ProposalRefused(refusal)
     never = bool(args.get("never"))
     days = args.get("expiresDays")
     if never and days:
@@ -912,14 +1018,18 @@ async def _apply_record(service: Any, change: dict[str, Any], _choices: list[int
                 if live == change:
                     proposal_id = record.id
                     break
+    match = JarvisPrecedentMatch.model_validate(change.get("match") or {})
+    refusal = precedent_refusal(service, str(change.get("kind") or ""), match)
+    if refusal is not None:
+        raise RuntimeError(refusal)
     try:
         made = store.create(
             kind=str(change["kind"]), scope=str(change["scope"]), target=change.get("target"),
             statement=str(change.get("statement") or ""),
             source={"type": "proposal", "proposalId": proposal_id,
                     "messageRef": change.get("messageRef")},
-            match=JarvisPrecedentMatch.model_validate(change.get("match") or {}),
-            expires_at=expires, never=never, caller=caller, settings=service.core.settings)
+            match=match, expires_at=expires, never=never, caller=caller,
+            settings=service.core.settings)
     except (DecisionError, NotAPerson) as exc:
         raise RuntimeError(str(exc)) from exc
     return f"decision record {made.id} made"
@@ -942,12 +1052,12 @@ async def decision_record_propose(ctx: Any, args: dict[str, Any]) -> Any:
     quote = str(args.get("quote") or "")
     message_ref = str(args.get("messageRef") or "")
     try:
-        await verify_person_message(ctx, message_ref, quote)
+        words = await verify_person_message(ctx, message_ref, quote)
     except ProposalRefused as exc:
         raise jt.Refused(str(exc)) from exc
     built: dict[str, Any] = {
         "kind": args.get("kind"), "scope": args.get("scope"), "sessionId": args.get("sessionId"),
-        "project": args.get("project"), "statement": " ".join(quote.split()),
+        "project": args.get("project"), "statement": " ".join(words.split()),
         "messageRef": message_ref, "expiresDays": args.get("expiresDays"),
         "never": bool(args.get("never")),
     }
@@ -1049,13 +1159,19 @@ def prepare_remember_as(core: Any, caller: Caller, kind: str, request_id: str,
             raise _invalid("only a command or a path can be remembered")
         match = JarvisPrecedentMatch(tool=request.tool, classification="risky",
                                      command=command, path=resolved)
+        live_text = approval_text(request)
     else:
         text, secret = question_text(request)
         if secret or _GUARDED_QUESTION.search(text):
             raise _invalid("a secret or guarded question is always the person's to answer")
         texts, options = dec.question_shape(request.questions)
-        match = JarvisPrecedentMatch(fingerprint=dec.fingerprint(texts, options),
+        match = JarvisPrecedentMatch(fingerprint=dec.question_fingerprint(request.questions),
+                                     optionsDigest=dec.options_digest(request.questions),
                                      questions=texts, options=options)
+        live_text = text
+    refusal = precedent_refusal(service, kind, match, text=live_text)
+    if refusal is not None:
+        raise _invalid(refusal)
     if remember.scope == "session":
         target: str | None = request.sessionId
     elif remember.scope == "project":
@@ -1094,6 +1210,10 @@ def apply_remember(core: Any, plan: RememberPlan, *, decision: str | None = None
         match = match.model_copy(update={"answers": items})
         statement = "; ".join(", ".join(a.selected) + (f" {a.text}" if a.text else "")
                               for a in items).strip()
+    refusal = precedent_refusal(service, plan.kind, match)
+    if refusal is not None:
+        log.warning("not remembering the answer to %s: %s", plan.request_id, refusal)
+        return None
     try:
         return decisions_of(service).create(
             kind=plan.kind, scope=plan.scope, target=plan.target, statement=statement,
@@ -1348,6 +1468,8 @@ __all__ = [
     "question_fp",
     "stats",
     "tools",
+    "literal_slice",
+    "precedent_refusal",
     "verify_person_message",
     "wake_hint",
 ]
