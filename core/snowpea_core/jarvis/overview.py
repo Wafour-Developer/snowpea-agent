@@ -247,7 +247,36 @@ def _render_context(core: Any, session: Any) -> str:
     if getattr(session, "id", None) != service.session_id:
         return ""
     rows = build_rows(service)
-    return render_table(service, rows[:CONTEXT_ROWS], len(rows))
+    table = render_table(service, rows[:CONTEXT_ROWS], len(rows))
+    return table + hidden_projects_line(service)
+
+
+#: New hidden projects named in one turn's context (M90 §2.4 hint).
+NEW_HIDDEN_SHOWN = 3
+
+
+def hidden_projects_line(service: JarvisService) -> str:
+    """M90 §5.1: how many projects are hidden, and the new ones Jarvis may offer to see.
+
+    Names only (Q3), stable between model calls so the snapshot is not re-sent.
+    """
+    try:
+        projects = service.projects
+        hidden = [root for root in projects.known_roots() if not projects.exposed(root)]
+        if not hidden:
+            return ""
+        from snowpea_core.jarvis.exposure import new_hidden
+
+        fresh = sorted(projects.name_of(root) for root in new_hidden(service))
+    except Exception:  # noqa: BLE001 - the table stands without the line
+        return ""
+    line = f"\nhidden projects: {len(hidden)} (see project_list)"
+    for name in fresh[:NEW_HIDDEN_SHOWN]:
+        line += (f"\nnew project {_cell(name, 60)} (hidden); offer to expose? "
+                 "(project_expose_request; the person decides)")
+    if len(fresh) > NEW_HIDDEN_SHOWN:
+        line += f"\n(+{len(fresh) - NEW_HIDDEN_SHOWN} more new hidden projects)"
+    return line
 
 
 def register_context_provider() -> None:
@@ -261,6 +290,7 @@ def register_context_provider() -> None:
 
 __all__ = [
     "CONTEXT_NAME",
+    "hidden_projects_line",
     "CONTEXT_ROWS",
     "build_rows",
     "external_flags",

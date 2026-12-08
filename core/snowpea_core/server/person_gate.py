@@ -221,6 +221,9 @@ PERSON_METHODS: dict[str, bool] = {
     "jarvis.disable": False,
     "jarvis.project.rename": False,
     "jarvis.project.alias": False,
+    # M90 §5.1a: exposing a project to Jarvis is the person's (a remote web login
+    # too); Jarvis, a browser, a connector and in-process callers never.
+    "jarvis.project.expose": False,
     "jarvis.escalations.dismiss": False,
     "jarvis.briefing.set": False,
     # 1.56.0: a session's Jarvis switch — a person's, a remote web login too

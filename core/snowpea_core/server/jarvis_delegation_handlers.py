@@ -16,7 +16,6 @@ same way.
 from __future__ import annotations
 
 from dataclasses import replace
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from snowpea_core.jarvis import remote_grant
@@ -160,27 +159,22 @@ async def _target(core: Core, params: JarvisSessionTarget) -> tuple[str | None, 
 
 
 def _exposed(project: str | None, core: Any = None) -> bool:
-    """The project and every known project above it are exposed (security review M2;
-    the parent walk re-checked in review 5, for when the Jarvis service is not up)."""
+    """Jarvis may see the project (M90 §5.1a: the person exposed it, its own
+    settings do not hide it, and no known project above it is hidden; security
+    review M2, the parent walk re-checked in review 5, for when the Jarvis
+    service is not up).  Fails closed."""
     if not project:
         return True
+    if core is None:
+        # No daemon to ask: no record either, so only an unrecorded default can show it.
+        from snowpea_core.jarvis.exposure import ExposureStore, file_allows
+
+        return ExposureStore.unrecorded_exposed and file_allows(project)
     try:
-        from snowpea_core.config.project import ProjectSettings
-        from snowpea_core.external.proc import _wide_root
+        from snowpea_core.jarvis.exposure import visible
         from snowpea_core.security.enforce import live_projects
 
-        target = Path(project)
-        if not ProjectSettings.exposed(target):
-            return False
-        for other in live_projects(core) if core is not None else ():
-            base = Path(other)
-            if base == target or base not in target.parents:
-                continue
-            if _wide_root(base.resolve()):
-                continue
-            if not ProjectSettings.exposed(base):
-                return False
-        return True
+        return visible(core, project, live_projects(core))
     except Exception:  # noqa: BLE001 - fail closed (security review M2)
         return False
 

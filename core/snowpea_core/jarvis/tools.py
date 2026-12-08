@@ -728,14 +728,25 @@ async def ledger_read(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
 
 async def project_list(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     service = _service(ctx)
-    projects = [p for p in await service.projects.list() if p.exposed]
-    if not projects:
+    listed = await service.projects.list()
+    projects = [p for p in listed if p.exposed]
+    # M90 §5.1 (Q3): hidden projects by name and aliases only — never a path.
+    hidden = [p for p in listed if not p.exposed]
+    if not projects and not hidden:
         return _result("no exposed projects")
     lines = [
         f"{p.name} — {p.root}" + (f" (also: {', '.join(p.aliases)})" if p.aliases else "")
         for p in projects
-    ]
-    return _result(fence("projects", "\n".join(lines)), count=len(projects))
+    ] or ["no exposed projects"]
+    if hidden:
+        lines.append("")
+        lines.append("hidden (names only; ask the person to expose with project_expose_request):")
+        lines.extend(
+            f"{p.name}" + (f" (also: {', '.join(p.aliases)})" if p.aliases else "")
+            for p in hidden
+        )
+    return _result(fence("projects", "\n".join(lines)), count=len(projects),
+                   hidden=len(hidden))
 
 
 # ---------------------------------------------------------------------------
@@ -1557,7 +1568,9 @@ def build_tools(service: JarvisService) -> list[Tool]:
         ),
         _tool(
             "project_list",
-            "The projects you supervise, with the names and aliases the person uses for them.",
+            "The projects you supervise, with the names and aliases the person uses for them, "
+            "and the names of hidden projects (you see nothing else of those until the person "
+            "exposes them; ask with project_expose_request).",
             {},
             [],
             project_list,

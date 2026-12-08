@@ -253,7 +253,15 @@ def factory(service: JarvisService) -> list[Tool]:
             [],
             proposal_list,
         ),
+        # M90 WP4: project_expose_request (jarvis/exposure.py).
+        *_exposure_tools(),
     ]
+
+
+def _exposure_tools() -> list[Tool]:
+    from snowpea_core.jarvis import exposure
+
+    return exposure.tools()
 
 
 __all__ = ["NOTIFY_KIND", "NOTIFY_SWITCHES", "factory", "notify_propose", "proposal_list"]

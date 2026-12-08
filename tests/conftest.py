@@ -158,6 +158,33 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers", "real_project_trust: project content trust is not pre-granted (review 5)"
     )
+    config.addinivalue_line(
+        "markers", "real_exposure: projects start hidden from Jarvis until exposed (M90 §5)"
+    )
+
+
+@pytest.fixture(autouse=True)
+def _projects_exposed_for_older_suites(request: pytest.FixtureRequest) -> Iterator[None]:
+    """The suites written before M90 run with projects visible to Jarvis by default.
+
+    Since M90 (§5.1a, owner decision Q2) a project Jarvis has no record for in
+    ``$SNOWPEA_HOME/jarvis/exposure.json`` is hidden; the older suites exercise
+    Jarvis's supervision in tmp projects, not the exposure step, and keep the
+    rule they were written for (a project's own ``jarvis.expose`` decides).
+    Tests marked ``real_exposure`` (tests/test_m90_exposure.py) see the real
+    rule.  Patched by hand, as ``_projects_trusted_for_external_clis`` is.
+    """
+    if request.node.get_closest_marker("real_exposure") is not None:
+        yield
+        return
+    from snowpea_core.jarvis.exposure import ExposureStore
+
+    original = ExposureStore.unrecorded_exposed
+    ExposureStore.unrecorded_exposed = True  # type: ignore[misc]
+    try:
+        yield
+    finally:
+        ExposureStore.unrecorded_exposed = original  # type: ignore[misc]
 
 
 @pytest.fixture(autouse=True)

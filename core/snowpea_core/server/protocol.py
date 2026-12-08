@@ -9767,6 +9767,13 @@ class JarvisOverviewResult(Payload):
             "list only sessions whose switch is on."
         ),
     )
+    hiddenProjectCount: int = Field(
+        default=0,
+        description=(
+            "M90 (jarvisProjectExposure): how many known projects are hidden from Jarvis "
+            "(not exposed by the person, hidden by their own settings, or below a hidden one)."
+        ),
+    )
 
 
 class JarvisSessionSetParams(Payload):
@@ -10277,9 +10284,33 @@ class JarvisProject(Payload):
     aliases: list[str] = Field(
         default_factory=list, description="Other names Jarvis and clients accept for it."
     )
-    exposed: bool = Field(default=True, description="Project setting jarvis.expose.")
+    exposed: bool = Field(
+        default=True,
+        description=(
+            "Jarvis may see the project. M90 (jarvisProjectExposure): the person exposed it "
+            "($SNOWPEA_HOME/jarvis/exposure.json, jarvis.project.expose or Jarvis's "
+            "project_expose proposal), its own jarvis.expose is not false, and no project above "
+            "it is hidden. New projects are hidden. Before M90: the project setting jarvis.expose."
+        ),
+    )
     named: bool = Field(
         default=False, description="True when the name was set with jarvis.project.rename."
+    )
+    exposedBy: Literal["person", "migration"] | None = Field(
+        default=None,
+        description=(
+            "M90 (jarvisProjectExposure): who exposed it — the person, or the one-time "
+            "migration that kept what Jarvis saw before M90. Null when not exposed."
+        ),
+    )
+    hiddenBy: str | None = Field(
+        default=None,
+        description=(
+            "M90 (jarvisProjectExposure): why Jarvis does not see it — 'not_exposed' (the "
+            "person has not exposed it), 'project_settings' (its own .snowpea/settings.json "
+            "says jarvis.expose false, or is unreadable), or the root of the hidden project "
+            "above it. Null when visible."
+        ),
     )
 
 
@@ -10304,6 +10335,20 @@ class JarvisProjectAliasParams(Payload):
 
 class JarvisProjectResult(Payload):
     project: JarvisProject = Field(description="The project after the change.")
+
+
+class JarvisProjectExposeParams(Payload):
+    """``jarvis.project.expose`` (M90 §5.1a, capability ``jarvisProjectExposure``)."""
+
+    root: str = Field(description="Project root (as jarvis.project.list gives it).")
+    exposed: bool = Field(description="True: Jarvis may see it; false: hidden from Jarvis.")
+
+
+class JarvisProjectChangedNotification(Payload):
+    """``jarvis.project.changed`` (M90 §5.2): a project was exposed or hidden (person-only)."""
+
+    project: JarvisProject = Field(description="The project as it is now.")
+    reason: Literal["exposed", "hidden"] = Field(description="What the person did.")
 
 
 # --------------------------------------------------------------------------
@@ -14150,6 +14195,18 @@ METHODS: dict[str, RpcMethod] = {
             "Jarvis mode (1.53.0, WP3): add or remove a project's aliases.",
         ),
         _m(
+            "jarvis.project.expose",
+            JarvisProjectExposeParams,
+            JarvisProjectResult,
+            (
+                "Project exposure (M90 §5.1a, capability jarvisProjectExposure): the person shows "
+                "a project to Jarvis or hides it, recorded in $SNOWPEA_HOME/jarvis/exposure.json. "
+                "A person only (a remote web login too); never Jarvis. A project's own "
+                "jarvis.expose: false still hides it (project.hiddenBy 'project_settings'). "
+                "Emits jarvis.project.changed."
+            ),
+        ),
+        _m(
             "jarvis.briefing.get",
             Empty,
             JarvisBriefing,
@@ -14680,6 +14737,8 @@ EVENTS: dict[str, type[BaseModel]] = {
     "jarvis.proposal.changed": JarvisProposalChangedNotification,
     # M90 §2 (jarvisOnboarding): a setup step changed; person-only.
     "jarvis.onboarding.changed": JarvisOnboardingChangedNotification,
+    # M90 §5 (jarvisProjectExposure): a project was exposed or hidden; person-only.
+    "jarvis.project.changed": JarvisProjectChangedNotification,
 }
 
 CAPABILITIES: list[str] = [
@@ -14952,6 +15011,11 @@ CAPABILITIES: list[str] = [
     # M90 §2 (P2): jarvis.onboarding.get/restart/set, jarvis.onboarding.changed,
     # settings jarvis.onboarding.remindDays.
     "jarvisOnboarding",
+    # M90 §5 (P2, WP4): hidden projects by name in Jarvis's project_list, the
+    # project_expose proposal, jarvis.project.expose, jarvis.project.changed,
+    # JarvisProject.exposedBy/hiddenBy, JarvisOverviewResult.hiddenProjectCount;
+    # $SNOWPEA_HOME/jarvis/exposure.json; new projects are hidden from Jarvis.
+    "jarvisProjectExposure",
 ]
 
 #: M19 capabilities (1.53.0) declared with the contract but not advertised in
@@ -14961,8 +15025,6 @@ CAPABILITIES: list[str] = [
 PENDING_CAPABILITIES: dict[str, str] = {
     # M37 (1.73.0): each moves into CAPABILITIES when its work package lands.
     # M90 P2 skeleton: each moves into CAPABILITIES when its work package lands.
-    "jarvisProjectExposure": "M90 WP4: hidden project names, the project_expose proposal, "
-                             "jarvis.project.expose, jarvis/exposure.json (§5)",
 }
 
 #: ``models.categories`` slots core routes by (1.33.0): ``fast`` and
@@ -15163,6 +15225,8 @@ IMPLEMENTED_METHODS: frozenset[str] = frozenset(
         "jarvis.project.alias",
         "jarvis.escalations.list",
         "jarvis.escalations.dismiss",
+        # M90 §5 (capability jarvisProjectExposure)
+        "jarvis.project.expose",
         # 1.56.0 (capability jarvisSessionSwitch)
         "jarvis.session.set",
         # M19 WP5 (1.53.0): the external.* family, answered by the common layer

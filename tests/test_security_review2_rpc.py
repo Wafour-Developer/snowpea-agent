@@ -53,6 +53,7 @@ TABLE: dict[str, tuple[str, str, str, str]] = {
     "jarvis.onboarding.get": (P, P, R, R),  # M90 §2: setup steps, a remote login too
     "jarvis.onboarding.restart": (P, P, R, R),
     "jarvis.onboarding.set": (P, P, R, R),
+    "jarvis.project.expose": (P, P, R, R),  # M90 §5: a person's, a remote login too
     "jarvis.delegation.list": (P, P, R, R),
     "jarvis.delegation.set": (P, R, R, R),  # security review 8, H8-2 (was P for remote)
     "jarvis.delegation.revoke": (P, P, P, P),  # an unknown id: not_found for anyone
@@ -169,6 +170,7 @@ async def _params(daemon: Daemon, ide: RpcClient, tmp_path: Path) -> dict[str, d
         "jarvis.project.list": {},
         "jarvis.project.rename": {"root": str(project), "name": "P"},
         "jarvis.project.alias": {"root": str(project), "add": ["p"], "remove": []},
+        "jarvis.project.expose": {"root": str(project), "exposed": True},
         "jarvis.escalations.list": {}, "jarvis.escalations.dismiss": {"all": True},
         "jarvis.ledger": {}, "jarvis.delegation.list": {}, "jarvis.proposal.list": {},
         "jarvis.onboarding.get": {}, "jarvis.onboarding.restart": {},

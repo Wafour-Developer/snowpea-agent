@@ -155,6 +155,8 @@ TABLE: dict[str, tuple[str, ...]] = {
         "jarvis.proposal.list",
         # M90 §2: Jarvis's setup steps are the person's (a remote login too).
         "jarvis.onboarding.get", "jarvis.onboarding.restart", "jarvis.onboarding.set",
+        # M90 §5: the person shows or hides a project to Jarvis (a remote login too).
+        "jarvis.project.expose",
     ),
     # A local person only.
     "ynnnnn": (

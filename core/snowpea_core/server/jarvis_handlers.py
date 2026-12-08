@@ -27,6 +27,7 @@ from snowpea_core.server.protocol import (
     JarvisOverviewParams,
     JarvisOverviewResult,
     JarvisProjectAliasParams,
+    JarvisProjectExposeParams,
     JarvisProjectListResult,
     JarvisProjectRenameParams,
     JarvisProjectResult,
@@ -47,6 +48,7 @@ HANDLED_METHODS: tuple[str, ...] = (
     "jarvis.project.list",
     "jarvis.project.rename",
     "jarvis.project.alias",
+    "jarvis.project.expose",
     "jarvis.escalations.list",
     "jarvis.escalations.dismiss",
     "jarvis.session.set",
@@ -106,7 +108,8 @@ async def jarvis_overview_handler(
     except JarvisError as exc:
         raise _rpc_error(exc) from exc
     return JarvisOverviewResult(rows=rows, generatedAt=service.now_iso(),
-                                hiddenCount=await service.hidden_count())
+                                hiddenCount=await service.hidden_count(),
+                                hiddenProjectCount=len(await service.projects.hidden()))
 
 
 async def jarvis_session_set_handler(
@@ -190,6 +193,34 @@ async def jarvis_project_alias_handler(
     return JarvisProjectResult(project=project)
 
 
+async def jarvis_project_expose_handler(
+    conn: RpcConnection | None, params: JarvisProjectExposeParams, core: Core
+) -> JarvisProjectResult:
+    """``jarvis.project.expose`` (M90 §5.1a): the person shows or hides a project to Jarvis.
+
+    A person's only (``PERSON_METHODS``; a remote web login too); never
+    Jarvis, a browser, a connector or an in-process caller.  The root must be
+    a project snowpea knows; one in or holding snowpea's home or a credential
+    folder is never one.
+    """
+    from snowpea_core.jarvis import exposure
+    from snowpea_core.jarvis.service import jarvis_folder_problem
+
+    service = service_of(core)
+    book = service.projects
+    try:
+        root = await book._known_root(params.root)
+    except ProjectError as exc:
+        raise RpcError(errors.INVALID_PARAMS, str(exc)) from exc
+    if jarvis_folder_problem(root, core.paths.home) is not None or root not in await book.roots():
+        raise RpcError(errors.INVALID_PARAMS, f"{root} is not a project Jarvis can be shown")
+    who = str(getattr(conn, "client_kind", None) or "person")
+    if getattr(conn, "remote_login", False):
+        who += " (remote login)"
+    await exposure.set_exposed(service, {root: bool(params.exposed)}, by="person", who=who)
+    return JarvisProjectResult(project=book.project(root))
+
+
 async def jarvis_escalations_list_handler(
     conn: RpcConnection | None, params: JarvisEscalationsListParams, core: Core
 ) -> JarvisEscalationsListResult:
@@ -228,6 +259,7 @@ def register_jarvis_handlers(dispatcher: RpcDispatcher) -> RpcDispatcher:
     dispatcher.register("jarvis.project.list", jarvis_project_list_handler)
     dispatcher.register("jarvis.project.rename", jarvis_project_rename_handler)
     dispatcher.register("jarvis.project.alias", jarvis_project_alias_handler)
+    dispatcher.register("jarvis.project.expose", jarvis_project_expose_handler)
     dispatcher.register("jarvis.escalations.list", jarvis_escalations_list_handler)
     dispatcher.register("jarvis.escalations.dismiss", jarvis_escalations_dismiss_handler)
     dispatcher.register("jarvis.session.set", jarvis_session_set_handler)

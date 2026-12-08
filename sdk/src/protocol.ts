@@ -3437,6 +3437,8 @@ export interface JarvisOverviewResult {
   generatedAt: string;
   /** 1.56.0 (jarvisSessionSwitch): how many open sessions (snowpea and the external ones snowpea has open) are not shared with Jarvis — switch off, or locked hidden — so a client can say 'N sessions are not shared with Jarvis'. The rows list only sessions whose switch is on. */
   hiddenCount?: number;
+  /** M90 (jarvisProjectExposure): how many known projects are hidden from Jarvis (not exposed by the person, hidden by their own settings, or below a hidden one). */
+  hiddenProjectCount?: number;
   /** Newest activity first. */
   rows?: ({
     /** For an external session: as ExternalSessionRow.approvals ('person' for a tmux pane: its prompts are answered in the terminal, never by Jarvis). */
@@ -3572,8 +3574,41 @@ export interface JarvisProjectAliasResult {
   project: {
     /** Other names Jarvis and clients accept for it. */
     aliases?: string[];
-    /** Project setting jarvis.expose. */
+    /** Jarvis may see the project. M90 (jarvisProjectExposure): the person exposed it ($SNOWPEA_HOME/jarvis/exposure.json, jarvis.project.expose or Jarvis's project_expose proposal), its own jarvis.expose is not false, and no project above it is hidden. New projects are hidden. Before M90: the project setting jarvis.expose. */
     exposed?: boolean;
+    /** M90 (jarvisProjectExposure): who exposed it — the person, or the one-time migration that kept what Jarvis saw before M90. Null when not exposed. */
+    exposedBy?: "person" | "migration" | null;
+    /** M90 (jarvisProjectExposure): why Jarvis does not see it — 'not_exposed' (the person has not exposed it), 'project_settings' (its own .snowpea/settings.json says jarvis.expose false, or is unreadable), or the root of the hidden project above it. Null when visible. */
+    hiddenBy?: string | null;
+    /** Display name: as renamed, else the workspace title, else the folder name. */
+    name: string;
+    /** True when the name was set with jarvis.project.rename. */
+    named?: boolean;
+    /** Absolute project root. */
+    root: string;
+  };
+}
+
+/** `jarvis.project.expose` params. Project exposure (M90 §5.1a, capability jarvisProjectExposure): the person shows a project to Jarvis or hides it, recorded in $SNOWPEA_HOME/jarvis/exposure.json. A person only (a remote web login too); never Jarvis. A project's own jarvis.expose: false still hides it (project.hiddenBy 'project_settings'). Emits jarvis.project.changed. */
+export interface JarvisProjectExposeParams {
+  /** True: Jarvis may see it; false: hidden from Jarvis. */
+  exposed: boolean;
+  /** Project root (as jarvis.project.list gives it). */
+  root: string;
+}
+
+/** `jarvis.project.expose` result. */
+export interface JarvisProjectExposeResult {
+  /** The project after the change. */
+  project: {
+    /** Other names Jarvis and clients accept for it. */
+    aliases?: string[];
+    /** Jarvis may see the project. M90 (jarvisProjectExposure): the person exposed it ($SNOWPEA_HOME/jarvis/exposure.json, jarvis.project.expose or Jarvis's project_expose proposal), its own jarvis.expose is not false, and no project above it is hidden. New projects are hidden. Before M90: the project setting jarvis.expose. */
+    exposed?: boolean;
+    /** M90 (jarvisProjectExposure): who exposed it — the person, or the one-time migration that kept what Jarvis saw before M90. Null when not exposed. */
+    exposedBy?: "person" | "migration" | null;
+    /** M90 (jarvisProjectExposure): why Jarvis does not see it — 'not_exposed' (the person has not exposed it), 'project_settings' (its own .snowpea/settings.json says jarvis.expose false, or is unreadable), or the root of the hidden project above it. Null when visible. */
+    hiddenBy?: string | null;
     /** Display name: as renamed, else the workspace title, else the folder name. */
     name: string;
     /** True when the name was set with jarvis.project.rename. */
@@ -3592,8 +3627,12 @@ export interface JarvisProjectListResult {
   projects?: ({
     /** Other names Jarvis and clients accept for it. */
     aliases?: string[];
-    /** Project setting jarvis.expose. */
+    /** Jarvis may see the project. M90 (jarvisProjectExposure): the person exposed it ($SNOWPEA_HOME/jarvis/exposure.json, jarvis.project.expose or Jarvis's project_expose proposal), its own jarvis.expose is not false, and no project above it is hidden. New projects are hidden. Before M90: the project setting jarvis.expose. */
     exposed?: boolean;
+    /** M90 (jarvisProjectExposure): who exposed it — the person, or the one-time migration that kept what Jarvis saw before M90. Null when not exposed. */
+    exposedBy?: "person" | "migration" | null;
+    /** M90 (jarvisProjectExposure): why Jarvis does not see it — 'not_exposed' (the person has not exposed it), 'project_settings' (its own .snowpea/settings.json says jarvis.expose false, or is unreadable), or the root of the hidden project above it. Null when visible. */
+    hiddenBy?: string | null;
     /** Display name: as renamed, else the workspace title, else the folder name. */
     name: string;
     /** True when the name was set with jarvis.project.rename. */
@@ -3617,8 +3656,12 @@ export interface JarvisProjectRenameResult {
   project: {
     /** Other names Jarvis and clients accept for it. */
     aliases?: string[];
-    /** Project setting jarvis.expose. */
+    /** Jarvis may see the project. M90 (jarvisProjectExposure): the person exposed it ($SNOWPEA_HOME/jarvis/exposure.json, jarvis.project.expose or Jarvis's project_expose proposal), its own jarvis.expose is not false, and no project above it is hidden. New projects are hidden. Before M90: the project setting jarvis.expose. */
     exposed?: boolean;
+    /** M90 (jarvisProjectExposure): who exposed it — the person, or the one-time migration that kept what Jarvis saw before M90. Null when not exposed. */
+    exposedBy?: "person" | "migration" | null;
+    /** M90 (jarvisProjectExposure): why Jarvis does not see it — 'not_exposed' (the person has not exposed it), 'project_settings' (its own .snowpea/settings.json says jarvis.expose false, or is unreadable), or the root of the hidden project above it. Null when visible. */
+    hiddenBy?: string | null;
     /** Display name: as renamed, else the workspace title, else the folder name. */
     name: string;
     /** True when the name was set with jarvis.project.rename. */
@@ -12189,6 +12232,29 @@ export interface JarvisOnboardingChangedPayload {
   };
 }
 
+/** `jarvis.project.changed` notification payload. */
+export interface JarvisProjectChangedPayload {
+  /** The project as it is now. */
+  project: {
+    /** Other names Jarvis and clients accept for it. */
+    aliases?: string[];
+    /** Jarvis may see the project. M90 (jarvisProjectExposure): the person exposed it ($SNOWPEA_HOME/jarvis/exposure.json, jarvis.project.expose or Jarvis's project_expose proposal), its own jarvis.expose is not false, and no project above it is hidden. New projects are hidden. Before M90: the project setting jarvis.expose. */
+    exposed?: boolean;
+    /** M90 (jarvisProjectExposure): who exposed it — the person, or the one-time migration that kept what Jarvis saw before M90. Null when not exposed. */
+    exposedBy?: "person" | "migration" | null;
+    /** M90 (jarvisProjectExposure): why Jarvis does not see it — 'not_exposed' (the person has not exposed it), 'project_settings' (its own .snowpea/settings.json says jarvis.expose false, or is unreadable), or the root of the hidden project above it. Null when visible. */
+    hiddenBy?: string | null;
+    /** Display name: as renamed, else the workspace title, else the folder name. */
+    name: string;
+    /** True when the name was set with jarvis.project.rename. */
+    named?: boolean;
+    /** Absolute project root. */
+    root: string;
+  };
+  /** What the person did. */
+  reason: "exposed" | "hidden";
+}
+
 /** `jarvis.proposal.changed` notification payload. */
 export interface JarvisProposalChangedPayload {
   /** The proposal as it stands now. */
@@ -13871,6 +13937,7 @@ export interface MethodMap {
   "jarvis.onboarding.set": { params: JarvisOnboardingSetParams; result: JarvisOnboardingSetResult };
   "jarvis.overview": { params: JarvisOverviewParams; result: JarvisOverviewResult };
   "jarvis.project.alias": { params: JarvisProjectAliasParams; result: JarvisProjectAliasResult };
+  "jarvis.project.expose": { params: JarvisProjectExposeParams; result: JarvisProjectExposeResult };
   "jarvis.project.list": { params: JarvisProjectListParams; result: JarvisProjectListResult };
   "jarvis.project.rename": { params: JarvisProjectRenameParams; result: JarvisProjectRenameResult };
   "jarvis.proposal.list": { params: JarvisProposalListParams; result: JarvisProposalListResult };
@@ -14149,6 +14216,7 @@ export type ClientMethod =
   | "jarvis.onboarding.set"
   | "jarvis.overview"
   | "jarvis.project.alias"
+  | "jarvis.project.expose"
   | "jarvis.project.list"
   | "jarvis.project.rename"
   | "jarvis.proposal.list"
@@ -14363,6 +14431,7 @@ export interface EventMap {
   "jarvis.escalation": JarvisEscalationPayload;
   "jarvis.escalation.dismissed": JarvisEscalationDismissedPayload;
   "jarvis.onboarding.changed": JarvisOnboardingChangedPayload;
+  "jarvis.project.changed": JarvisProjectChangedPayload;
   "jarvis.proposal.changed": JarvisProposalChangedPayload;
   "jarvis.session.changed": JarvisSessionChangedPayload;
   "jarvis.state": JarvisStatePayload;
@@ -14413,6 +14482,7 @@ export const EVENT_NAMES: readonly EventName[] = [
   "jarvis.escalation",
   "jarvis.escalation.dismissed",
   "jarvis.onboarding.changed",
+  "jarvis.project.changed",
   "jarvis.proposal.changed",
   "jarvis.session.changed",
   "jarvis.state",

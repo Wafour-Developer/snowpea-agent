@@ -316,6 +316,13 @@ class JarvisService:
             await self.migrate_switches()
         except Exception:  # noqa: BLE001 - the migration must never keep Jarvis down
             log.warning("could not migrate the Jarvis session switches", exc_info=True)
+        try:
+            # M90 §5.1b: new projects are hidden; what Jarvis saw before stays visible.
+            from snowpea_core.jarvis import exposure
+
+            await exposure.migrate(self)
+        except Exception:  # noqa: BLE001 - the migration must never keep Jarvis down
+            log.warning("could not migrate Jarvis's project exposure", exc_info=True)
         if self.enabled:
             async with self._lock:
                 await self._activate()
@@ -1168,20 +1175,28 @@ class JarvisService:
             tools.install(self, session)
 
     def path_hidden(self, path: Path | str) -> bool:
-        """True when ``path`` lies in a project whose ``jarvis.expose`` is off."""
+        """True when ``path`` lies in a project hidden from Jarvis (M90 §5.1a).
+
+        A project is a registered root (hidden until the person exposes it) or
+        a folder with its own ``.snowpea/settings.json`` (which can hide it).
+        """
         from snowpea_core.config.project import ProjectSettings
+        from snowpea_core.jarvis.exposure import file_allows
 
         resolved = Path(os.path.realpath(os.path.expanduser(str(path))))
         user_home = Path(os.path.realpath(Path.home()))
         # The home folder's .snowpea/ is snowpea's own home, not a project.
         stop = {user_home, *user_home.parents, Path(os.path.realpath(self.core.paths.home))}
+        known = set(self.projects.known_roots())
         for candidate in (resolved, *resolved.parents):
             if candidate in stop:
                 break
-            if ProjectSettings.path_for(candidate).is_file() and not self.projects.exposed(
-                canonical(candidate)
-            ):
-                return True
+            key = canonical(candidate)
+            if key in known:
+                if not self.projects.exposed(key):
+                    return True
+            elif ProjectSettings.path_for(candidate).is_file() and not file_allows(key):
+                return True  # an unregistered folder's own file can still hide it
         return False
 
     async def record_access(

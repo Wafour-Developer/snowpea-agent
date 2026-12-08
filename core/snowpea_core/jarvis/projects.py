@@ -7,9 +7,10 @@ else the workspace title, else the folder name; aliases are other names the
 person uses for it.  Names and aliases live in ``$SNOWPEA_HOME/jarvis/projects.json``,
 outside every project, so a session working in a project cannot rename it.
 
-Exposure is the project's own ``jarvis.expose`` (``<root>/.snowpea/settings.json``,
-default true), read through a cache keyed by the file's stamp because the
-intake asks for every event it sees.
+Exposure (M90 §5) is the person's choice in ``$SNOWPEA_HOME/jarvis/exposure.json``
+(:mod:`snowpea_core.jarvis.exposure`): new projects are hidden until the person
+exposes them.  A project's own ``jarvis.expose: false`` still hides it; its
+``expose: true`` is ignored.
 """
 
 from __future__ import annotations
@@ -22,7 +23,6 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from snowpea_core.config.project import ProjectSettings
 from snowpea_core.server.protocol import JarvisProject
 from snowpea_core.session.workspaces import canonical
 
@@ -47,14 +47,6 @@ def _clean(text: str, limit: int, what: str) -> str:
     return value
 
 
-def _stamp(path: Path) -> tuple[int, int] | None:
-    try:
-        info = path.stat()
-    except OSError:
-        return None
-    return (info.st_mtime_ns, info.st_size)
-
-
 class ProjectBook:
     """Names, aliases and exposure of the projects Jarvis oversees."""
 
@@ -64,7 +56,8 @@ class ProjectBook:
         self._lock = threading.Lock()
         self._entries: dict[str, dict[str, Any]] = {}
         self._titles: dict[str, str] = {}
-        self._exposure: dict[str, tuple[tuple[int, int] | None, bool]] = {}
+        #: ``(jarvis.folder setting, its canonical path)``.
+        self._folder: tuple[str | None, str | None] = (None, None)
         self._load()
 
     # -- storage -------------------------------------------------------
@@ -104,45 +97,42 @@ class ProjectBook:
         write_atomic(self.path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
     # -- exposure ------------------------------------------------------
-    def exposed(self, root: str | None) -> bool:
-        """Whether Jarvis may see the project at ``root`` (security review M2).
+    @property
+    def exposure(self) -> Any:
+        """The daemon's exposure record (:class:`~snowpea_core.jarvis.exposure.ExposureStore`)."""
+        from snowpea_core.jarvis.exposure import store_for
 
-        Hidden when its own ``jarvis.expose`` is false or its settings file
-        exists but is unreadable, and also when any registered project above it
-        is hidden: a subfolder never re-exposes what its parent hides.  (A
-        folder too wide to stand for its contents — home, ``/`` — hides only
-        itself.)
+        return store_for(self.core)
+
+    def exposed(self, root: str | None) -> bool:
+        """Whether Jarvis may see the project at ``root`` (M90 §5.1a, security review M2).
+
+        Visible only when the person exposed it (``exposure.json``), its own
+        settings file does not hide it (``jarvis.expose: false``, or a file
+        that exists but is unreadable), and no registered project above it is
+        hidden: a subfolder never re-exposes what its parent hides.  (A folder
+        too wide to stand for its contents — home, ``/`` — hides only itself.)
+        Jarvis's own folder is always its own.
         """
         if not root:
             return True
-        if not self._own_exposed(root):
-            return False
+        return self.hidden_by(root) is None
+
+    def hidden_by(self, root: str) -> str | None:
+        """Why Jarvis may not see ``root`` (:func:`~snowpea_core.jarvis.exposure.hidden_by`)."""
+        from snowpea_core.jarvis import exposure
+
+        with contextlib.suppress(Exception):
+            folder = str(self.core.settings.jarvis.folder)
+            if self._folder[0] != folder:
+                self._folder = (folder, canonical(os.path.expanduser(folder)))
+            if root == self._folder[1]:
+                return None
         try:
-            target = Path(root)
-        except (TypeError, ValueError):
-            return False
-        from snowpea_core.external.proc import _wide_root
-
-        for other in self.known_roots():
-            base = Path(other)
-            if base == target or base not in target.parents:
-                continue
-            with contextlib.suppress(OSError, RuntimeError):
-                if _wide_root(base.resolve()):
-                    continue
-            if not self._own_exposed(other):
-                return False
-        return True
-
-    def _own_exposed(self, root: str) -> bool:
-        settings_path = ProjectSettings.path_for(root)
-        stamp = _stamp(settings_path)
-        cached = self._exposure.get(root)
-        if cached is not None and cached[0] == stamp:
-            return cached[1]
-        value = True if stamp is None else ProjectSettings.exposed(root)
-        self._exposure[root] = (stamp, value)
-        return value
+            return exposure.hidden_by(self.exposure, root, self.known_roots())
+        except Exception:  # noqa: BLE001 - fail closed (security review M2)
+            log.warning("could not judge the exposure of %s", root, exc_info=True)
+            return exposure.HIDDEN_NOT_EXPOSED
 
     # -- roots ---------------------------------------------------------
     def _excluded(self) -> set[str]:
@@ -218,12 +208,19 @@ class ProjectBook:
 
     def project(self, root: str) -> JarvisProject:
         entry = self._entries.get(root) or {}
+        why = self.hidden_by(root)
+        record = None
+        with contextlib.suppress(Exception):
+            record = self.exposure.entry(root)
+        by = (record or {}).get("by") if (record or {}).get("exposed") else None
         return JarvisProject(
             root=root,
             name=self.name_of(root),
             aliases=list(entry.get("aliases") or []),
-            exposed=self.exposed(root),
+            exposed=why is None,
             named=bool(entry.get("name")),
+            exposedBy=by if by in ("person", "migration") else None,
+            hiddenBy=why,
         )
 
     async def list(self) -> list[JarvisProject]:

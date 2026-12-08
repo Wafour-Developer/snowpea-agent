@@ -93,6 +93,29 @@ async def _exposed(root: str) -> bool:
         return False
 
 
+def _exposed_fn(core: Core) -> Callable[[str], Awaitable[bool]]:
+    """What ``external.list {allProjects}`` lists: the project file's rule, and
+    never a project the person hid from Jarvis (M90 §5.1a).
+
+    Not M90's hidden-by-default: this listing is the person's own too (the
+    load dialog), and Jarvis's view of external sessions is judged again by
+    the Jarvis service's own exposure check.
+    """
+
+    async def exposed(root: str) -> bool:
+        if not await _exposed(root):
+            return False
+        try:
+            from snowpea_core.jarvis.exposure import store_for
+
+            entry = store_for(core).entry(ws.canonical(root))
+        except Exception:  # noqa: BLE001 - fail closed
+            return False
+        return entry is None or bool(entry.get("exposed"))
+
+    return exposed
+
+
 def _workdir_fn(core: Core) -> Callable[[str], Awaitable[str | None]]:
     async def workdir_of(session_id: str) -> str | None:
         sessions = getattr(core, "sessions", None)
@@ -145,7 +168,7 @@ def ensure_manager(core: Core) -> ExternalManager:
             hub=core.hub,
             approvals=core.approvals,
             roots=lambda: _roots(core),
-            exposed=_exposed,
+            exposed=_exposed_fn(core),
             workdir_of=_workdir_fn(core),
             ledger=_ledger_fn(core),
         )

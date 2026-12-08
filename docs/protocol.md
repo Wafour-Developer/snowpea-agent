@@ -84,6 +84,7 @@ Server capabilities advertised in the `system.hello` result:
 - `jarvisDelegation`
 - `jarvisOnboarding`
 - `jarvisProjectBriefings`
+- `jarvisProjectExposure`
 - `jarvisProposals`
 - `jarvisRemote`
 - `jarvisRemoteGrant`
@@ -261,6 +262,7 @@ Server capabilities advertised in the `system.hello` result:
 | [`jarvis.onboarding.set`](#jarvisonboardingset) | client → server | Jarvis setup (M90 §2): set one step (Settings' skip toggles). 'done' only when the step's condition holds (invalid_params otherwise). Emits jarvis.onboarding.changed. People only; a remote web login too. |
 | [`jarvis.overview`](#jarvisoverview) | client → server | Jarvis mode (1.53.0, WP3): one row per supervised session, snowpea and external. Since 1.56.0 (jarvisSessionSwitch) only sessions whose Jarvis switch is on; hiddenCount says how many are not shared. |
 | [`jarvis.project.alias`](#jarvisprojectalias) | client → server | Jarvis mode (1.53.0, WP3): add or remove a project's aliases. |
+| [`jarvis.project.expose`](#jarvisprojectexpose) | client → server | Project exposure (M90 §5.1a, capability jarvisProjectExposure): the person shows a project to Jarvis or hides it, recorded in $SNOWPEA_HOME/jarvis/exposure.json. A person only (a remote web login too); never Jarvis. A project's own jarvis.expose: false still hides it (project.hiddenBy 'project_settings'). Emits jarvis.project.changed. |
 | [`jarvis.project.list`](#jarvisprojectlist) | client → server | Jarvis mode (1.53.0, WP3): projects with the name, aliases and exposure Jarvis and clients use in conversation. |
 | [`jarvis.project.rename`](#jarvisprojectrename) | client → server | Jarvis mode (1.53.0, WP3): set or clear a project's display name. |
 | [`jarvis.proposal.list`](#jarvisproposallist) | client → server | Jarvis proposals (M90 §3, capability jarvisProposals): the history from $SNOWPEA_HOME/jarvis/proposals.jsonl, newest first. An open one is answered through its approval (approval.respond on requestId). People only; a remote web login may read it. |
@@ -2217,6 +2219,7 @@ Jarvis mode (1.53.0, WP3): one row per supervised session, snowpea and external.
 |---|---|---|---|
 | `generatedAt` | `string` | yes | UTC ISO time the table was taken. |
 | `hiddenCount` | `number` | no | 1.56.0 (jarvisSessionSwitch): how many open sessions (snowpea and the external ones snowpea has open) are not shared with Jarvis — switch off, or locked hidden — so a client can say 'N sessions are not shared with Jarvis'. The rows list only sessions whose switch is on. |
+| `hiddenProjectCount` | `number` | no | M90 (jarvisProjectExposure): how many known projects are hidden from Jarvis (not exposed by the person, hidden by their own settings, or below a hidden one). |
 | `rows` | `({ approvals?: "bridged" \| "person" \| "degraded" \| "none" \| null; controlled?: boolean \| null; digest?: string; exposed?: boolean; external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; grantId?: string \| null; host?: "none" \| "terminal" \| "tmux" \| "snowpea" \| null; hostToolsFrom?: string \| null; lastActivityAt?: string \| null; level?: "staged" \| "full" \| null; levelScope?: "session" \| "project" \| "global" \| "default" \| null; machine?: string \| null; machineLabel?: string \| null; mode?: "default" \| "readonly" \| "unrestricted" \| null; nativeMode?: string \| null; originSurface?: string \| null; pausedUntil?: string \| null; pendingApprovals?: number; pendingQuestions?: number; project?: string \| null; securityListsApply?: boolean \| null; sessionId?: string \| null; status: "idle" \| "running" \| "awaiting_approval" \| "awaiting_question" \| "error"; takenOver?: boolean; terminal?: { alive: boolean; cols?: number; createdAt?: string; cwd?: string; dangerous?: boolean; exitCode?: number \| null; external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; sessionId?: string \| null; } \| null; jarvisOn?: boolean \| null; jarvisPausedUntil?: string \| null; labels?: Record<string, string>; lost?: boolean; options?: string[]; parent?: string \| null; pid?: number \| null; profile: "shell" \| "snowpea" \| "claude" \| "codex" \| "agy" \| "cursor"; rows?: number; snowpeaSessionId?: string \| null; status: { kind?: "permission" \| "question" \| "auth" \| null; seen?: boolean; source?: "osc" \| "screen" \| "hook" \| "rules" \| "none"; state: "idle" \| "working" \| "done" \| "blocked" \| "error"; stuck?: boolean; turn?: number; }; terminalId: string; title?: string; } \| null; title?: string \| null; waitingOnPerson?: number; })[]` | no | Newest activity first. |
 
 ### `jarvis.project.alias`
@@ -2237,7 +2240,26 @@ Jarvis mode (1.53.0, WP3): add or remove a project's aliases.
 
 | field | type | required | description |
 |---|---|---|---|
-| `project` | `{ aliases?: string[]; exposed?: boolean; name: string; named?: boolean; root: string; }` | yes | The project after the change. |
+| `project` | `{ aliases?: string[]; exposed?: boolean; exposedBy?: "person" \| "migration" \| null; hiddenBy?: string \| null; name: string; named?: boolean; root: string; }` | yes | The project after the change. |
+
+### `jarvis.project.expose`
+
+*Direction:* client → server
+
+Project exposure (M90 §5.1a, capability jarvisProjectExposure): the person shows a project to Jarvis or hides it, recorded in $SNOWPEA_HOME/jarvis/exposure.json. A person only (a remote web login too); never Jarvis. A project's own jarvis.expose: false still hides it (project.hiddenBy 'project_settings'). Emits jarvis.project.changed.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `exposed` | `boolean` | yes | True: Jarvis may see it; false: hidden from Jarvis. |
+| `root` | `string` | yes | Project root (as jarvis.project.list gives it). |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `project` | `{ aliases?: string[]; exposed?: boolean; exposedBy?: "person" \| "migration" \| null; hiddenBy?: string \| null; name: string; named?: boolean; root: string; }` | yes | The project after the change. |
 
 ### `jarvis.project.list`
 
@@ -2253,7 +2275,7 @@ _No params (send `{}`)._
 
 | field | type | required | description |
 |---|---|---|---|
-| `projects` | `({ aliases?: string[]; exposed?: boolean; name: string; named?: boolean; root: string; })[]` | no | Every project snowpea knows, by name. |
+| `projects` | `({ aliases?: string[]; exposed?: boolean; exposedBy?: "person" \| "migration" \| null; hiddenBy?: string \| null; name: string; named?: boolean; root: string; })[]` | no | Every project snowpea knows, by name. |
 
 ### `jarvis.project.rename`
 
@@ -2272,7 +2294,7 @@ Jarvis mode (1.53.0, WP3): set or clear a project's display name.
 
 | field | type | required | description |
 |---|---|---|---|
-| `project` | `{ aliases?: string[]; exposed?: boolean; name: string; named?: boolean; root: string; }` | yes | The project after the change. |
+| `project` | `{ aliases?: string[]; exposed?: boolean; exposedBy?: "person" \| "migration" \| null; hiddenBy?: string \| null; name: string; named?: boolean; root: string; }` | yes | The project after the change. |
 
 ### `jarvis.proposal.list`
 
@@ -6738,6 +6760,13 @@ Set the sidebar order (1.47.0).
 | field | type | required | description |
 |---|---|---|---|
 | `onboarding` | `{ due?: ("projects" \| "messenger" \| "google" \| "briefing" \| "browser" \| "notify")[]; finishedAt?: string \| null; next?: "projects" \| "messenger" \| "google" \| "briefing" \| "browser" \| "notify" \| null; startedAt?: string \| null; steps?: Record<string, { at?: string \| null; auto?: boolean; remindAfter?: string \| null; satisfied?: boolean \| null; state: "pending" \| "done" \| "skipped" \| "later"; }>; }` | yes | Setup as it stands now. |
+
+### `jarvis.project.changed`
+
+| field | type | required | description |
+|---|---|---|---|
+| `project` | `{ aliases?: string[]; exposed?: boolean; exposedBy?: "person" \| "migration" \| null; hiddenBy?: string \| null; name: string; named?: boolean; root: string; }` | yes | The project as it is now. |
+| `reason` | `"exposed" \| "hidden"` | yes | What the person did. |
 
 ### `jarvis.proposal.changed`
 

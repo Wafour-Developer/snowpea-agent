@@ -202,6 +202,7 @@ JARVIS_ROWS: dict[str, str] = {
     "jarvis.onboarding.get": "yynnnnn",  # M90 §2: the person's setup steps
     "jarvis.onboarding.restart": "yynnnnn",
     "jarvis.onboarding.set": "yynnnnn",
+    "jarvis.project.expose": "yynnnnn",  # M90 §5: a person's, a remote login too
     "jarvis.briefing.set": "yynnnnn",  # a remote login: only {enabled: false}
     "jarvis.delegation.set": "ynnnnnn",  # review 8, H8-2 (was yynnnn)
     "jarvis.delegation.revoke": "yyyyyyn",  # only takes authority away

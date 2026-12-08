@@ -551,6 +551,18 @@ class Store:
             return []
         return [str(row["workdir"]) for row in rows if row["workdir"]]
 
+    def workdir_times(self, *, limit: int = 500) -> dict[str, str]:
+        """``workdir -> newest session start`` (M90 §5: a project card's last activity)."""
+        try:
+            rows = self._query(
+                "SELECT workdir, MAX(created_at) AS last FROM sessions "
+                "GROUP BY workdir ORDER BY last DESC LIMIT ?",
+                (int(limit),),
+            )
+        except (StoreClosed, sqlite3.Error):
+            return {}
+        return {str(row["workdir"]): str(row["last"]) for row in rows if row["workdir"]}
+
     async def session(self, session_id: str) -> dict[str, Any] | None:
         """Return one persisted session, including a cleanly closed one."""
         rows = await asyncio.to_thread(

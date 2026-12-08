@@ -949,7 +949,8 @@ REMOTE_LOGIN_ALLOWED: frozenset[str] = REMOTE_LOGIN_METHODS | frozenset({
     "terminal.seen", "terminal.setJarvis", "terminal.unlock", "web.tunnel.unlock",
     # Jarvis (PERSON_METHODS keeps jarvis.enable a local person's)
     "jarvis.status", "jarvis.overview", "jarvis.disable", "jarvis.project.list",
-    "jarvis.project.rename", "jarvis.project.alias", "jarvis.escalations.list",
+    "jarvis.project.rename", "jarvis.project.alias", "jarvis.project.expose",
+    "jarvis.escalations.list",
     "jarvis.escalations.dismiss", "jarvis.ledger", "jarvis.delegation.list",
     "jarvis.delegation.revoke", "jarvis.takeover", "jarvis.handback",
     # 1.56.0: the per-session Jarvis switch (a person's; grants nothing by itself).

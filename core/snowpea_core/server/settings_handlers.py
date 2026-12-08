@@ -245,6 +245,36 @@ def _person_wrote_project(conn: Any, core: Any, workdir: str, before: str) -> No
         log.warning("could not re-pin the project settings of %s", workdir, exc_info=True)
 
 
+async def _mirror_exposure(conn: Any, core: Any, workdir: str, patch: dict[str, Any]) -> None:
+    """M90 §5.1a compat: an older client's project Jarvis switch (``settings.set``
+    of the project's ``jarvis.expose`` by a LOCAL person) is the person's choice,
+    so it is recorded in ``exposure.json`` too — the file alone can only hide.
+    Anyone else's write never exposes a project."""
+    from snowpea_core.server.person_gate import connection_kind
+
+    section = patch.get("jarvis") if isinstance(patch, dict) else None
+    value = section.get("expose") if isinstance(section, dict) else None
+    if not isinstance(value, bool) or connection_kind(conn) != "person":
+        return
+    if getattr(conn, "remote_login", False):
+        return
+    try:
+        from snowpea_core.jarvis import exposure
+        from snowpea_core.jarvis.service import jarvis_folder_problem, service_of
+        from snowpea_core.session.workspaces import canonical
+
+        root = canonical(workdir)
+        if jarvis_folder_problem(root, core.paths.home) is not None:
+            return
+        service = service_of(core)
+        if root not in await service.projects.roots():
+            return
+        await exposure.set_exposed(service, {root: value}, by="person",
+                                   who=str(getattr(conn, "client_kind", None) or "person"))
+    except Exception:  # noqa: BLE001 - the settings are saved; exposure stays as it was
+        log.warning("could not record the exposure of %s", workdir, exc_info=True)
+
+
 def _invalid(conn: Any, exc: ValidationError) -> RpcError:
     """``invalid_params`` for a document that does not validate.
 
@@ -376,6 +406,7 @@ async def settings_set_handler(
 
             raise unsafe_write(exc) from exc
         _person_wrote_project(conn, core, workdir, before)
+        await _mirror_exposure(conn, core, workdir, params.patch)
         return SettingsResult(settings=_mask_secrets(updated.model_dump(mode="json")))
 
     settings_problems(params.patch)
