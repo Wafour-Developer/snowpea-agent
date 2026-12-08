@@ -406,6 +406,29 @@ class HelloParams(Payload):
         ),
     )
 
+    hostRole: Literal["person", "jarvis", "agents"] | None = Field(
+        default=None,
+        description=(
+            "M90 (P3): which browser instance a browser host is (§7.3). 'person' (the "
+            "default when absent) is the person's own browser; 'jarvis' the headless "
+            "instance core launched for Jarvis; 'agents' a per-session-key instance core "
+            "launched for agents. Core records the claim; a 'jarvis' or 'agents' claim is "
+            "honoured only from the process core launched with the matching launchNonce "
+            "(and client id), otherwise the connection stays a person browser. Ignored "
+            "for clients other than clientKind 'browser'."
+        ),
+    )
+    launchNonce: str | None = Field(
+        default=None,
+        min_length=16,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9_-]+$",
+        description=(
+            "M90 (P3): the one-time nonce core put in SNOWPEA_LAUNCH_NONCE when it launched "
+            "this browser process, echoed back with hostRole. Never logged or returned."
+        ),
+    )
+
     @field_validator("locale", mode="before")
     @classmethod
     def _locale_or_none(cls, value: Any) -> Any:
@@ -15232,6 +15255,10 @@ CAPABILITIES: list[str] = [
 PENDING_CAPABILITIES: dict[str, str] = {
     # M37 (1.73.0): each moves into CAPABILITIES when its work package lands.
     # M90 P2 skeleton: each moves into CAPABILITIES when its work package lands.
+    # M90 P3: system.hello already accepts and records hostRole / launchNonce;
+    # the role is honoured (alias split, nonce check) when WP6 lands.
+    "hostRole": "M90 WP6: system.hello {hostRole, launchNonce} honoured for core-launched "
+                "browser processes, the browser / jarvis-browser alias split (§7.3)",
 }
 
 #: ``models.categories`` slots core routes by (1.33.0): ``fast`` and

@@ -100,6 +100,13 @@ class RpcConnection:
         self.client_id: str | None = None
         self.instance_id: str | None = None
         self.keep_alive: bool = False
+        #: M90 §7.3 (P3): a browser host's ``system.hello {hostRole, launchNonce}``
+        #: as claimed, and the role core grants it (``"person"`` until the
+        #: launcher verifies the nonce; ``None`` for non-browser clients).  The
+        #: nonce is a secret: never logged or returned.
+        self.host_role_requested: str | None = None
+        self.launch_nonce: str | None = None
+        self.host_role: str | None = None
         #: The person's language from ``system.hello {locale}`` (1.65.0), normalised
         #: (``ko-KR``); ``None`` means English.  See :mod:`snowpea_core.util.i18n`.
         self.locale: str | None = None
@@ -415,7 +422,7 @@ class RpcDispatcher:
 #: Params that carry a secret (1.56.0: the remote password again): a validation
 #: error of a call that holds one never echoes any input back.
 SECRET_PARAMS: frozenset[str] = frozenset(
-    {"reauth", "token", "password", "pastedKey", "secret"}
+    {"reauth", "token", "password", "pastedKey", "secret", "launchNonce"}
 )
 
 

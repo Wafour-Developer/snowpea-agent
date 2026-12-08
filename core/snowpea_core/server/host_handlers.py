@@ -145,6 +145,17 @@ def adopt_hello(core: Core, conn: RpcConnection, params: Any) -> None:
     conn.client_version = getattr(params, "clientVersion", None)
     conn.client_id = params.clientId
     conn.instance_id = params.instanceId
+    # M90 §7.3 (P3): a browser host's claimed role and its launch nonce are only
+    # recorded here.  The connection stays a person browser (``host_role``) until
+    # the launcher (WP6) matches the nonce and client id of a process it started.
+    if params.clientKind == "browser":
+        conn.host_role_requested = getattr(params, "hostRole", None) or "person"
+        conn.launch_nonce = getattr(params, "launchNonce", None)
+        conn.host_role = "person"
+    else:
+        conn.host_role_requested = None
+        conn.launch_nonce = None
+        conn.host_role = None
     if params.clientId:
         rebound = 0
         for session in core.sessions.all():

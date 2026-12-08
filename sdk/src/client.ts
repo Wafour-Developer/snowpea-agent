@@ -102,6 +102,18 @@ export interface ConnectOptions {
    * ignores it, and a value that is not a language tag is ignored, never refused.
    */
   locale?: string;
+  /**
+   * M90 (P3): which browser instance this browser host is: `"person"` (the
+   * default), `"jarvis"` or `"agents"`. Core honours `jarvis`/`agents` only with
+   * the `launchNonce` it gave the process it launched. A daemon that does not
+   * know the field gets a hello without it (and treats the host as `person`).
+   */
+  hostRole?: "person" | "jarvis" | "agents";
+  /**
+   * M90 (P3): the one-time nonce from `SNOWPEA_LAUNCH_NONCE` in the environment of
+   * a browser process core launched; sent with `hostRole`. Never log it.
+   */
+  launchNonce?: string;
 }
 
 /** A JSON-RPC error response. `code` is the protocol's string code. */
@@ -202,11 +214,15 @@ export class Client {
     Omit<
       ConnectOptions,
       "host" | "path" | "protocolVersion" | "clientKind" | "clientId" | "instanceId" | "keepAlive" | "locale"
+      | "hostRole"
+      | "launchNonce"
     >
   > &
     Pick<
       ConnectOptions,
       "host" | "path" | "protocolVersion" | "clientKind" | "clientId" | "instanceId" | "keepAlive" | "locale"
+      | "hostRole"
+      | "launchNonce"
     >;
 
   /** Filled in by the `system.hello` result. */
@@ -250,6 +266,8 @@ export class Client {
       instanceId: options.instanceId,
       keepAlive: options.keepAlive,
       locale: options.locale,
+      hostRole: options.hostRole,
+      launchNonce: options.launchNonce,
     };
   }
 
@@ -501,16 +519,37 @@ export class Client {
       ...(this.options.instanceId ? { instanceId: this.options.instanceId } : {}),
       ...(this.options.keepAlive ? { keepAlive: true } : {}),
       ...(this.options.locale ? { locale: this.options.locale } : {}),
+      ...(this.options.hostRole ? { hostRole: this.options.hostRole } : {}),
+      ...(this.options.launchNonce ? { launchNonce: this.options.launchNonce } : {}),
     };
+    const refused = (err: unknown): boolean => err instanceof RpcError && err.is("invalid_params");
     let raw: unknown;
     try {
       raw = await this.rawCall("system.hello", params, HELLO_TIMEOUT_MS);
     } catch (err) {
-      // A daemon before 1.65.0 refuses the unknown `locale` field: say hello
-      // again without it, so a new client still connects to an old core.
-      if (!(params.locale && err instanceof RpcError && err.is("invalid_params"))) throw err;
-      const { locale: _dropped, ...older } = params;
-      raw = await this.rawCall("system.hello", older, HELLO_TIMEOUT_MS);
+      // A daemon that predates a field refuses it as unknown: say hello again
+      // without the newest ones first (M90 hostRole/launchNonce), then without
+      // `locale` (1.65.0), so a new client still connects to an old core.
+      if (!refused(err)) throw err;
+      let older: Record<string, unknown> = params;
+      let lastErr: unknown = err;
+      raw = undefined;
+      if ("hostRole" in older || "launchNonce" in older) {
+        const { hostRole: _role, launchNonce: _nonce, ...rest } = older;
+        older = rest;
+        try {
+          raw = await this.rawCall("system.hello", older, HELLO_TIMEOUT_MS);
+          lastErr = undefined;
+        } catch (again) {
+          if (!refused(again)) throw again;
+          lastErr = again;
+        }
+      }
+      if (lastErr !== undefined) {
+        if (!("locale" in older)) throw lastErr;
+        const { locale: _dropped, ...oldest } = older;
+        raw = await this.rawCall("system.hello", oldest, HELLO_TIMEOUT_MS);
+      }
     }
     const result = raw as { protocolVersion?: string; serverVersion?: string; capabilities?: string[] };
 
