@@ -172,6 +172,10 @@ async def test_tools_exist_only_on_the_jarvis_session(tmp_path: Path) -> None:
             "loop_report",
             # M90 WP18: status questions to project agents.
             "session_ask",
+            # M90 WP19: answering agents (escalate, cite, propose a record).
+            "request_escalate",
+            "precedent_list",
+            "decision_record_propose",
             # terminal sessions (1.73.0, hooks.tools)
             "terminal_list",
             "terminal_read",

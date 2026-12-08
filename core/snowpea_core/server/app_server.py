@@ -1015,6 +1015,10 @@ def build_dispatcher(core: Core) -> RpcDispatcher:
 
     register_jarvis_loop_handlers(dispatcher)
 
+    from snowpea_core.server.jarvis_decision_handlers import register_jarvis_decision_handlers
+
+    register_jarvis_decision_handlers(dispatcher)
+
     from snowpea_core.server.security_handlers import register_security_handlers
 
     register_security_handlers(dispatcher)

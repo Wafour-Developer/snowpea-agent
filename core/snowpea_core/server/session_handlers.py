@@ -1393,6 +1393,13 @@ async def approval_list_handler(
 async def approval_respond_handler(
     conn: RpcConnection, params: ApprovalRespondParams, core: Core
 ) -> ApprovalRespondResult:
+    plan = None
+    if params.remember is not None:
+        # M90 §18.5: checked before the answer goes out, so a refusal answers nothing.
+        from snowpea_core.jarvis import answering
+
+        plan = answering.prepare_remember(core, conn, "approval", params.requestId,
+                                          params.remember)
     applied = await core.approvals.respond(
         params.requestId,
         params.decision,
@@ -1407,6 +1414,8 @@ async def approval_respond_handler(
         choices=list(params.choices) if params.choices is not None else None,
         action=params.action,
     )
+    if plan is not None and applied is not None:
+        answering.apply_remember(core, plan, decision=applied.decision, reason=params.reason)
     scope = applied.scope if applied is not None and applied.allowed else None
     return ApprovalRespondResult(ok=True, scope=scope)  # type: ignore[arg-type]
 
@@ -1443,13 +1452,23 @@ async def question_respond_handler(
         answer_refusal(conn, core.sessions.get(pending.request.sessionId), params.requestId,
                        "question", origin_conn=pending.origin_conn, actor=params.actor,
                        route=pending.request.route)
-    await core.questions.respond(
+    plan = None
+    if params.remember is not None:
+        # M90 §18.5: checked before the answer goes out, so a refusal answers nothing.
+        from snowpea_core.jarvis import answering
+
+        plan = answering.prepare_remember(core, conn, "question", params.requestId,
+                                          params.remember)
+    answers = [answer.model_dump(mode="json") for answer in params.answers]
+    applied = await core.questions.respond(
         params.requestId,
-        [answer.model_dump(mode="json") for answer in params.answers],
+        answers,
         by=conn.surface_id,
         conn=conn,
         actor=params.actor,
     )
+    if plan is not None and applied:
+        answering.apply_remember(core, plan, answers=answers)
     return Ok(ok=True)
 
 

@@ -635,6 +635,11 @@ class Intake:
                 if decision is not None and getattr(decision.verdict, "read_only", False)
                 else ""
             )
+            # M90 §18.6-18.7: the person's matching record and a past correction.
+            from snowpea_core.jarvis import answering
+
+            marker += answering.wake_hint(service, kind, request, decision,
+                                          digest.project)[:220]
             self._queue_routed(
                 WakeItem(
                     _one_line(f"{kind} {request_id}{marker} in {label}: {summary}", LINE_MAX),
@@ -731,6 +736,11 @@ class Intake:
         request_id = str(params.get("requestId") or "")
         session_id = self._requests.pop(request_id, None)
         self.service.forget_request(request_id)
+        # M90 §18.5: Jarvis hears how a request it escalated was answered.
+        from snowpea_core.jarvis import answering
+
+        if request_id in answering.breakers_of(self.service).escalated:
+            self.service._soon(answering.on_resolved(self.service, "resolved", dict(params)))
         if session_id is None:
             return
         digest = self.digests.get(session_id)

@@ -1067,6 +1067,18 @@ class JarvisLoopSettings(_Model):
     askPerSessionMinutes: int = Field(default=30, ge=1, le=24 * 60)
     #: ``session_ask``: at most this many status questions per rolling hour, in total.
     asksPerHour: int = Field(default=12, ge=0, le=200)
+    #: M90 §18.8 loop breaker: Jarvis's answers, prompts and asks per session per
+    #: hour; past it everything for that session is the person's for the hour.
+    maxActionsPerSessionHour: int = Field(default=10, ge=1, le=1000)
+    #: M90 §18.5-18.6 (L6): Jarvis may answer by citing the person's decision records.
+    precedents: bool = True
+    #: M90 §18.7 (L5): no delay; Jarvis's direct answers go out at once.  Kept as a
+    #: setting with its decided default; only 0 is acted on in this release.
+    answerDelaySeconds: int = Field(default=0, ge=0, le=600)
+    #: M90 §18.5: the person's own patterns (case-insensitive text, or a glob with
+    #: ``*``/``?``) matched against a request's text and command: a match is always
+    #: the person's, whatever was delegated or decided before.  A local person's only.
+    alwaysAsk: list[str] = Field(default_factory=list, max_length=200)
 
 
 class JarvisMessengerSettings(_Model):

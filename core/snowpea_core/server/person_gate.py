@@ -242,6 +242,14 @@ PERSON_METHODS: dict[str, bool] = {
     "jarvis.loop.pause": False,
     "jarvis.loop.resume": False,
     "jarvis.loop.reports": False,
+    # M90 WP19: the person's decision records — read, revoked, narrowed and Jarvis's
+    # answers corrected from any person surface (a remote web login too: all of it
+    # only takes authority away); a 'global' record's narrowing needs a local person
+    # (checked in jarvis/decisions.py). Nothing here makes a record.
+    "jarvis.decisions.list": False,
+    "jarvis.decisions.revoke": False,
+    "jarvis.decisions.update": False,
+    "jarvis.decision.correct": False,
     # 1.56.0: a session's Jarvis switch — a person's, a remote web login too
     # (per-session state that grants nothing by itself); never Jarvis, a
     # browser, a connector or an in-process caller.

@@ -1324,6 +1324,29 @@ class DelegationEngine:
         return RouteResult("person", verdict, effective.level, grant_id, "guarded:not-allowed",
                            missing or GUARDED_CLASSES)
 
+    def current_route(
+        self,
+        request: ClassifyRequest,
+        *,
+        project: str | None = None,
+        external: ExternalRef | dict[str, Any] | None = None,
+        exposed: bool = True,
+        budget_exhausted: bool = False,
+    ) -> RouteResult:
+        """The engine's own route for ``request`` now (nothing remembered).  M90 §18.6:
+        a precedent's re-check needs it to see that only ``staged`` kept it from Jarvis."""
+        return self._route(request, project=project, external=external, exposed=exposed,
+                           budget_exhausted=budget_exhausted)
+
+    def remember_route(self, request_id: str, result: RouteResult) -> None:
+        """Keep ``result`` as ``request_id``'s route (a route the service adjusted on top
+        of the engine's: the never-list, or a precedent, M90 §18.5)."""
+        with self._lock:
+            self._routes[request_id] = result
+            self._routes.move_to_end(request_id)
+            while len(self._routes) > ROUTE_MEMORY:
+                self._routes.popitem(last=False)
+
     def routed(self, request_id: str) -> RouteResult | None:
         """The route remembered for ``request_id`` by :meth:`route`."""
         with self._lock:

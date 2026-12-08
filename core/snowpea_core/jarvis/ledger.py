@@ -19,6 +19,11 @@ types:
 ``proposal``
     M90 §3.1: a Jarvis proposal settled (confirmed, declined, later, expired,
     cancelled, failed), with its id, kind, target and who settled it.
+``correction``
+    M90 §18.7: the person corrected one of Jarvis's direct answers
+    (``decisionId``), with who, the cited record and what was done with it.
+    A ``decision`` line may also carry ``precedentId`` and ``why`` (an answer
+    that cited a decision record, §18.6).
 
 Lines are only ever appended.  When the file passes ``max_bytes`` it is
 rotated (``ledger.jsonl`` -> ``ledger.1.jsonl`` -> … -> ``ledger.<keep>.jsonl``,
@@ -44,7 +49,11 @@ from snowpea_core.server.protocol import ExternalRef, JarvisDecision, JarvisGran
 
 log = logging.getLogger("snowpea.jarvis.ledger")
 
-EntryType = Literal["decision", "grant", "pause", "access", "proposal"]
+EntryType = Literal["decision", "grant", "pause", "access", "proposal", "correction"]
+#: Every record type :meth:`Ledger.append` accepts.
+ENTRY_TYPES: frozenset[str] = frozenset(
+    {"decision", "grant", "pause", "access", "proposal", "correction"}
+)
 DecisionKind = Literal[
     "approval", "question", "continue", "prompt", "interrupt", "escalate", "unrestricted"
 ]
@@ -134,7 +143,7 @@ class Ledger:
     # -- writing -----------------------------------------------------------
     def append(self, record: dict[str, Any]) -> dict[str, Any]:
         """Write one record (``type`` required); returns it with ``id`` and ``ts``."""
-        if record.get("type") not in ("decision", "grant", "pause", "access", "proposal"):
+        if record.get("type") not in ENTRY_TYPES:
             raise ValueError(f"unknown ledger record type {record.get('type')!r}")
         with self._lock:
             self._prime()
@@ -187,6 +196,8 @@ class Ledger:
         importance: str = "low",
         verdict: Any = None,
         extra: dict[str, Any] | None = None,
+        precedent_id: str | None = None,
+        why: str | None = None,
     ) -> JarvisDecision:
         """Append one decision and return it as the wire model.
 
@@ -222,8 +233,16 @@ class Ledger:
             else None,
             grantId=grant_id,
             reason=reason,
+            precedentId=precedent_id,
+            why=_clip(why) if why else None,
+            # M90 §18.7: Jarvis's own answers are the ones the person may correct.
+            correctable=True if decided_by == "jarvis" and kind in ("approval", "question")
+            else None,
         )
         record = {"type": "decision", **entry.model_dump(mode="json", exclude={"id"})}
+        for name in ("precedentId", "why", "correctable", "correction"):
+            if record.get(name) is None:
+                record.pop(name, None)  # M90 fields: only on the lines that have them
         if extra:
             record["audit"] = extra
         stored = self.append(record)
@@ -309,9 +328,20 @@ class Ledger:
         records, next_before = self.page(
             session_id=session_id, decided_by=decided_by, before=before, limit=limit
         )
+        corrected: dict[str, dict[str, Any]] = {}
+        if any(record.get("correctable") for record in records):
+            wanted = {str(record.get("id")) for record in records if record.get("correctable")}
+            for line in self.entries(("correction",)):
+                decision_id = str(line.get("decisionId") or "")
+                if decision_id in wanted and decision_id not in corrected:
+                    corrected[decision_id] = {  # newest first: the latest correction wins
+                        "id": line.get("id"), "at": line.get("ts"), "by": line.get("by") or "",
+                        "precedentAction": line.get("precedentAction")}
         entries: list[JarvisDecision] = []
         for record in records:
             fields = {k: v for k, v in record.items() if k not in ("type", "audit")}
+            if str(record.get("id")) in corrected:
+                fields["correction"] = corrected[str(record.get("id"))]
             try:
                 entries.append(JarvisDecision.model_validate(fields))
             except Exception:  # noqa: BLE001 - one bad line never hides the rest

@@ -964,6 +964,10 @@ REMOTE_LOGIN_ALLOWED: frozenset[str] = REMOTE_LOGIN_METHODS | frozenset({
     # M90 WP16: the periodic review, from any person surface (§18.2 "pause from any").
     "jarvis.loop.status", "jarvis.loop.run", "jarvis.loop.pause", "jarvis.loop.resume",
     "jarvis.loop.reports",
+    # M90 WP19: the decision records — list, revoke, narrow (not 'global' ones) and
+    # correcting Jarvis's answers only take authority away (§18.9).
+    "jarvis.decisions.list", "jarvis.decisions.revoke", "jarvis.decisions.update",
+    "jarvis.decision.correct",
 })
 
 #: Security review 8: what a remote web login may no longer call at all — a

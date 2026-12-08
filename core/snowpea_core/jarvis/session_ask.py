@@ -115,9 +115,15 @@ class AskBook:
             )
         if session_id in self._waits and not self._waits[session_id].done():
             return "a status question to that session is already waiting for it to be idle"
-        return None
+        # M90 §18.8 (WP19): asks count toward Jarvis's actions per session per hour.
+        from snowpea_core.jarvis import answering
+
+        return answering.breaker_refusal(self.service, session_id)
 
     def note(self, session_id: str) -> None:
+        from snowpea_core.jarvis import answering
+
+        answering.note_action(self.service, session_id)
         now = self._now()
         self._last[session_id] = now
         self._hour.append(now)

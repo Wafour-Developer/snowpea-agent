@@ -247,6 +247,9 @@ class JarvisService:
 
         self.asks = AskBook(self)
         self.hooks.tools.append(_ask_tools)
+        #: M90 §18.5-18.7: the person's decision records (jarvis/answering.py).
+        self.decisions: Any = None
+        self.hooks.tools.append(_answering_tools)
         self.intake: Intake | None = None
         self.running = False
         self.problems: list[str] = []
@@ -281,6 +284,11 @@ class JarvisService:
         # M90 review #11: the setup record is guarded from daemon start on.
         with contextlib.suppress(Exception):
             onboarding_steps.onboarding_of(self)
+        # M90 §18.6: the decision records are guarded from daemon start on.
+        with contextlib.suppress(Exception):
+            from snowpea_core.jarvis import answering
+
+            answering.decisions_of(self)
         from snowpea_core.jarvis import external as external_sessions
 
         external_sessions.attach(self)
@@ -995,6 +1003,16 @@ class JarvisService:
             request_id=request_id,
             person_only=person_only,
         )
+        if not person_only:
+            # M90 §18.5: the never-list on top of the engine (alwaysAsk, browser
+            # sessions, loop breakers) and the person's precedents for risky:staged.
+            from snowpea_core.jarvis import answering
+
+            adjusted = answering.adjust_approval_route(self, request, session, classify,
+                                                       project, result)
+            if adjusted is not result:
+                result = adjusted
+                self.engine.remember_route(request_id, result)
         self._classified[request_id] = (classify, project)
         while len(self._classified) > ROUTED_KEPT:
             self._classified.pop(next(iter(self._classified)))
@@ -1006,7 +1024,8 @@ class JarvisService:
         return getattr(queue, "_pending", {}).get(request_id)
 
     async def change_route(
-        self, kind: str, request_id: str, route: str | None, reason: str
+        self, kind: str, request_id: str, route: str | None, reason: str, *,
+        force: bool = False, extra: dict[str, Any] | None = None,
     ) -> bool:
         """Set a waiting request's ``route`` and announce it; False when nothing changed.
 
@@ -1017,7 +1036,9 @@ class JarvisService:
         became the person's reaches their chat.
         """
         entry = self._entry(kind, request_id)
-        if entry is None or entry.request.route == route:
+        # ``force`` (M90 request_escalate): announce even when the route stays, so
+        # the person's surfaces get ``extra`` (Jarvis's recommendation).
+        if entry is None or (entry.request.route == route and not force):
             return False
         entry.request = entry.request.model_copy(update={"route": route})
         if route in (None, "person"):
@@ -1036,6 +1057,7 @@ class JarvisService:
             "sessionId": session_id,
             "route": route,
             "reason": reason,
+            **(extra or {}),
         }
         method = f"{kind}.route.changed"
         if kind == "approval":
@@ -1208,7 +1230,7 @@ class JarvisService:
             return "person"
         project = canonical(session.workdir) if session is not None else None
         text, secret = question_text(request)
-        return self.engine.route_question(
+        route = self.engine.route_question(
             getattr(session, "id", None),
             exposed=self.projects.exposed(project),
             budget_exhausted=self.budget_exhausted(),
@@ -1217,6 +1239,10 @@ class JarvisService:
             text=text,
             secret=secret,
         )
+        # M90 §18.5/§18.8: alwaysAsk, Jarvis's own status turn, the loop breakers.
+        from snowpea_core.jarvis import answering
+
+        return answering.adjust_question_route(self, request, session, route)
 
     def forget_request(self, request_id: str) -> None:
         """A request was answered or withdrawn."""
@@ -1955,6 +1981,13 @@ def _onboarding_tools(service: JarvisService) -> list[Any]:
     from snowpea_core.jarvis import onboarding
 
     return onboarding.factory(service)
+
+
+def _answering_tools(service: JarvisService) -> list[Any]:
+    """``request_escalate``, ``precedent_list``, ``decision_record_propose`` (M90 §18.5-18.6)."""
+    from snowpea_core.jarvis import answering
+
+    return answering.tools(service)
 
 
 def _loop_tools(service: JarvisService) -> list[Any]:

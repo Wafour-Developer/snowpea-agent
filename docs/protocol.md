@@ -86,6 +86,7 @@ Server capabilities advertised in the `system.hello` result:
 - `jarvisDelegation`
 - `jarvisLoop`
 - `jarvisOnboarding`
+- `jarvisPrecedents`
 - `jarvisProjectBriefings`
 - `jarvisProjectExposure`
 - `jarvisProposals`
@@ -260,6 +261,10 @@ Server capabilities advertised in the `system.hello` result:
 | [`jarvis.agenda.update`](#jarvisagendaupdate) | client → server | Edit an agenda item or append a note. Local person only (jarvisAgenda). |
 | [`jarvis.briefing.get`](#jarvisbriefingget) | client → server | Jarvis mode (1.53.0, WP8): the periodic briefing's settings and next run. |
 | [`jarvis.briefing.set`](#jarvisbriefingset) | client → server | Jarvis mode (1.53.0, WP8): turn the periodic briefing on or off, or change it. A remote web login may only turn it off ({enabled: false}; anything else is jarvis_person_only, details {reason: local_only, what: 'briefing'}, 1.55.0). |
+| [`jarvis.decision.correct`](#jarvisdecisioncorrect) | client → server | 'Correct this' on one of Jarvis's direct answers: the correction goes to the agent (steered, or as a new turn), is ledgered, Jarvis is told and learns; a cited record is revoked, narrowed or kept, and disabled after two corrections. People only (jarvisPrecedents). |
+| [`jarvis.decisions.list`](#jarvisdecisionslist) | client → server | The person's decision records (precedents Jarvis may cite) and Jarvis's direct-answer accuracy over 30 days. People only, a remote web login too (jarvisPrecedents). |
+| [`jarvis.decisions.revoke`](#jarvisdecisionsrevoke) | client → server | Revoke a decision record: Jarvis may no longer cite it. People only (jarvisPrecedents). |
+| [`jarvis.decisions.update`](#jarvisdecisionsupdate) | client → server | Narrow a decision record (scope, expiry, match); widening is a new record. People only; a 'global' record a local person only (jarvisPrecedents). |
 | [`jarvis.delegation.list`](#jarvisdelegationlist) | client → server | Jarvis mode (1.53.0, WP2): delegation grants in force. |
 | [`jarvis.delegation.revoke`](#jarvisdelegationrevoke) | client → server | Jarvis mode (1.53.0, WP2): revoke a grant at once. |
 | [`jarvis.delegation.set`](#jarvisdelegationset) | client → server | Jarvis mode (1.53.0, WP2): create or replace a grant. The calling connection is the person, so it applies at once; Jarvis's own proposals never use this method but raise a person-only approval. Not from a remote web login (1.55.0: jarvis_person_only, details.reason local_only; it may still revoke, take over and hand back); from a messenger only when jarvis.messenger.allowGrants. |
@@ -642,7 +647,7 @@ List tool calls still waiting for a decision.
 
 | field | type | required | description |
 |---|---|---|---|
-| `requests` | `({ args?: Record<string, unknown>; argsEscaped?: boolean \| null; blocked?: { by: string; kind?: string \| null; match?: string \| null; why: string; } \| null; diff?: string \| null; external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; externalTerminal?: { pane: string; text: string; } \| null; folder?: string \| null; guard?: string \| null; job?: { id: string; title?: string \| null; } \| null; neverDelegable?: boolean \| null; note?: string; paths?: string[] \| null; personOnly?: boolean \| null; proposal?: { actions?: ({ id: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote"; label: string; personOnly: boolean; })[]; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host" \| "mcp_probe"; lines?: string[]; localOnly?: boolean; locale?: string; note?: string \| null; options?: ({ detail?: string \| null; label: string; picked?: boolean; })[] \| null; secureLink?: { deepLink?: string \| null; kind: "settings" \| "remoteView"; localOnly?: boolean; webPath?: string \| null; } \| null; title: string; } \| null; reason?: string \| null; reasonCode?: string \| null; remember?: { display: string; exactLine?: boolean \| null; kind?: "script" \| null; note?: string \| null; pattern: string; scopes: ("project" \| "always")[]; script?: { path: string; sha256: string; } \| null; scripts?: ({ path: string; sha256: string; })[] \| null; } \| null; requestId: string; risk?: string; route?: "person" \| "jarvis" \| "auto" \| null; scopeHint?: "once" \| "session" \| "project" \| "always" \| "site" \| "task"; sessionId: string; site?: string \| null; timeoutSec?: number; tool: string; uncheckedWhy?: ({ file?: string \| null; line?: number \| null; part: string; reason: string; text: string; })[] \| null; })[]` | no | Approvals still pending. |
+| `requests` | `({ args?: Record<string, unknown>; argsEscaped?: boolean \| null; blocked?: { by: string; kind?: string \| null; match?: string \| null; why: string; } \| null; diff?: string \| null; external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; externalTerminal?: { pane: string; text: string; } \| null; folder?: string \| null; guard?: string \| null; jarvisRecommendation?: { at: string; recommendation: string; summary: string; why?: string \| null; } \| null; job?: { id: string; title?: string \| null; } \| null; neverDelegable?: boolean \| null; note?: string; paths?: string[] \| null; personOnly?: boolean \| null; proposal?: { actions?: ({ id: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote"; label: string; personOnly: boolean; })[]; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host" \| "mcp_probe" \| "decision_record"; lines?: string[]; localOnly?: boolean; locale?: string; note?: string \| null; options?: ({ detail?: string \| null; label: string; picked?: boolean; })[] \| null; secureLink?: { deepLink?: string \| null; kind: "settings" \| "remoteView"; localOnly?: boolean; webPath?: string \| null; } \| null; title: string; } \| null; reason?: string \| null; reasonCode?: string \| null; remember?: { display: string; exactLine?: boolean \| null; kind?: "script" \| null; note?: string \| null; pattern: string; scopes: ("project" \| "always")[]; script?: { path: string; sha256: string; } \| null; scripts?: ({ path: string; sha256: string; })[] \| null; } \| null; requestId: string; risk?: string; route?: "person" \| "jarvis" \| "auto" \| null; scopeHint?: "once" \| "session" \| "project" \| "always" \| "site" \| "task"; sessionId: string; site?: string \| null; timeoutSec?: number; tool: string; uncheckedWhy?: ({ file?: string \| null; line?: number \| null; part: string; reason: string; text: string; })[] \| null; })[]` | no | Approvals still pending. |
 
 ### `approval.request`
 
@@ -662,12 +667,13 @@ Ask the client to approve a tool call.
 | `externalTerminal` | `{ pane: string; text: string; } \| null` | no | Set when the prompt was read off the person's tmux pane (1.56.0, externalTmux): the CLI asked in its terminal, not on a wire. An answer is sent there as the CLI's own key, and only while the same prompt is still on screen; tool/args are the pending call the CLI's transcript names, or tool 'terminal.prompt' with args {question} (then personOnly). |
 | `folder` | `string \| null` | no | For 'outside_project': the folder a 'project' or 'always' answer allows writes into from then on (kept with the owner's global rules, never in the project), and a 'session' answer for this session (1.30.0). Null when that folder would be too wide (a filesystem root, the home folder, or above the project): every answer then covers this call only. |
 | `guard` | `string \| null` | no | Why this is asked whatever the mode (1.24.0): 'agent-switch' for a call in the rest of a turn session.setAgent {guardTurn} guarded. Such an answer is never remembered. |
+| `jarvisRecommendation` | `{ at: string; recommendation: string; summary: string; why?: string \| null; } \| null` | no | M90 (jarvisPrecedents): Jarvis handed this request to the person with its summary and recommendation (request_escalate). Show it labelled as Jarvis's beside the unchanged request; the person's answer goes to the agent as theirs. Null otherwise. |
 | `job` | `{ id: string; title?: string \| null; } \| null` | no | 1.68.0 (jobApprovals): the request comes from a run of this scheduled job (a routine), with nobody watching: it is in the shared queue (approval.pending to every surface, the messenger's private chat when one is bound) and waits settings scheduler.approvalTimeoutSec (or the job's approvalTimeoutSec). The card may offer scope 'task': remembered for this job across its runs (JobInfo.grants). Null otherwise. |
 | `neverDelegable` | `boolean \| null` | no | True when only a person may decide this request (1.54.0): it is personOnly, or the delegation engine classifies it 'never' (snowpea's own settings and secrets, the snowpea CLI, delegation changes, …), or the security lists cannot check it. Clients label it "always asks you". Null otherwise; additive and informational: core enforces it whatever the client shows. |
 | `note` | `string` | no | Extra warning shown with the prompt, e.g. "modifies snowpea configuration". |
 | `paths` | `string[] \| null` | no | With reasonCode: the resolved absolute paths concerned (1.30.0). |
 | `personOnly` | `boolean \| null` | no | True on a request only a person may answer (1.53.0): Jarvis's delegation_set proposal (tool 'delegation_set', args {scope, target, level, allow, expiresAt, note}, from the Jarvis session). Answered with approval.respond {decision, scope: 'once'}: 'allow' only from a person's connection (else jarvis_person_only); 'deny' from anyone who sees it. 1.61.0: also a blocked call put to the person (blocked); a local browser 0.4.0+ may allow a security ask (blocked or reason set) of its own session with actor 'person' and personConfirm 'window' (capability browserPersonApprovals). |
-| `proposal` | `{ actions?: ({ id: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote"; label: string; personOnly: boolean; })[]; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host" \| "mcp_probe"; lines?: string[]; localOnly?: boolean; locale?: string; note?: string \| null; options?: ({ detail?: string \| null; label: string; picked?: boolean; })[] \| null; secureLink?: { deepLink?: string \| null; kind: "settings" \| "remoteView"; localOnly?: boolean; webPath?: string \| null; } \| null; title: string; } \| null` | no | M90 (jarvisProposals): the request is a Jarvis proposal (tool 'proposal', personOnly true); draw its card from this. A client that does not know it shows the generic person-only card, which still confirms or declines it. Null otherwise. |
+| `proposal` | `{ actions?: ({ id: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote"; label: string; personOnly: boolean; })[]; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host" \| "mcp_probe" \| "decision_record"; lines?: string[]; localOnly?: boolean; locale?: string; note?: string \| null; options?: ({ detail?: string \| null; label: string; picked?: boolean; })[] \| null; secureLink?: { deepLink?: string \| null; kind: "settings" \| "remoteView"; localOnly?: boolean; webPath?: string \| null; } \| null; title: string; } \| null` | no | M90 (jarvisProposals): the request is a Jarvis proposal (tool 'proposal', personOnly true); draw its card from this. A client that does not know it shows the generic person-only card, which still confirms or declines it. Null otherwise. |
 | `reason` | `string \| null` | no | Why core put this request to the person whatever the mode (1.54.0): 'cannot be checked against your block list' when the security lists are set and part of the call cannot be seen (a program only the shell knows, eval of a variable, a pipe into a shell, a path only the shell knows). Such a request is personOnly, routed to the person, never cached or remembered. Null otherwise. 1.55.0 (security review 6) adds two values: 'acts on snowpea's own controls' (the line runs snowpea's own CLI or code, or changes snowpea's own hooks, plugins, skills, commands or agents: asked in every mode, whatever the lists and settings say) and 'cannot tell what this code changes' (only code the check cannot resolve is in the way; security.unknownCode: 'allow' switches this one off). note carries the sentence for the person. |
 | `reasonCode` | `string \| null` | no | Why a call is asked by what it touches (1.30.0): 'config' (snowpea settings), 'secret' (a credential or key file), 'outside_project' (a write outside the session's project). 1.61.0, with blocked: 'blocked_command' (a command on the block list, the person's own patterns included), 'blocked_path' (a protected path) or 'blocked_control' (snowpea's own control files or the security lists themselves). Null for an ordinary ask. |
 | `remember` | `{ display: string; exactLine?: boolean \| null; kind?: "script" \| null; note?: string \| null; pattern: string; scopes: ("project" \| "always")[]; script?: { path: string; sha256: string; } \| null; scripts?: ({ path: string; sha256: string; })[] \| null; } \| null` | no | For a shell command (1.34.0, capability 'shellRemember'): the rule a 'project' or 'always' answer would store. Null when only 'once' (or 'session') can be given: a compound or complex line (; && \|\| \| & backticks $ redirects, heredocs, an env-var prefix, unquoted subshells or globs), a program named by a path or with non-ASCII letters, an argument that runs a command (--upload-pack, -c, --exec, rg --pre, …), sudo/su/doas, rm/dd/chmod/kill and the like, shells, interpreters and editors, network tools, npx-style package runners, git push/reset/clean/rm/fetch/pull/clone and other history rewrites, onceOnly args, an agent-switch guard, any reasonCode, and every non-shell call. Core keeps a 'project'/'always' answer to a shell request with a null remember to 'once'. Stored shell rules only ever match one such plain command. |
@@ -709,6 +715,7 @@ Answer a pending approval and unblock the turn.
 | `personConfirm` | `"window" \| null` | no | 1.61.0 (browserPersonApprovals): as ApprovalAnswer.personConfirm — 'window' when the person confirmed in the browser's own native window. With actor 'person', a local browser 0.4.0+ may allow a personOnly security ask of its own session (once); else refused with jarvis_person_only, details.reason browser_*. |
 | `reason` | `string` | no | Why the human refused; quoted back to the model as the tool's refusal so the next turn can answer it (M15b §1). |
 | `reauth` | `string \| null` | no | 1.56.0: the remote sign-in password again, to allow Jarvis's delegation_set proposal from a remote web login while settings jarvis.delegation.remoteGrant is on (session or project scope, no guarded classes, at most 24 h). Checked like a sign-in and counted with its failures; never stored, logged or echoed. Ignored on every other answer. |
+| `remember` | `{ expiresAt?: string \| null; never?: boolean; scope?: "session" \| "project" \| "global"; } \| null` | no | M90 (jarvisPrecedents): 'Remember this for similar requests' — the person's answer also becomes a decision record (jarvis.decisions.list) Jarvis may cite for the same request later. Independent of scope (which stores an allow rule). |
 | `requestId` | `string` | yes | Request being answered. |
 | `scope` | `"once" \| "session" \| "project" \| "always" \| "site" \| "task"` | no | How long the decision applies. From a remote web login (and a connector) an allow never stores a rule (1.55.0): 'project', 'always' and 'site' are applied as 'session'; the result's scope and approval.resolved say what applied. |
 
@@ -2155,6 +2162,119 @@ Jarvis mode (1.53.0, WP8): turn the periodic briefing on or off, or change it. A
 | `sections` | `("sessions" \| "waiting" \| "todos" \| "mail" \| "calendar")[]` | no | What it covers; mail and calendar only count while a mail or calendar preset is connected. |
 | `timezone` | `string \| null` | no | IANA zone the schedule is read in; null = the daemon's. |
 
+### `jarvis.decision.correct`
+
+*Direction:* client → server
+
+'Correct this' on one of Jarvis's direct answers: the correction goes to the agent (steered, or as a new turn), is ledgered, Jarvis is told and learns; a cited record is revoked, narrowed or kept, and disabled after two corrections. People only (jarvisPrecedents).
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `ledgerId` | `string` | yes | The ledger id of Jarvis's direct answer ('jl-…'). |
+| `precedentAction` | `"revoke" \| "narrow" \| "keep" \| null` | no | When the answer cited a decision record: revoke it, narrow it (its scope one step: global -> this project, project -> this session) or keep it (this case was different). Left out: the result asks (askPrecedent). |
+| `text` | `string` | yes | The person's correction (at most 2,000 characters); sent to the agent. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `askPrecedent` | `boolean` | no | The answer cited a record and no precedentAction was given: ask the person to revoke, narrow or keep it (jarvis.decisions.revoke/update). |
+| `correctionId` | `string` | yes | The correction's ledger id. |
+| `delivered` | `"steered" \| "started" \| "none"` | yes | steered into the running turn, started a turn, or none (session gone). |
+| `precedent` | `{ corrections?: number; createdAt: string; expired?: boolean; expiresAt?: string \| null; id: string; kind: "question" \| "approval"; lastUsedAt?: string \| null; match: { answers?: ({ selected?: string[]; text?: string \| null; })[] \| null; classification?: "risky" \| null; command?: string \| null; commandPrefix?: string \| null; decision?: "allow" \| "deny" \| null; fingerprint?: string \| null; options?: string[][] \| null; path?: string \| null; questions?: string[] \| null; similar?: boolean; tool?: string \| null; }; scope: "session" \| "project" \| "global"; source: { at: string; by: string; messageRef?: string \| null; proposalId?: string \| null; requestId?: string \| null; type: "answer" \| "proposal"; }; state?: "active" \| "revoked" \| "disabled"; stateAt?: string \| null; stateBy?: string \| null; statement: string; target?: string \| null; uses?: number; } \| null` | no | The cited record as it stands after the correction. |
+
+### `jarvis.decisions.list`
+
+*Direction:* client → server
+
+The person's decision records (precedents Jarvis may cite) and Jarvis's direct-answer accuracy over 30 days. People only, a remote web login too (jarvisPrecedents).
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `scope` | `"session" \| "project" \| "global" \| null` | no | Only this scope. |
+| `state` | `"active" \| "revoked" \| "disabled" \| null` | no | Only records in this state. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `records` | `({ corrections?: number; createdAt: string; expired?: boolean; expiresAt?: string \| null; id: string; kind: "question" \| "approval"; lastUsedAt?: string \| null; match: { answers?: ({ selected?: string[]; text?: string \| null; })[] \| null; classification?: "risky" \| null; command?: string \| null; commandPrefix?: string \| null; decision?: "allow" \| "deny" \| null; fingerprint?: string \| null; options?: string[][] \| null; path?: string \| null; questions?: string[] \| null; similar?: boolean; tool?: string \| null; }; scope: "session" \| "project" \| "global"; source: { at: string; by: string; messageRef?: string \| null; proposalId?: string \| null; requestId?: string \| null; type: "answer" \| "proposal"; }; state?: "active" \| "revoked" \| "disabled"; stateAt?: string \| null; stateBy?: string \| null; statement: string; target?: string \| null; uses?: number; })[]` | no | Newest first. |
+| `stats` | `{ accuracy?: number \| null; answers: number; byKind?: Record<string, { answers: number; corrected: number; }>; corrected: number; days: number; precedentAnswers?: number; }` | yes | Jarvis's direct-answer accuracy (M90 §18.7): answers without a correction / all. |
+
+### `jarvis.decisions.revoke`
+
+*Direction:* client → server
+
+Revoke a decision record: Jarvis may no longer cite it. People only (jarvisPrecedents).
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `id` | `string` | yes | The record ('dr-…'). |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `corrections` | `number` | no | Two corrections disable it. |
+| `createdAt` | `string` | yes |  |
+| `expired` | `boolean` | no | Past expiresAt: it matches nothing. |
+| `expiresAt` | `string \| null` | no | UTC ISO; null: never. |
+| `id` | `string` | yes | 'dr-…'. |
+| `kind` | `"question" \| "approval"` | yes |  |
+| `lastUsedAt` | `string \| null` | no |  |
+| `match` | `{ answers?: ({ selected?: string[]; text?: string \| null; })[] \| null; classification?: "risky" \| null; command?: string \| null; commandPrefix?: string \| null; decision?: "allow" \| "deny" \| null; fingerprint?: string \| null; options?: string[][] \| null; path?: string \| null; questions?: string[] \| null; similar?: boolean; tool?: string \| null; }` | yes | What a decision record matches; the server checks it on structured fields only (M90 §18.6).  Question fields for kind 'question', approval fields for 'approval'. |
+| `scope` | `"session" \| "project" \| "global"` | yes |  |
+| `source` | `{ at: string; by: string; messageRef?: string \| null; proposalId?: string \| null; requestId?: string \| null; type: "answer" \| "proposal"; }` | yes | Where a decision record came from: always a person's own act. |
+| `state` | `"active" \| "revoked" \| "disabled"` | no |  |
+| `stateAt` | `string \| null` | no |  |
+| `stateBy` | `string \| null` | no |  |
+| `statement` | `string` | yes | The person's decision in the person's own words. |
+| `target` | `string \| null` | no | session: the session id; project: the project root. |
+| `uses` | `number` | no |  |
+
+### `jarvis.decisions.update`
+
+*Direction:* client → server
+
+Narrow a decision record (scope, expiry, match); widening is a new record. People only; a 'global' record a local person only (jarvisPrecedents).
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `expiresAt` | `string \| null` | no | An earlier expiry (UTC ISO); never later than the current one. |
+| `id` | `string` | yes |  |
+| `match` | `{ answers?: ({ selected?: string[]; text?: string \| null; })[] \| null; classification?: "risky" \| null; command?: string \| null; commandPrefix?: string \| null; decision?: "allow" \| "deny" \| null; fingerprint?: string \| null; options?: string[][] \| null; path?: string \| null; questions?: string[] \| null; similar?: boolean; tool?: string \| null; } \| null` | no | A tighter match: similar off, a commandPrefix replaced by an exact command it covers, a path under the old one. Fields left out keep their value. |
+| `scope` | `"session" \| "project" \| "global" \| null` | no | A narrower scope: global -> project -> session. |
+| `target` | `string \| null` | no | With scope: the project root (inside the old project) or the session id. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `corrections` | `number` | no | Two corrections disable it. |
+| `createdAt` | `string` | yes |  |
+| `expired` | `boolean` | no | Past expiresAt: it matches nothing. |
+| `expiresAt` | `string \| null` | no | UTC ISO; null: never. |
+| `id` | `string` | yes | 'dr-…'. |
+| `kind` | `"question" \| "approval"` | yes |  |
+| `lastUsedAt` | `string \| null` | no |  |
+| `match` | `{ answers?: ({ selected?: string[]; text?: string \| null; })[] \| null; classification?: "risky" \| null; command?: string \| null; commandPrefix?: string \| null; decision?: "allow" \| "deny" \| null; fingerprint?: string \| null; options?: string[][] \| null; path?: string \| null; questions?: string[] \| null; similar?: boolean; tool?: string \| null; }` | yes | What a decision record matches; the server checks it on structured fields only (M90 §18.6).  Question fields for kind 'question', approval fields for 'approval'. |
+| `scope` | `"session" \| "project" \| "global"` | yes |  |
+| `source` | `{ at: string; by: string; messageRef?: string \| null; proposalId?: string \| null; requestId?: string \| null; type: "answer" \| "proposal"; }` | yes | Where a decision record came from: always a person's own act. |
+| `state` | `"active" \| "revoked" \| "disabled"` | no |  |
+| `stateAt` | `string \| null` | no |  |
+| `stateBy` | `string \| null` | no |  |
+| `statement` | `string` | yes | The person's decision in the person's own words. |
+| `target` | `string \| null` | no | session: the session id; project: the project root. |
+| `uses` | `number` | no |  |
+
 ### `jarvis.delegation.list`
 
 *Direction:* client → server
@@ -2166,7 +2286,7 @@ Jarvis mode (1.53.0, WP2): delegation grants in force.
 | field | type | required | description |
 |---|---|---|---|
 | `includeExpired` | `boolean` | no | Also list expired and revoked grants. |
-| `scope` | `"global" \| "project" \| "session" \| null` | no | Only this scope. |
+| `scope` | `"session" \| "project" \| "global" \| null` | no | Only this scope. |
 | `target` | `string \| null` | no | Only grants for this project root or session. |
 
 **Result**
@@ -2349,7 +2469,7 @@ Jarvis mode (1.53.0, WP2): decisions made for supervised sessions, newest first,
 
 | field | type | required | description |
 |---|---|---|---|
-| `entries` | `({ classification?: "safe" \| "risky" \| "guarded" \| "never" \| null; decidedBy: "jarvis" \| "person" \| "auto"; decision?: string \| null; external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; grantId?: string \| null; guardedClass?: "deploy" \| "outside_destructive" \| "secret_send" \| null; id: string; importance?: "low" \| "normal" \| "high" \| "urgent"; kind: "approval" \| "question" \| "continue" \| "prompt" \| "interrupt" \| "escalate" \| "unrestricted"; project?: string \| null; readOnly?: boolean \| null; reason?: string; requestId?: string \| null; rule?: string \| null; sessionId?: string \| null; summary: string; tool?: string \| null; ts: string; })[]` | no | Newest first. |
+| `entries` | `({ classification?: "safe" \| "risky" \| "guarded" \| "never" \| null; correctable?: boolean \| null; correction?: { at: string; by: string; id: string; precedentAction?: "revoke" \| "narrow" \| "keep" \| null; } \| null; decidedBy: "jarvis" \| "person" \| "auto"; decision?: string \| null; external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; grantId?: string \| null; guardedClass?: "deploy" \| "outside_destructive" \| "secret_send" \| null; id: string; importance?: "low" \| "normal" \| "high" \| "urgent"; kind: "approval" \| "question" \| "continue" \| "prompt" \| "interrupt" \| "escalate" \| "unrestricted"; precedentId?: string \| null; project?: string \| null; readOnly?: boolean \| null; reason?: string; requestId?: string \| null; rule?: string \| null; sessionId?: string \| null; summary: string; tool?: string \| null; ts: string; why?: string \| null; })[]` | no | Newest first. |
 | `nextBefore` | `string \| null` | no | Cursor for the next page; null at the end. |
 
 ### `jarvis.loop.pause`
@@ -2649,7 +2769,7 @@ Jarvis proposals (M90 §3, capability jarvisProposals): the history from $SNOWPE
 
 | field | type | required | description |
 |---|---|---|---|
-| `proposals` | `({ action?: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote" \| null; at: string; by?: string \| null; choices?: number[] \| null; createdAt: string; error?: string \| null; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host" \| "mcp_probe"; proactive?: boolean; requestId?: string \| null; state: "open" \| "confirmed" \| "declined" \| "later" \| "expired" \| "cancelled" \| "failed"; target: string; title: string; })[]` | no | Newest first (from proposals.jsonl). |
+| `proposals` | `({ action?: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote" \| null; at: string; by?: string \| null; choices?: number[] \| null; createdAt: string; error?: string \| null; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host" \| "mcp_probe" \| "decision_record"; proactive?: boolean; requestId?: string \| null; state: "open" \| "confirmed" \| "declined" \| "later" \| "expired" \| "cancelled" \| "failed"; target: string; title: string; })[]` | no | Newest first (from proposals.jsonl). |
 
 ### `jarvis.session.set`
 
@@ -4245,7 +4365,7 @@ List questions the agent is still waiting on.
 
 | field | type | required | description |
 |---|---|---|---|
-| `requests` | `({ external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; kind?: "mode" \| null; neverDelegable?: boolean \| null; personOnly?: boolean \| null; questions?: ({ allowOther?: boolean; header?: string; multi?: boolean; options?: ({ description?: string; label: string; preview?: string; })[]; question: string; secret?: boolean; })[]; requestId: string; route?: "person" \| "jarvis" \| "auto" \| null; sessionId: string; timeoutSec?: number; })[]` | no | Questions still waiting for an answer. |
+| `requests` | `({ external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; jarvisRecommendation?: { at: string; recommendation: string; summary: string; why?: string \| null; } \| null; kind?: "mode" \| null; neverDelegable?: boolean \| null; personOnly?: boolean \| null; questions?: ({ allowOther?: boolean; header?: string; multi?: boolean; options?: ({ description?: string; label: string; preview?: string; })[]; question: string; secret?: boolean; })[]; requestId: string; route?: "person" \| "jarvis" \| "auto" \| null; sessionId: string; timeoutSec?: number; })[]` | no | Questions still waiting for an answer. |
 
 ### `question.request`
 
@@ -4258,6 +4378,7 @@ Ask the client to put a question to the human.
 | field | type | required | description |
 |---|---|---|---|
 | `external` | `{ cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null` | no | Set when an external CLI session asks (1.53.0); see ApprovalRequest. |
+| `jarvisRecommendation` | `{ at: string; recommendation: string; summary: string; why?: string \| null; } \| null` | no | As ApprovalRequest.jarvisRecommendation (M90, jarvisPrecedents). |
 | `kind` | `"mode" \| null` | no | What a personOnly question decides (1.54.0): 'mode' for a mode picker. Null for an ordinary question. |
 | `neverDelegable` | `boolean \| null` | no | True when only a person may decide this question (1.54.0): it is personOnly. Clients label it "always asks you". Null otherwise. |
 | `personOnly` | `boolean \| null` | no | True when only a person may answer (1.54.0, security review 4 C1): the answer changes the session's permissions or raises its mode (set_mode, the plan-exit and plan-review pickers). Routed to the person; Jarvis's question_answer is refused (jarvis_person_only); a browser or connector may not answer it. Null otherwise. |
@@ -4285,6 +4406,7 @@ Answer a pending question and unblock the turn.
 |---|---|---|---|
 | `actor` | `"person" \| null` | no | A browser host sets 'person' when a click answered another session's question (security review 3); a browser or connector otherwise answers only its own sessions' questions (not_found). Ignored for other kinds. |
 | `answers` | `({ selected?: string[]; text?: string \| null; })[]` | no | One entry per question, in question order; empty declines the batch. |
+| `remember` | `{ expiresAt?: string \| null; never?: boolean; scope?: "session" \| "project" \| "global"; } \| null` | no | M90 (jarvisPrecedents): as ApprovalRespondParams.remember — the answer becomes a decision record Jarvis may cite when the same question comes again. Refused (invalid_params) before answering for an empty answer, a secret question or one that mentions a guarded action. |
 | `requestId` | `string` | yes | Batch being answered. |
 
 **Result**
@@ -7027,7 +7149,7 @@ Set the sidebar order (1.47.0).
 |---|---|---|---|
 | `hostToolsFrom` | `string \| null` | no | The session's owning client (addendum 8). A browser profile shows only its own cards and those with null. |
 | `refused` | `{ code: string; message: string; reason: string; } \| null` | no | 1.55.0: set only on the re-announcement to the asking connection after its reply was refused; the request is still open. |
-| `request` | `{ args?: Record<string, unknown>; argsEscaped?: boolean \| null; blocked?: { by: string; kind?: string \| null; match?: string \| null; why: string; } \| null; diff?: string \| null; external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; externalTerminal?: { pane: string; text: string; } \| null; folder?: string \| null; guard?: string \| null; job?: { id: string; title?: string \| null; } \| null; neverDelegable?: boolean \| null; note?: string; paths?: string[] \| null; personOnly?: boolean \| null; proposal?: { actions?: ({ id: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote"; label: string; personOnly: boolean; })[]; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host" \| "mcp_probe"; lines?: string[]; localOnly?: boolean; locale?: string; note?: string \| null; options?: ({ detail?: string \| null; label: string; picked?: boolean; })[] \| null; secureLink?: { deepLink?: string \| null; kind: "settings" \| "remoteView"; localOnly?: boolean; webPath?: string \| null; } \| null; title: string; } \| null; reason?: string \| null; reasonCode?: string \| null; remember?: { display: string; exactLine?: boolean \| null; kind?: "script" \| null; note?: string \| null; pattern: string; scopes: ("project" \| "always")[]; script?: { path: string; sha256: string; } \| null; scripts?: ({ path: string; sha256: string; })[] \| null; } \| null; requestId: string; risk?: string; route?: "person" \| "jarvis" \| "auto" \| null; scopeHint?: "once" \| "session" \| "project" \| "always" \| "site" \| "task"; sessionId: string; site?: string \| null; timeoutSec?: number; tool: string; uncheckedWhy?: ({ file?: string \| null; line?: number \| null; part: string; reason: string; text: string; })[] \| null; }` | yes | The request now in the shared queue. |
+| `request` | `{ args?: Record<string, unknown>; argsEscaped?: boolean \| null; blocked?: { by: string; kind?: string \| null; match?: string \| null; why: string; } \| null; diff?: string \| null; external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; externalTerminal?: { pane: string; text: string; } \| null; folder?: string \| null; guard?: string \| null; jarvisRecommendation?: { at: string; recommendation: string; summary: string; why?: string \| null; } \| null; job?: { id: string; title?: string \| null; } \| null; neverDelegable?: boolean \| null; note?: string; paths?: string[] \| null; personOnly?: boolean \| null; proposal?: { actions?: ({ id: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote"; label: string; personOnly: boolean; })[]; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host" \| "mcp_probe" \| "decision_record"; lines?: string[]; localOnly?: boolean; locale?: string; note?: string \| null; options?: ({ detail?: string \| null; label: string; picked?: boolean; })[] \| null; secureLink?: { deepLink?: string \| null; kind: "settings" \| "remoteView"; localOnly?: boolean; webPath?: string \| null; } \| null; title: string; } \| null; reason?: string \| null; reasonCode?: string \| null; remember?: { display: string; exactLine?: boolean \| null; kind?: "script" \| null; note?: string \| null; pattern: string; scopes: ("project" \| "always")[]; script?: { path: string; sha256: string; } \| null; scripts?: ({ path: string; sha256: string; })[] \| null; } \| null; requestId: string; risk?: string; route?: "person" \| "jarvis" \| "auto" \| null; scopeHint?: "once" \| "session" \| "project" \| "always" \| "site" \| "task"; sessionId: string; site?: string \| null; timeoutSec?: number; tool: string; uncheckedWhy?: ({ file?: string \| null; line?: number \| null; part: string; reason: string; text: string; })[] \| null; }` | yes | The request now in the shared queue. |
 
 ### `approval.resolved`
 
@@ -7045,7 +7167,8 @@ Set the sidebar order (1.47.0).
 | field | type | required | description |
 |---|---|---|---|
 | `hostToolsFrom` | `string \| null` | no | As ApprovalPendingNotification.hostToolsFrom. |
-| `reason` | `"jarvis_enabled" \| "jarvis_disabled" \| "paused" \| "resumed" \| "budget" \| "declined" \| "refused" \| "session_on" \| "session_off"` | yes | jarvis_enabled (it was waiting when Jarvis mode came on and has just been routed), jarvis_disabled (routing ended), paused (the person took the session back or typed in it: Jarvis's requests there are the person's), resumed (handed back, or the quiet time ran out: routed again), budget (Jarvis's allowance ran out), declined (Jarvis's turn ended without deciding it), refused (the engine refused Jarvis's or its own decision, e.g. on a re-check). 1.56.0 (jarvisSessionSwitch): session_on (the session's Jarvis switch was turned on while it waited: routed as if it had just been asked), session_off (the switch was turned off: route null, the person's as with Jarvis mode off). |
+| `jarvisRecommendation` | `{ at: string; recommendation: string; summary: string; why?: string \| null; } \| null` | no | With reason 'escalated': Jarvis's summary and recommendation (M90). |
+| `reason` | `"jarvis_enabled" \| "jarvis_disabled" \| "paused" \| "resumed" \| "budget" \| "declined" \| "refused" \| "session_on" \| "session_off" \| "escalated"` | yes | jarvis_enabled (it was waiting when Jarvis mode came on and has just been routed), jarvis_disabled (routing ended), paused (the person took the session back or typed in it: Jarvis's requests there are the person's), resumed (handed back, or the quiet time ran out: routed again), budget (Jarvis's allowance ran out), declined (Jarvis's turn ended without deciding it), refused (the engine refused Jarvis's or its own decision, e.g. on a re-check). 1.56.0 (jarvisSessionSwitch): session_on (the session's Jarvis switch was turned on while it waited: routed as if it had just been asked), session_off (the switch was turned off: route null, the person's as with Jarvis mode off). M90 (jarvisPrecedents): escalated (Jarvis handed it to the person with jarvisRecommendation). |
 | `requestId` | `string` | yes | The waiting request. |
 | `route` | `"person" \| "jarvis" \| "auto" \| null` | yes | The new route; null when Jarvis mode went off (no routing). |
 | `sessionId` | `string` | yes | Its session; 'ext:<cli>:<id>' for an external session's approval. |
@@ -7155,7 +7278,24 @@ Set the sidebar order (1.47.0).
 
 | field | type | required | description |
 |---|---|---|---|
-| `entry` | `{ classification?: "safe" \| "risky" \| "guarded" \| "never" \| null; decidedBy: "jarvis" \| "person" \| "auto"; decision?: string \| null; external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; grantId?: string \| null; guardedClass?: "deploy" \| "outside_destructive" \| "secret_send" \| null; id: string; importance?: "low" \| "normal" \| "high" \| "urgent"; kind: "approval" \| "question" \| "continue" \| "prompt" \| "interrupt" \| "escalate" \| "unrestricted"; project?: string \| null; readOnly?: boolean \| null; reason?: string; requestId?: string \| null; rule?: string \| null; sessionId?: string \| null; summary: string; tool?: string \| null; ts: string; }` | yes | The decision. |
+| `entry` | `{ classification?: "safe" \| "risky" \| "guarded" \| "never" \| null; correctable?: boolean \| null; correction?: { at: string; by: string; id: string; precedentAction?: "revoke" \| "narrow" \| "keep" \| null; } \| null; decidedBy: "jarvis" \| "person" \| "auto"; decision?: string \| null; external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; grantId?: string \| null; guardedClass?: "deploy" \| "outside_destructive" \| "secret_send" \| null; id: string; importance?: "low" \| "normal" \| "high" \| "urgent"; kind: "approval" \| "question" \| "continue" \| "prompt" \| "interrupt" \| "escalate" \| "unrestricted"; precedentId?: string \| null; project?: string \| null; readOnly?: boolean \| null; reason?: string; requestId?: string \| null; rule?: string \| null; sessionId?: string \| null; summary: string; tool?: string \| null; ts: string; why?: string \| null; }` | yes | The decision. |
+
+### `jarvis.decision.corrected`
+
+| field | type | required | description |
+|---|---|---|---|
+| `correctionId` | `string` | yes |  |
+| `ledgerId` | `string` | yes |  |
+| `precedentId` | `string \| null` | no |  |
+| `sessionId` | `string \| null` | no |  |
+
+### `jarvis.decisions.changed`
+
+| field | type | required | description |
+|---|---|---|---|
+| `by` | `string` | yes | person, jarvis (a use) or system (auto-disable). |
+| `id` | `string` | yes |  |
+| `operation` | `"created" \| "used" \| "revoked" \| "updated" \| "disabled" \| "corrected"` | yes |  |
 
 ### `jarvis.delegation.changed`
 
@@ -7227,7 +7367,7 @@ Set the sidebar order (1.47.0).
 
 | field | type | required | description |
 |---|---|---|---|
-| `proposal` | `{ action?: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote" \| null; at: string; by?: string \| null; choices?: number[] \| null; createdAt: string; error?: string \| null; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host" \| "mcp_probe"; proactive?: boolean; requestId?: string \| null; state: "open" \| "confirmed" \| "declined" \| "later" \| "expired" \| "cancelled" \| "failed"; target: string; title: string; }` | yes | The proposal as it stands now. |
+| `proposal` | `{ action?: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote" \| null; at: string; by?: string \| null; choices?: number[] \| null; createdAt: string; error?: string \| null; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host" \| "mcp_probe" \| "decision_record"; proactive?: boolean; requestId?: string \| null; state: "open" \| "confirmed" \| "declined" \| "later" \| "expired" \| "cancelled" \| "failed"; target: string; title: string; }` | yes | The proposal as it stands now. |
 
 ### `jarvis.session.changed`
 
@@ -7339,7 +7479,7 @@ Set the sidebar order (1.47.0).
 |---|---|---|---|
 | `hostToolsFrom` | `string \| null` | no | The session's owning client (addendum 8). A browser profile shows only its own cards and those with null. |
 | `refused` | `{ code: string; message: string; reason: string; } \| null` | no | 1.55.0: set only on the re-announcement to the asking connection after its reply was refused; the question is still open. |
-| `request` | `{ external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; kind?: "mode" \| null; neverDelegable?: boolean \| null; personOnly?: boolean \| null; questions?: ({ allowOther?: boolean; header?: string; multi?: boolean; options?: ({ description?: string; label: string; preview?: string; })[]; question: string; secret?: boolean; })[]; requestId: string; route?: "person" \| "jarvis" \| "auto" \| null; sessionId: string; timeoutSec?: number; }` | yes | The question now in the shared queue. |
+| `request` | `{ external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; jarvisRecommendation?: { at: string; recommendation: string; summary: string; why?: string \| null; } \| null; kind?: "mode" \| null; neverDelegable?: boolean \| null; personOnly?: boolean \| null; questions?: ({ allowOther?: boolean; header?: string; multi?: boolean; options?: ({ description?: string; label: string; preview?: string; })[]; question: string; secret?: boolean; })[]; requestId: string; route?: "person" \| "jarvis" \| "auto" \| null; sessionId: string; timeoutSec?: number; }` | yes | The question now in the shared queue. |
 
 ### `question.resolved`
 
@@ -7353,7 +7493,8 @@ Set the sidebar order (1.47.0).
 
 | field | type | required | description |
 |---|---|---|---|
-| `reason` | `"jarvis_enabled" \| "jarvis_disabled" \| "paused" \| "resumed" \| "budget" \| "declined" \| "refused" \| "session_on" \| "session_off"` | yes | jarvis_enabled (it was waiting when Jarvis mode came on and has just been routed), jarvis_disabled (routing ended), paused (the person took the session back or typed in it: Jarvis's requests there are the person's), resumed (handed back, or the quiet time ran out: routed again), budget (Jarvis's allowance ran out), declined (Jarvis's turn ended without deciding it), refused (the engine refused Jarvis's or its own decision, e.g. on a re-check). 1.56.0 (jarvisSessionSwitch): session_on (the session's Jarvis switch was turned on while it waited: routed as if it had just been asked), session_off (the switch was turned off: route null, the person's as with Jarvis mode off). |
+| `jarvisRecommendation` | `{ at: string; recommendation: string; summary: string; why?: string \| null; } \| null` | no | With reason 'escalated': Jarvis's summary and recommendation (M90). |
+| `reason` | `"jarvis_enabled" \| "jarvis_disabled" \| "paused" \| "resumed" \| "budget" \| "declined" \| "refused" \| "session_on" \| "session_off" \| "escalated"` | yes | jarvis_enabled (it was waiting when Jarvis mode came on and has just been routed), jarvis_disabled (routing ended), paused (the person took the session back or typed in it: Jarvis's requests there are the person's), resumed (handed back, or the quiet time ran out: routed again), budget (Jarvis's allowance ran out), declined (Jarvis's turn ended without deciding it), refused (the engine refused Jarvis's or its own decision, e.g. on a re-check). 1.56.0 (jarvisSessionSwitch): session_on (the session's Jarvis switch was turned on while it waited: routed as if it had just been asked), session_off (the switch was turned off: route null, the person's as with Jarvis mode off). M90 (jarvisPrecedents): escalated (Jarvis handed it to the person with jarvisRecommendation). |
 | `requestId` | `string` | yes | The waiting request. |
 | `route` | `"person" \| "jarvis" \| "auto" \| null` | yes | The new route; null when Jarvis mode went off (no routing). |
 | `sessionId` | `string` | yes | Its session; 'ext:<cli>:<id>' for an external session's approval. |
