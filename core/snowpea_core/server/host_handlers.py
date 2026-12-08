@@ -145,13 +145,32 @@ def adopt_hello(core: Core, conn: RpcConnection, params: Any) -> None:
     conn.client_version = getattr(params, "clientVersion", None)
     conn.client_id = params.clientId
     conn.instance_id = params.instanceId
-    # M90 §7.3 (P3): a browser host's claimed role and its launch nonce are only
-    # recorded here.  The connection stays a person browser (``host_role``) until
-    # the launcher (WP6) matches the nonce and client id of a process it started.
+    # M90 §7.3 (P3): a browser host's claimed role is granted only with the
+    # launch nonce of a process core started and that still runs (pid + start
+    # time; ``browser_nonce``), and only the role recorded for it.  Anything
+    # else is a plain person browser.  The nonce is valid for that process's
+    # whole life: every reconnect, host restart and core restart.
+    conn.browser_profile_key = None
     if params.clientKind == "browser":
-        conn.host_role_requested = getattr(params, "hostRole", None) or "person"
-        conn.launch_nonce = getattr(params, "launchNonce", None)
+        claimed = getattr(params, "hostRole", None) or "person"
+        nonce = getattr(params, "launchNonce", None)
+        conn.host_role_requested = claimed
+        conn.launch_nonce = nonce
         conn.host_role = "person"
+        if claimed != "person" and nonce:
+            from snowpea_core import browser_nonce
+
+            try:
+                granted = browser_nonce.verify(core.paths.home, nonce, client_id=params.clientId)
+            except Exception:  # noqa: BLE001 - a broken record grants nothing
+                log.warning("could not check a browser launch nonce", exc_info=True)
+                granted = None
+            if granted is not None and granted.role == claimed:
+                conn.host_role = granted.role
+                conn.browser_profile_key = granted.profile_key
+            else:
+                log.info("browser host %s claimed role %s without a valid launch nonce",
+                         params.clientId, claimed)
     else:
         conn.host_role_requested = None
         conn.launch_nonce = None

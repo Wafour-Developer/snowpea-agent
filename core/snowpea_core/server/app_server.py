@@ -1332,6 +1332,9 @@ class Daemon:
             from snowpea_core import browser_module
 
             browser_module.service_of(core).at_start()
+            from snowpea_core import browser_nonce
+
+            browser_nonce.prune(core.paths.home)  # records of processes that are gone
         except Exception:  # noqa: BLE001 - the module never keeps the daemon from starting
             log.warning("browser module start check failed", exc_info=True)
         # 1.75.0: ask the vendors about stored keys nobody has checked, in the

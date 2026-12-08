@@ -114,6 +114,12 @@ CONTROL: tuple[ControlEntry, ...] = (
     ControlEntry("update-helper.ps1", "write", "the update helper script"),
     ControlEntry("gateway-chats.json", "write", "who may talk to snowpea from a messenger"),
     ControlEntry("external", "write", "external CLI sessions' state"),
+    # M90 §7.3: which running browser process may act as the Jarvis or agents
+    # browser.  It holds only SHA-256 digests of the launch nonces (reading it
+    # gives no nonce), but a call that wrote it could hand a process a role.
+    ControlEntry("browser/launch-nonces.json", "write", "the browser launch records"),
+    ControlEntry("browser/.launch-nonces.json*", "write", "the browser launch records "
+                 "(being written)", names=(".launch-nonces.json",)),
     ControlEntry("logs/approvals.jsonl", "write", "the approval log"),
     ControlEntry("logs/security.jsonl", "write", "the security log"),
     # M37: the terminals' holder sockets and meta files carry the tokens that

@@ -1,0 +1,289 @@
+"""Launch nonces for the browser processes core starts (M90 §7.3, browser B2).
+
+Core starts a browser process (the ``jarvis`` instance, or one ``agents``
+process per profile key) with a fresh random nonce in its environment
+(``SNOWPEA_LAUNCH_NONCE``, never on the command line).  Its host echoes the
+nonce in ``system.hello {hostRole, launchNonce}`` on every connect: after a
+reconnect, after a host restart inside the same browser process, and after a
+core restart.  So a nonce is valid for the whole life of that one process, not
+once:
+
+- It is 256 random bits (:func:`new_nonce`).
+- Core records it in ``$SNOWPEA_HOME/browser/launch-nonces.json`` (0600; a
+  control file agents may neither read nor write, ``security/control_plane``)
+  as its SHA-256 only, with the role, the profile key, the client id and the
+  launched process's pid and start time.  The record survives a core restart.
+- It is valid only while that exact process (pid AND start time) lives.  Core
+  revokes it when it stops the process (:func:`revoke`); a record whose
+  process is gone (or whose pid now belongs to another process) is dropped
+  when it is next looked at.
+- Comparison is in constant time (:func:`hmac.compare_digest` over digests,
+  every record compared).
+- The nonce is never logged and never put in an event or a result.
+- A hello with a valid nonce gets exactly the recorded role (and profile key);
+  anything else gets no role: the connection stays a plain person browser.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger("snowpea.browser_nonce")
+
+FILE_NAME = "launch-nonces.json"
+ROLES = ("jarvis", "agents")
+MAX_RECORDS = 64
+NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+
+_LOCK = threading.Lock()
+
+
+def nonce_file(home: Path) -> Path:
+    return Path(home) / "browser" / FILE_NAME
+
+
+def new_nonce() -> str:
+    """32 random bytes, url-safe (43 characters; fits ``HelloParams.launchNonce``)."""
+    return secrets.token_urlsafe(32)
+
+
+def _digest(nonce: str) -> str:
+    return hashlib.sha256(nonce.encode("utf-8")).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# process identity: pid + start time
+# ---------------------------------------------------------------------------
+
+
+def _linux_start(pid: int) -> str | None:
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    # The command name is in parentheses and may hold spaces: split after it.
+    tail = raw[raw.rfind(")") + 2:].split()
+    # Field 22 (starttime) is index 19 after the state field (field 3).
+    return tail[19] if len(tail) > 19 else None
+
+
+def _mac_start(pid: int) -> str | None:  # pragma: no cover - macOS
+    try:
+        done = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True,
+                              text=True, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    text = done.stdout.strip()
+    return text or None
+
+
+def _windows_start(pid: int) -> str | None:  # pragma: no cover - Windows
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not kernel32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+            return None
+        code = wintypes.DWORD()
+        if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != 259:
+            return None  # exited (259 = STILL_ACTIVE)
+        created = times[0]
+        return str((created.dwHighDateTime << 32) | created.dwLowDateTime)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def process_start(pid: int) -> str | None:
+    """An opaque start-time token of a live ``pid`` (``None``: not running).
+
+    pid + start time names one process: a pid reused by another process has
+    another start time.
+    """
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    if sys.platform.startswith("linux"):
+        return _linux_start(pid)
+    if sys.platform == "darwin":
+        return _mac_start(pid)
+    if sys.platform == "win32":
+        return _windows_start(pid)
+    return None
+
+
+# ---------------------------------------------------------------------------
+# the record file
+# ---------------------------------------------------------------------------
+
+
+def _read(home: Path) -> dict[str, dict[str, Any]]:
+    path = nonce_file(home)
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return {}
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 256 * 1024:
+        log.warning("ignoring %s: not a regular file or too large", path)
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        log.warning("ignoring an unreadable %s", path)
+        return {}
+    found = data.get("nonces") if isinstance(data, dict) else None
+    if not isinstance(found, dict):
+        return {}
+    return {k: v for k, v in found.items()
+            if isinstance(k, str) and re.fullmatch(r"[0-9a-f]{64}", k) and isinstance(v, dict)}
+
+
+def _write(home: Path, records: dict[str, dict[str, Any]]) -> None:
+    path = nonce_file(home)
+    folder = path.parent
+    with contextlib.suppress(FileNotFoundError):
+        if stat.S_ISLNK(os.lstat(folder).st_mode):
+            raise OSError(f"{folder} is a symbolic link")
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = folder / f".{FILE_NAME}.{uuid.uuid4().hex}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump({"nonces": records}, handle, indent=2, sort_keys=True)
+    os.replace(tmp, path)
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o600)
+
+
+@dataclass(frozen=True)
+class LaunchRecord:
+    """What a valid nonce grants: exactly this, nothing more."""
+
+    role: str
+    profile_key: str | None
+    client_id: str | None
+    pid: int
+
+
+def record(home: Path, nonce: str, *, role: str, pid: int, client_id: str | None = None,
+           profile_key: str | None = None,
+           start_of: Callable[[int], str | None] = process_start) -> None:
+    """Remember ``nonce`` for the process ``pid`` core just launched with it."""
+    if role not in ROLES:
+        raise ValueError(f"unknown host role {role!r}")
+    if not NONCE_RE.match(nonce or ""):
+        raise ValueError("not a launch nonce")
+    started = start_of(pid)
+    if started is None:
+        raise ValueError(f"process {pid} is not running")
+    with _LOCK:
+        records = _prune(_read(home), start_of)
+        records[_digest(nonce)] = {
+            "role": role, "profileKey": profile_key, "clientId": client_id,
+            "pid": pid, "start": started, "at": int(time.time()),
+        }
+        if len(records) > MAX_RECORDS:
+            for key in sorted(records, key=lambda k: records[k].get("at", 0))[:-MAX_RECORDS]:
+                records.pop(key, None)
+        _write(home, records)
+
+
+def _prune(records: dict[str, dict[str, Any]],
+           start_of: Callable[[int], str | None]) -> dict[str, dict[str, Any]]:
+    """Only the records whose exact process (pid + start time) still runs."""
+    alive: dict[str, dict[str, Any]] = {}
+    for key, rec in records.items():
+        pid = rec.get("pid")
+        if isinstance(pid, int) and start_of(pid) == rec.get("start") and rec.get("start"):
+            alive[key] = rec
+    return alive
+
+
+def verify(home: Path, nonce: str | None, *, client_id: str | None = None,
+           start_of: Callable[[int], str | None] = process_start) -> LaunchRecord | None:
+    """The role a hello's nonce grants, or ``None`` (a plain host).
+
+    Valid while the launched process lives, for any number of connects.  Every
+    record is compared (constant time per comparison, no early exit).  A
+    record whose process is gone is dropped.
+    """
+    if not nonce or not isinstance(nonce, str) or not NONCE_RE.match(nonce):
+        return None
+    digest = _digest(nonce)
+    with _LOCK:
+        records = _read(home)
+        match: tuple[str, dict[str, Any]] | None = None
+        for key, rec in records.items():
+            if hmac.compare_digest(key, digest):
+                match = (key, rec)
+        if match is None:
+            return None
+        key, rec = match
+        pid = rec.get("pid")
+        if not isinstance(pid, int) or not rec.get("start") or start_of(pid) != rec["start"]:
+            records.pop(key, None)
+            with contextlib.suppress(OSError):
+                _write(home, _prune(records, start_of))
+            return None
+    if rec.get("role") not in ROLES:
+        return None
+    expected = rec.get("clientId")
+    if expected and client_id != expected:
+        return None
+    return LaunchRecord(role=str(rec["role"]), profile_key=rec.get("profileKey"),
+                        client_id=expected, pid=pid)
+
+
+def revoke(home: Path, *, nonce: str | None = None, pid: int | None = None) -> int:
+    """Forget a nonce (or every nonce of ``pid``): core stopped that process."""
+    with _LOCK:
+        records = _read(home)
+        digest = _digest(nonce) if nonce else None
+        kept = {k: v for k, v in records.items()
+                if not ((digest is not None and hmac.compare_digest(k, digest))
+                        or (pid is not None and v.get("pid") == pid))}
+        removed = len(records) - len(kept)
+        if removed:
+            _write(home, kept)
+    return removed
+
+
+def prune(home: Path, start_of: Callable[[int], str | None] = process_start) -> int:
+    """Drop the records of processes that are gone (daemon start, periodic)."""
+    with _LOCK:
+        records = _read(home)
+        kept = _prune(records, start_of)
+        if len(kept) != len(records):
+            _write(home, kept)
+        return len(records) - len(kept)
+
+
+__all__ = [
+    "LaunchRecord",
+    "new_nonce",
+    "nonce_file",
+    "process_start",
+    "prune",
+    "record",
+    "revoke",
+    "verify",
+]

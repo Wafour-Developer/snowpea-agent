@@ -412,10 +412,10 @@ class HelloParams(Payload):
             "M90 (P3): which browser instance a browser host is (§7.3). 'person' (the "
             "default when absent) is the person's own browser; 'jarvis' the headless "
             "instance core launched for Jarvis; 'agents' a per-session-key instance core "
-            "launched for agents. Core records the claim; a 'jarvis' or 'agents' claim is "
-            "honoured only from the process core launched with the matching launchNonce "
-            "(and client id), otherwise the connection stays a person browser. Ignored "
-            "for clients other than clientKind 'browser'."
+            "launched for agents. A 'jarvis' or 'agents' claim is granted only with the "
+            "launchNonce of a browser process core launched that still runs (and its client "
+            "id), and only the role core recorded for it; otherwise the connection stays a "
+            "person browser. Ignored for clients other than clientKind 'browser'."
         ),
     )
     launchNonce: str | None = Field(
@@ -424,8 +424,10 @@ class HelloParams(Payload):
         max_length=128,
         pattern=r"^[A-Za-z0-9_-]+$",
         description=(
-            "M90 (P3): the one-time nonce core put in SNOWPEA_LAUNCH_NONCE when it launched "
-            "this browser process, echoed back with hostRole. Never logged or returned."
+            "M90 (P3): the nonce core put in SNOWPEA_LAUNCH_NONCE when it launched this "
+            "browser process, echoed back with hostRole on every connect. Valid for that "
+            "process's whole life (reconnects, host restarts, core restarts) and revoked when "
+            "it stops. Never logged or returned."
         ),
     )
 
