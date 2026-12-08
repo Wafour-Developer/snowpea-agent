@@ -273,6 +273,10 @@ PERSON_METHODS: dict[str, bool] = {
     "jarvis.browser.status": False,
     "jarvis.browser.start": True,
     "jarvis.browser.stop": False,
+    # M90 §7.5 / §7.8.9: deleting a browser profile logs every site out: a local
+    # person only (never a remote web login, a browser or a connector).
+    "jarvis.browser.clearProfile": True,
+    "browser.profile.clear": True,
     # M90 §9 (WP8): a browser's human steps and their view are the person's (a
     # remote web login too: the view also needs the ticket and the tunnel unlock).
     "browser.login.list": False,

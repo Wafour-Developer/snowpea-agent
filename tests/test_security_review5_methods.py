@@ -181,6 +181,8 @@ TABLE: dict[str, tuple[str, ...]] = {
         "browser.module.apparmor",
         # M90 §7.2: starting Jarvis's browser runs an executable.
         "jarvis.browser.start",
+        # M90 §7.5 / §7.8.9: clearing a browser profile logs every site out.
+        "jarvis.browser.clearProfile", "browser.profile.clear",
         # M90 §9 (WP8): the browser's step and view notifications.  The dispatcher
         # lets them reach the handler only from a local connection and from a
         # browser core launched (CORE_HOST_ALLOWED, not a column here); the handler

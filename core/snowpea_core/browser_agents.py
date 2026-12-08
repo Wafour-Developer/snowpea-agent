@@ -969,6 +969,73 @@ class AgentBrowserService:
             _drop_pending(home, key)
             return done
 
+    async def clear_outcome(self, key: str) -> tuple[str, str | None]:
+        """``browser.profile.clear``: ``("cleared" | "busy" | "pending", reason)``.
+
+        ``busy``: a browser still holds the profile (its process did not stop,
+        or another process holds the lock); ``pending``: the delete failed for
+        another reason.  Both are kept in ``browser/pending-clears.json`` and
+        retried until they go.
+        """
+        try:
+            await self.clear_profile(key)
+        except BrowserUnavailable as exc:
+            if exc.code == "profile_busy":
+                return "busy", str(exc)
+            if key in _pending(Path(self.core.paths.home)):
+                return "pending", str(exc)
+            raise
+        return "cleared", None
+
+    async def clear_jarvis_profile(self) -> tuple[str, str | None]:
+        """``jarvis.browser.clearProfile`` (§7.5 "Reset Jarvis browser").
+
+        Stops the Jarvis instance first (its browser sessions end), closes the
+        Playwright fallback's persistent context, then deletes exactly
+        ``jarvis/browser/profile`` and ``jarvis/browser/chromium-profile``
+        (guarded, never through a link) and the record of its logins.  A
+        browser still holding either profile makes it ``busy``: kept and retried.
+        """
+        home = Path(self.core.paths.home)
+        parent = home / "jarvis" / "browser"
+        async with self._lock(("jarvis", None)):
+            inst = self.instances.get(("jarvis", None))
+            if inst is not None:
+                await self.stop_instance(inst, reason="profile_cleared")
+                if inst.alive or (inst.pid is not None and group_members(inst.pid)):
+                    _add_pending(home, JARVIS_PENDING)
+                    return "busy", "Jarvis's browser did not stop"
+            with contextlib.suppress(Exception):
+                from snowpea_core.tools import browser_providers
+
+                chromium = browser_providers.get("local_chromium")
+                close = getattr(chromium, "close_profile", None)
+                if close is not None:
+                    await close(chromium_profile_dir(home))
+            for name in JARVIS_PROFILE_NAMES:
+                holder = profile_lock_holder(parent / name)
+                if holder is not None:
+                    _add_pending(home, JARVIS_PENDING)
+                    return "busy", f"{holder} holds Jarvis's browser profile"
+            try:
+                for name in JARVIS_PROFILE_NAMES:
+                    await asyncio.to_thread(
+                        browser_module._guarded_rmtree, parent, name, JARVIS_PROFILE_RE)
+                logins = parent / "logins.json"
+                info = None
+                with contextlib.suppress(FileNotFoundError):
+                    info = os.lstat(logins)
+                if info is not None and stat.S_ISREG(info.st_mode):
+                    logins.unlink()
+            except browser_module.ModuleError as exc:
+                raise BrowserUnavailable("bad_path", str(exc)) from exc
+            except OSError as exc:
+                _add_pending(home, JARVIS_PENDING)
+                return "pending", f"could not delete Jarvis's browser profile: {exc}"
+            _drop_pending(home, JARVIS_PENDING)
+            self.reset_failed("jarvis")
+            return "cleared", None
+
     def _retry_clears_soon(self) -> None:
         with contextlib.suppress(RuntimeError):
             task = asyncio.get_running_loop().create_task(self.retry_clears())
@@ -978,6 +1045,14 @@ class AgentBrowserService:
         """Clears that could not finish (``browser/pending-clears.json``): again."""
         done: list[str] = []
         for key in _pending(Path(self.core.paths.home)):
+            if key == JARVIS_PENDING:
+                try:
+                    state, _reason = await self.clear_jarvis_profile()
+                except BrowserUnavailable:
+                    continue
+                if state == "cleared":
+                    done.append(key)
+                continue
             try:
                 await self.clear_profile(key)
             except BrowserUnavailable:
@@ -1143,6 +1218,11 @@ async def profile_key_for(core: Any, session: Any) -> str:
 # ---------------------------------------------------------------------------
 
 PENDING_FILE = "pending-clears.json"
+#: The pending-clear entry of Jarvis's profiles (not a profile key: it has an @).
+JARVIS_PENDING = "@jarvis"
+#: What ``jarvis.browser.clearProfile`` deletes under ``jarvis/browser``.
+JARVIS_PROFILE_NAMES = ("profile", "chromium-profile")
+JARVIS_PROFILE_RE = re.compile(r"^(profile|chromium-profile)$")
 
 
 def _pending_path(home: Path) -> Path:
@@ -1159,7 +1239,9 @@ def _pending(home: Path) -> list[str]:
     except (OSError, ValueError):
         return []
     keys = data.get("keys") if isinstance(data, dict) else None
-    return [k for k in keys if valid_key(k)] if isinstance(keys, list) else []
+    if not isinstance(keys, list):
+        return []
+    return [k for k in keys if valid_key(k) or k == JARVIS_PENDING]
 
 
 def _write_pending(home: Path, keys: list[str]) -> None:

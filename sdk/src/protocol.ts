@@ -1184,6 +1184,22 @@ export interface BrowserModuleUpdateResult {
   version?: string | null;
 }
 
+/** `browser.profile.clear` params. Clear a session's own browser profile (M90 §7.8.9, capability browserProfileClear): the profile of its key (the root session, or job-<id> for a routine run). The key's browser process is stopped first; the folder is deleted only once no process holds it (else busy, retried by core). A Jarvis worker's session is refused (use jarvis.browser.clearProfile). not_found for an unknown session. A local person only. */
+export interface BrowserProfileClearParams {
+  /** A session whose browser profile to clear (its root's; a routine's job). */
+  sessionId: string;
+}
+
+/** `browser.profile.clear` result. */
+export interface BrowserProfileClearResult {
+  /** The profile key: a root session id, job-<id>, or 'jarvis'. */
+  key: string;
+  /** Why busy or pending. */
+  reason?: string | null;
+  /** 'cleared': the profile folder is gone (or there was none). 'busy': a browser still holds it (its process did not stop, or another process holds the profile lock); 'pending': the delete failed. Both are kept and retried by core until the folder goes. */
+  state: "cleared" | "busy" | "pending";
+}
+
 /** `browser.view.ack` params. Acknowledge a frame of an open view (at most 2 are unacknowledged). */
 export interface BrowserViewAckParams {
   seq: number;
@@ -3479,6 +3495,19 @@ export interface JarvisBriefingSetResult {
   sections?: ("sessions" | "waiting" | "todos" | "mail" | "calendar")[];
   /** IANA zone the schedule is read in; null = the daemon's. */
   timezone?: string | null;
+}
+
+/** `jarvis.browser.clearProfile` params. Reset Jarvis's browser (M90 §7.5, capability browserProfileClear): stops it (its browser sessions end), then deletes exactly its profile, its Playwright fallback profile and the record of its logins: every site is logged out. key 'jarvis'. A local person only. */
+export type JarvisBrowserClearProfileParams = Record<string, unknown>;
+
+/** `jarvis.browser.clearProfile` result. */
+export interface JarvisBrowserClearProfileResult {
+  /** The profile key: a root session id, job-<id>, or 'jarvis'. */
+  key: string;
+  /** Why busy or pending. */
+  reason?: string | null;
+  /** 'cleared': the profile folder is gone (or there was none). 'busy': a browser still holds it (its process did not stop, or another process holds the profile lock); 'pending': the delete failed. Both are kept and retried by core until the folder goes. */
+  state: "cleared" | "busy" | "pending";
 }
 
 /** `jarvis.browser.start` params. Jarvis's headless browser (M90 §7.2): start it now (it also starts on demand). Clears a 'failed' state after two crashes. Fails with unavailable and the reason when no usable snowpea browser is installed. A local person only: it runs an executable. */
@@ -14754,6 +14783,7 @@ export interface MethodMap {
   "browser.module.status": { params: BrowserModuleStatusParams; result: BrowserModuleStatusResult };
   "browser.module.uninstall": { params: BrowserModuleUninstallParams; result: BrowserModuleUninstallResult };
   "browser.module.update": { params: BrowserModuleUpdateParams; result: BrowserModuleUpdateResult };
+  "browser.profile.clear": { params: BrowserProfileClearParams; result: BrowserProfileClearResult };
   "browser.view.ack": { params: BrowserViewAckParams; result: BrowserViewAckResult };
   "browser.view.close": { params: BrowserViewCloseParams; result: BrowserViewCloseResult };
   "browser.view.input": { params: BrowserViewInputParams; result: BrowserViewInputResult };
@@ -14819,6 +14849,7 @@ export interface MethodMap {
   "integration.uninstall": { params: IntegrationUninstallParams; result: IntegrationUninstallResult };
   "jarvis.briefing.get": { params: JarvisBriefingGetParams; result: JarvisBriefingGetResult };
   "jarvis.briefing.set": { params: JarvisBriefingSetParams; result: JarvisBriefingSetResult };
+  "jarvis.browser.clearProfile": { params: JarvisBrowserClearProfileParams; result: JarvisBrowserClearProfileResult };
   "jarvis.browser.start": { params: JarvisBrowserStartParams; result: JarvisBrowserStartResult };
   "jarvis.browser.status": { params: JarvisBrowserStatusParams; result: JarvisBrowserStatusResult };
   "jarvis.browser.stop": { params: JarvisBrowserStopParams; result: JarvisBrowserStopResult };
@@ -15064,6 +15095,7 @@ export type ClientMethod =
   | "browser.module.status"
   | "browser.module.uninstall"
   | "browser.module.update"
+  | "browser.profile.clear"
   | "browser.view.ack"
   | "browser.view.close"
   | "browser.view.input"
@@ -15122,6 +15154,7 @@ export type ClientMethod =
   | "integration.uninstall"
   | "jarvis.briefing.get"
   | "jarvis.briefing.set"
+  | "jarvis.browser.clearProfile"
   | "jarvis.browser.start"
   | "jarvis.browser.status"
   | "jarvis.browser.stop"

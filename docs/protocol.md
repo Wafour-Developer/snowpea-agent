@@ -49,6 +49,7 @@ Server capabilities advertised in the `system.hello` result:
 - `browserMemoryList`
 - `browserModule`
 - `browserPersonApprovals`
+- `browserProfileClear`
 - `browserProjectTrust`
 - `browserRemoteView`
 - `byteExactEdits`
@@ -218,6 +219,7 @@ Server capabilities advertised in the `system.hello` result:
 | [`browser.module.status`](#browsermodulestatus) | client → server | Headless browser module (M90 §16, capability browserModule): what core installed under $SNOWPEA_HOME/browser, whether this core may launch it, and the latest version from the last feed read (no network). People only; a remote web login may read it. |
 | [`browser.module.uninstall`](#browsermoduleuninstall) | client → server | Headless browser module (M90 §16): delete the version folders core recorded and its records. Profiles are kept. Refused while a module process runs (browser_module_busy): stop it first. A local person only. |
 | [`browser.module.update`](#browsermoduleupdate) | client → server | Headless browser module (M90 §16): update to the newest compatible module (check: report only; forCore: stage it for a core not running yet). While a module process runs, the switch waits (pending_restart_of_browser). Not installed: not_found. A local person only. |
+| [`browser.profile.clear`](#browserprofileclear) | client → server | Clear a session's own browser profile (M90 §7.8.9, capability browserProfileClear): the profile of its key (the root session, or job-<id> for a routine run). The key's browser process is stopped first; the folder is deleted only once no process holds it (else busy, retried by core). A Jarvis worker's session is refused (use jarvis.browser.clearProfile). not_found for an unknown session. A local person only. |
 | [`browser.view.ack`](#browserviewack) | client → server | Acknowledge a frame of an open view (at most 2 are unacknowledged). |
 | [`browser.view.close`](#browserviewclose) | client → server | Close an open view (the step stays open). |
 | [`browser.view.input`](#browserviewinput) | client → server | Pointer, wheel, key and text input for an open view, from the connection that opened it only. Relayed, never logged or stored. |
@@ -283,6 +285,7 @@ Server capabilities advertised in the `system.hello` result:
 | [`integration.uninstall`](#integrationuninstall) | client → server | Remove exactly what install added; human connection only (1.73.0). |
 | [`jarvis.briefing.get`](#jarvisbriefingget) | client → server | Jarvis mode (1.53.0, WP8): the periodic briefing's settings and next run. |
 | [`jarvis.briefing.set`](#jarvisbriefingset) | client → server | Jarvis mode (1.53.0, WP8): turn the periodic briefing on or off, or change it. A remote web login may only turn it off ({enabled: false}; anything else is jarvis_person_only, details {reason: local_only, what: 'briefing'}, 1.55.0). |
+| [`jarvis.browser.clearProfile`](#jarvisbrowserclearprofile) | client → server | Reset Jarvis's browser (M90 §7.5, capability browserProfileClear): stops it (its browser sessions end), then deletes exactly its profile, its Playwright fallback profile and the record of its logins: every site is logged out. key 'jarvis'. A local person only. |
 | [`jarvis.browser.start`](#jarvisbrowserstart) | client → server | Jarvis's headless browser (M90 §7.2): start it now (it also starts on demand). Clears a 'failed' state after two crashes. Fails with unavailable and the reason when no usable snowpea browser is installed. A local person only: it runs an executable. |
 | [`jarvis.browser.status`](#jarvisbrowserstatus) | client → server | Jarvis's headless browser (M90 §7.2, capability jarvisBrowser): whether it runs, what it runs on and why not. People only; a remote web login may read it. |
 | [`jarvis.browser.stop`](#jarvisbrowserstop) | client → server | Jarvis's headless browser (M90 §7.2): stop it (SIGTERM, then SIGKILL of its process group after 5 s). Its Jarvis browser sessions end. People only. |
@@ -1127,6 +1130,26 @@ Headless browser module (M90 §16): update to the newest compatible module (chec
 | `reason` | `string \| null` | no | Why nothing started or nothing is available. |
 | `started` | `boolean` | yes | A job runs; its browser.module.progress events follow. |
 | `version` | `string \| null` | no | The version the job installs. |
+
+### `browser.profile.clear`
+
+*Direction:* client → server
+
+Clear a session's own browser profile (M90 §7.8.9, capability browserProfileClear): the profile of its key (the root session, or job-<id> for a routine run). The key's browser process is stopped first; the folder is deleted only once no process holds it (else busy, retried by core). A Jarvis worker's session is refused (use jarvis.browser.clearProfile). not_found for an unknown session. A local person only.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `sessionId` | `string` | yes | A session whose browser profile to clear (its root's; a routine's job). |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `key` | `string` | yes | The profile key: a root session id, job-<id>, or 'jarvis'. |
+| `reason` | `string \| null` | no | Why busy or pending. |
+| `state` | `"cleared" \| "busy" \| "pending"` | yes | 'cleared': the profile folder is gone (or there was none). 'busy': a browser still holds it (its process did not stop, or another process holds the profile lock); 'pending': the delete failed. Both are kept and retried by core until the folder goes. |
 
 ### `browser.view.ack`
 
@@ -2469,6 +2492,24 @@ Jarvis mode (1.53.0, WP8): turn the periodic briefing on or off, or change it. A
 | `schedule` | `string` | no | Cron expression, daemon-local time. |
 | `sections` | `("sessions" \| "waiting" \| "todos" \| "mail" \| "calendar")[]` | no | What it covers; mail and calendar only count while a mail or calendar preset is connected. |
 | `timezone` | `string \| null` | no | IANA zone the schedule is read in; null = the daemon's. |
+
+### `jarvis.browser.clearProfile`
+
+*Direction:* client → server
+
+Reset Jarvis's browser (M90 §7.5, capability browserProfileClear): stops it (its browser sessions end), then deletes exactly its profile, its Playwright fallback profile and the record of its logins: every site is logged out. key 'jarvis'. A local person only.
+
+**Params**
+
+_No params (send `{}`)._
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `key` | `string` | yes | The profile key: a root session id, job-<id>, or 'jarvis'. |
+| `reason` | `string \| null` | no | Why busy or pending. |
+| `state` | `"cleared" \| "busy" \| "pending"` | yes | 'cleared': the profile folder is gone (or there was none). 'busy': a browser still holds it (its process did not stop, or another process holds the profile lock); 'pending': the delete failed. Both are kept and retried by core until the folder goes. |
 
 ### `jarvis.browser.start`
 

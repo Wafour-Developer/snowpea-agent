@@ -325,6 +325,20 @@ class LocalChromiumProvider:
         except Exception:  # noqa: BLE001 - a dead context is already closed
             pass
 
+    async def close_profile(self, folder: Any) -> None:
+        """Close every page on the persistent profile ``folder`` and its context
+        (before the folder is deleted: M90 ``jarvis.browser.clearProfile``)."""
+        key = str(folder)
+        for session_id in [s for s, f in list(self._profiles.items()) if str(f) == key]:
+            await self.close_session(session_id)
+        async with self._lock:
+            context = self._persistent.pop(key, None)
+        if context is not None:
+            try:
+                await context.close()
+            except Exception:  # noqa: BLE001 - a dead context is already closed
+                pass
+
     async def close(self) -> None:
         """Close every context and the browser itself."""
         for session_id in list(self._pages) + list(self._profiles):

@@ -13086,6 +13086,30 @@ class JarvisBrowserStatusResult(Payload):
     )
 
 
+class BrowserProfileClearParams(Payload):
+    sessionId: str = Field(
+        min_length=1, max_length=200,
+        description="A session whose browser profile to clear (its root's; a routine's job).",
+    )
+
+
+class BrowserProfileClearResult(Payload):
+    """browser.profile.clear / jarvis.browser.clearProfile (M90 §7.5, §7.8.9)."""
+
+    key: str = Field(
+        description="The profile key: a root session id, job-<id>, or 'jarvis'."
+    )
+    state: Literal["cleared", "busy", "pending"] = Field(
+        description=(
+            "'cleared': the profile folder is gone (or there was none). 'busy': a browser "
+            "still holds it (its process did not stop, or another process holds the "
+            "profile lock); 'pending': the delete failed. Both are kept and retried by core "
+            "until the folder goes."
+        )
+    )
+    reason: str | None = Field(default=None, description="Why busy or pending.")
+
+
 class JarvisBrowserStateNotification(Payload):
     """jarvis.browser.state: Jarvis's browser went up or down (person-only)."""
 
@@ -15292,6 +15316,30 @@ METHODS: dict[str, RpcMethod] = {
                 "process group after 5 s). Its Jarvis browser sessions end. People only."
             ),
         ),
+        _m(
+            "jarvis.browser.clearProfile",
+            Empty,
+            BrowserProfileClearResult,
+            (
+                "Reset Jarvis's browser (M90 §7.5, capability browserProfileClear): stops it "
+                "(its browser sessions end), then deletes exactly its profile, its Playwright "
+                "fallback profile and the record of its logins: every site is logged out. "
+                "key 'jarvis'. A local person only."
+            ),
+        ),
+        _m(
+            "browser.profile.clear",
+            BrowserProfileClearParams,
+            BrowserProfileClearResult,
+            (
+                "Clear a session's own browser profile (M90 §7.8.9, capability "
+                "browserProfileClear): the profile of its key (the root session, or job-<id> "
+                "for a routine run). The key's browser process is stopped first; the folder "
+                "is deleted only once no process holds it (else busy, retried by core). A "
+                "Jarvis worker's session is refused (use jarvis.browser.clearProfile). "
+                "not_found for an unknown session. A local person only."
+            ),
+        ),
         # M90 §9 (WP8, capability browserLoginHandoff): the person answers a human step.
         _m(
             "browser.login.list",
@@ -16151,6 +16199,9 @@ CAPABILITIES: list[str] = [
     # browser.provider 'snowpea', SessionSummary.agentBrowser, browser.agents.state,
     # settings browser.agents.* and browser.providerChosenBy.
     "agentBrowserDefault",
+    # M90 §7.5 / §7.8.9: browser.profile.clear {sessionId} and
+    # jarvis.browser.clearProfile (a local person's "clear" / "Reset Jarvis browser").
+    "browserProfileClear",
     # M90 §9 (WP8): the browser's human steps (host.human.needed/answer/ended/status,
     # browser reply §6) and tool.invoke humanStepTtlMs; HumanStepPending resumes the
     # session with session.continue semantics when the step resolves later.
@@ -16475,6 +16526,9 @@ IMPLEMENTED_METHODS: frozenset[str] = frozenset(
         "jarvis.browser.status",
         "jarvis.browser.start",
         "jarvis.browser.stop",
+        # M90 §7.5 / §7.8.9 (capability browserProfileClear)
+        "jarvis.browser.clearProfile",
+        "browser.profile.clear",
         # M90 §9 (capabilities hostHumanSteps, browserLoginHandoff, browserRemoteView)
         "browser.login.list",
         "browser.login.open",

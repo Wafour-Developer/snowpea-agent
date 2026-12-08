@@ -57,6 +57,7 @@ TABLE: dict[str, tuple[str, str, str, str]] = {
     "jarvis.browser.status": (P, P, R, R),  # M90 §7.2: a remote login reads and stops it
     "jarvis.browser.start": (P, R, R, R),  # it runs an executable: a local person only
     "jarvis.browser.stop": (P, P, R, R),
+    "jarvis.browser.clearProfile": (P, R, R, R),  # logs every site out: local person only
     "jarvis.delegation.list": (P, P, R, R),
     "jarvis.delegation.set": (P, R, R, R),  # security review 8, H8-2 (was P for remote)
     "jarvis.delegation.revoke": (P, P, P, P),  # an unknown id: not_found for anyone
@@ -177,6 +178,7 @@ async def _params(daemon: Daemon, ide: RpcClient, tmp_path: Path) -> dict[str, d
         "jarvis.escalations.list": {}, "jarvis.escalations.dismiss": {"all": True},
         "jarvis.ledger": {}, "jarvis.delegation.list": {}, "jarvis.proposal.list": {},
         "jarvis.browser.status": {}, "jarvis.browser.start": {}, "jarvis.browser.stop": {},
+        "jarvis.browser.clearProfile": {},
         "jarvis.onboarding.get": {}, "jarvis.onboarding.restart": {},
         "jarvis.onboarding.set": {"step": "notify", "state": "later"},
         "jarvis.delegation.set": {"scope": "session", "target": sid, "level": "staged",
