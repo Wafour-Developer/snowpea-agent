@@ -2079,10 +2079,9 @@ class GatewayRouter:
 
     async def _vault_inbound(self, binding: Binding, message: InboundMessage,
                              bound: bool) -> bool:
-        """M90 §9.6.3 (b) and §9.6.6 for one messenger message; True when consumed.
+        """M90 §9.6.3 (b) for one messenger message (never consumes it).
 
-        A one-time code the bound person sends while exactly one code request
-        is open answers it (and never reaches a model).  A labelled login is
+        A labelled login is
         replaced by ``vault_capture.MARK`` in ``message.text`` (what every later
         step reads), the model's note rides in ``metadata["vault_note"]``, the
         message is deleted where the platform lets a bot (Telegram) and the
@@ -2090,17 +2089,9 @@ class GatewayRouter:
         """
         if self.core is None:
             return False
-        from snowpea_core.jarvis import vault_capture, vault_login
+        from snowpea_core.jarvis import vault_capture
 
-        codes = vault_login.codes_of(self.core).list() if bound else []
-        code = vault_login.valid_code(message.text)
-        if codes and code is not None and any(c.isdigit() for c in code):
-            if len(codes) == 1 and vault_login.codes_of(self.core).answer(codes[0].id, code):
-                deleted = await self._delete_inbound(binding, message)
-                await self.send(binding, message.channel_id, (
-                    "🔐 Code received; it is used once for that login and not kept."
-                    + ("" if deleted else " You can delete your message above.")))
-                return True
+        del bound  # codes are never taken from a chat (WP8: browser.login.code only)
         if not vault_capture.enabled(self.core) or not vault_capture.scan(message.text):
             return False
         try:

@@ -24,8 +24,8 @@ from snowpea_core.jarvis.vault import VaultError, vault_of
 from snowpea_core.server import errors
 from snowpea_core.server.errors import RpcError
 from snowpea_core.server.protocol import (
-    JarvisVaultCodeResult,
     JarvisVaultCredentialResult,
+    JarvisVaultFillStepResult,
     JarvisVaultListResult,
     JarvisVaultUsesResult,
 )
@@ -43,7 +43,7 @@ HANDLED_METHODS: tuple[str, ...] = (
     "jarvis.vault.update",
     "jarvis.vault.revoke",
     "jarvis.vault.uses",
-    "jarvis.vault.code",
+    "jarvis.vault.fillStep",
 )
 
 
@@ -112,8 +112,6 @@ def _ledger(core: Core, action: str, row: dict[str, Any], conn: Any) -> None:
 async def vault_list_handler(
     _conn: RpcConnection, _params: Any, core: Core
 ) -> JarvisVaultListResult:
-    from snowpea_core.jarvis.vault_login import codes_of
-
     hook_events(core)
     vault = vault_of(core)
     try:
@@ -124,7 +122,6 @@ async def vault_list_handler(
     return JarvisVaultListResult.model_validate({
         "credentials": rows, "enabled": vault.enabled(), "keySource": status.source,
         "warning": status.warning,
-        "codeRequests": [r.wire() for r in codes_of(core).list()],
     })
 
 
@@ -133,15 +130,17 @@ async def vault_add_handler(conn: RpcConnection, params: Any, core: Core
     hook_events(core)
     if _remote(conn):
         await _remote_change(conn, core, params.reauth, "adding a login")
-        if params.allowSessions not in (False, None):
+        if params.allowSessions not in (False, None) or params.autoEmailCode:
             raise RpcError(errors.JARVIS_PERSON_ONLY,
-                           "letting project sessions use a login needs a local connection",
+                           "letting project sessions use a login, or automatic email codes, "
+                           "needs a local connection",
                            {"reason": "person_only", "kind": "remote_login"})
     try:
         row = vault_of(core).add(
             origins=params.origins, username=params.username, password=params.password,
             handle=params.handle, label=params.label, confirm_each_use=params.confirmEachUse,
             expires_at=params.expiresAt, allow_sessions=params.allowSessions,
+            email_code_from=params.emailCodeFrom, auto_email_code=params.autoEmailCode,
             by="remote" if _remote(conn) else "person")
     except VaultError as exc:
         raise _rpc(exc) from None
@@ -171,6 +170,8 @@ async def vault_update_handler(conn: RpcConnection, params: Any, core: Core
             confirm_each_use=params.confirmEachUse if "confirmEachUse" in fields else None,
             expires_at=params.expiresAt if "expiresAt" in fields else ...,
             allow_sessions=params.allowSessions if "allowSessions" in fields else ...,
+            email_code_from=params.emailCodeFrom if "emailCodeFrom" in fields else ...,
+            auto_email_code=params.autoEmailCode if "autoEmailCode" in fields else None,
             narrowing_only=_remote(conn))
     except VaultError as exc:
         raise _rpc(exc) from None
@@ -229,16 +230,30 @@ async def vault_uses_handler(
     return JarvisVaultUsesResult.model_validate({"uses": out})
 
 
-async def vault_code_handler(
-    _conn: RpcConnection, params: Any, core: Core
-) -> JarvisVaultCodeResult:
-    from snowpea_core.jarvis.vault_login import codes_of, valid_code
+async def vault_fill_step_handler(
+    conn: RpcConnection, params: Any, core: Core
+) -> JarvisVaultFillStepResult:
+    """A WP8 ``credential`` step answered from the secure form (the one path:
+    ``login_handoff.answer_credential``).  Never from chat; values never kept
+    unless the person ticked save."""
+    from snowpea_core.jarvis import login_handoff
+    from snowpea_core.jarvis.vault_login import fill_step
 
-    code = valid_code(params.code)
-    if code is None:
-        raise RpcError(errors.INVALID_PARAMS, "a code is 4-10 letters or digits",
-                       {"reason": "vault_bad_code"})
-    return JarvisVaultCodeResult(accepted=codes_of(core).answer(params.requestId, code))
+    hook_events(core)
+    if _remote(conn):
+        await _remote_change(conn, core, params.reauth, "giving a login")
+    try:
+        out = await fill_step(
+            core, params.stepId, ref=params.ref, username=params.username,
+            password=params.password, save=params.save, label=params.label,
+            by="remote" if _remote(conn) else "person")
+    except VaultError as exc:
+        raise _rpc(exc) from None
+    except login_handoff.StepError as exc:
+        raise RpcError(exc.code, str(exc), {"reason": exc.reason}) from None
+    if out.get("credential"):
+        _ledger(core, "added", out["credential"], conn)
+    return JarvisVaultFillStepResult.model_validate(out)
 
 
 def register_jarvis_vault_handlers(dispatcher: RpcDispatcher) -> RpcDispatcher:
@@ -248,7 +263,7 @@ def register_jarvis_vault_handlers(dispatcher: RpcDispatcher) -> RpcDispatcher:
     dispatcher.register("jarvis.vault.update", vault_update_handler)
     dispatcher.register("jarvis.vault.revoke", vault_revoke_handler)
     dispatcher.register("jarvis.vault.uses", vault_uses_handler)
-    dispatcher.register("jarvis.vault.code", vault_code_handler)
+    dispatcher.register("jarvis.vault.fillStep", vault_fill_step_handler)
     return dispatcher
 
 

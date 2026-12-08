@@ -151,14 +151,15 @@ def _person(kind: str = "tui", *, remote: bool = False, tunnel: bool = False,
 
 def test_contract_wire_gates_and_settings() -> None:
     assert "jarvisVault" in protocol.CAPABILITIES
-    methods = ("list", "add", "replace", "update", "revoke", "uses", "code")
+    methods = ("list", "add", "replace", "update", "revoke", "uses", "fillStep")
     for name in methods:
         method = f"jarvis.vault.{name}"
         assert method in protocol.METHODS and method in protocol.IMPLEMENTED_METHODS
         assert method in PERSON_METHODS
     assert PERSON_METHODS["jarvis.vault.replace"] is True
     assert PERSON_METHODS["jarvis.vault.add"] is False  # the handler applies V3
-    for event in ("jarvis.vault.changed", "jarvis.vault.codeRequested",
+    assert "jarvis.vault.code" not in protocol.METHODS  # codes: WP8 browser.login.code
+    for event in ("jarvis.vault.changed",
                   "jarvis.credential.used"):
         assert event in protocol.EVENTS
     for kind in ("credential_confirm", "credential_request"):

@@ -28,17 +28,23 @@ purpose: no ``send`` ask) and ``host.loginWall.check`` classifies the outcome.
 On Playwright Chromium (the fallback) the same checks run on core's own page
 (:class:`ChromiumDriver`).
 
-2FA (§9.6.6): ``step: "otp"`` opens a code request; the person types the code
-in a masked field (``jarvis.vault.code``) or replies to the messenger notice
-(intercepted before any model turn).  The code is filled once and never kept.
+2FA (§9.6.6, the seam with WP8): a site that asks for a one-time code, a
+CAPTCHA or a passkey is a **human step** the browser opens (``host.human.*``,
+:mod:`snowpea_core.jarvis.login_handoff`).  The person answers it there:
+``browser.login.code`` (WP8's secure field, never chat) or a saved / typed
+login through ``jarvis.vault.fillStep`` (:func:`fill_step`, which calls
+``login_handoff.answer_credential``).  Core keeps no code of its own.
+
+R4 email codes: :func:`email_code_policy` is WP8's
+``login_handoff.EMAIL_CODE_POLICY`` (wired by :func:`attach`): the sender
+domains of the active credentials for the step's origin whose person turned
+``autoEmailCode`` on, or ``None``.
 """
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import logging
-import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -49,9 +55,7 @@ from snowpea_core.tools.registry import Tool, ToolContext, ToolResult
 
 log = logging.getLogger("snowpea.jarvis.vault_login")
 
-STEPS = ("auto", "username", "password", "submit", "otp")
-#: How long a 2FA code request waits for the person (§9.6.6).
-CODE_TTL_SEC = 300.0
+STEPS = ("auto", "username", "password", "submit")
 #: The host's answer to one login call.
 HOST_CALL_TIMEOUT = 30.0
 OUTCOMES = ("ok", "wrong_password", "locked", "captcha", "otp_required", "unknown")
@@ -354,89 +358,86 @@ async def driver_for(ctx: ToolContext) -> HostDriver | ChromiumDriver:
 
 
 # ---------------------------------------------------------------------------
-# 2FA code requests
+# the seam with WP8 (login_handoff)
 # ---------------------------------------------------------------------------
 
 
-@dataclass
-class CodeRequest:
-    id: str
-    session_id: str
-    handle: str
-    origin: str
-    expires: float
-    future: asyncio.Future[str] = field(repr=False)
-
-    def wire(self) -> dict[str, Any]:
-        return {"requestId": self.id, "handle": self.handle, "origin": self.origin,
-                "sessionId": self.session_id,
-                "expiresAt": datetime.fromtimestamp(self.expires, UTC).isoformat()
-                .replace("+00:00", "Z")}
-
-
-class CodeRequests:
-    """Open 2FA code requests (memory only); a code answers one request once."""
-
-    def __init__(self) -> None:
-        self._open: dict[str, CodeRequest] = {}
-
-    def open(self, session_id: str, handle: str, origin: str,
-             ttl: float = CODE_TTL_SEC) -> CodeRequest:
-        request = CodeRequest(
-            id=f"code-{uuid.uuid4().hex[:12]}", session_id=session_id, handle=handle,
-            origin=origin, expires=time.time() + ttl,
-            future=asyncio.get_running_loop().create_future())
-        self._open[request.id] = request
-        return request
-
-    def list(self) -> list[CodeRequest]:
-        now = time.time()
-        for key in [k for k, r in self._open.items() if r.expires <= now or r.future.done()]:
-            self._open.pop(key, None)
-        return list(self._open.values())
-
-    def answer(self, request_id: str, code: str) -> bool:
-        request = self._open.pop(str(request_id), None)
-        if request is None or request.future.done() or request.expires <= time.time():
-            return False
-        request.future.set_result(code)
-        return True
-
-    def close(self, request_id: str) -> None:
-        request = self._open.pop(str(request_id), None)
-        if request is not None and not request.future.done():
-            request.future.cancel()
+def email_code_policy(core: Any, step: Any) -> set[str] | None:
+    """``login_handoff.EMAIL_CODE_POLICY`` (R4): sender domains, or ``None`` (off)."""
+    origin = normalize_origin(str(getattr(step, "origin", "") or ""))
+    if origin is None:
+        return None
+    vault = vault_of(core)
+    if not vault.enabled() or not vault.index_path.exists():
+        return None
+    domains: set[str] = set()
+    for row in vault.list():
+        if row.get("state") != "active" or origin not in (row.get("origins") or []):
+            continue
+        if vault.usable(row) is not None or not row.get("autoEmailCode"):
+            continue
+        domains.update(str(d) for d in row.get("emailCodeFrom") or [])
+    return domains or None
 
 
-def codes_of(core: Any) -> CodeRequests:
-    found = getattr(core, "vault_codes", None)
-    if not isinstance(found, CodeRequests):
-        found = CodeRequests()
-        core.vault_codes = found
-    return found
+async def fill_step(core: Any, step_id: str, *, ref: str | None = None,
+                    username: str | None = None, password: str | None = None,
+                    save: bool = False, label: str | None = None,
+                    by: str = "person") -> dict[str, Any]:
+    """Answer a WP8 ``credential`` step from the person's secure form (§9.6.4 cond. 6).
 
+    ``ref``: a saved login (id or handle) whose origins include the step's
+    origin exactly; its values are revealed here and passed once.  Otherwise the
+    typed ``username``/``password``; with ``save`` they are first stored in the
+    vault for the step's exact origin.  Returns ``{"step": ..., "credential"?}``.
+    """
+    from snowpea_core.jarvis import login_handoff
 
-def valid_code(text: Any) -> str | None:
-    """A one-time code as a person types it: 4-10 letters/digits (spaces dropped)."""
-    code = "".join(str(text or "").split())
-    if 4 <= len(code) <= 10 and code.isascii() and code.isalnum():
-        return code
-    return None
-
-
-async def _notify_code(core: Any, request: CodeRequest) -> None:
-    with contextlib.suppress(Exception):
-        await core.hub.notify("jarvis.vault.codeRequested", request.wire())
-    bridge = getattr(getattr(core, "gateway", None), "jarvis", None)
-    if bridge is None:
-        return
-    host = request.origin.split("//", 1)[-1]
-    text = (f"🔐 {host} sent a one-time code for Jarvis's login ({request.handle}). Reply "
-            "with just the code here, or type it in Settings › Jarvis › Logins on the "
-            "desktop or web. It is used once and never kept.")
-    with contextlib.suppress(Exception):
-        for binding, channel in await bridge._private_targets():
-            await bridge.router.send(binding, channel, text)
+    store = login_handoff.store_of(core)
+    step = store.get(step_id)  # StepError when unknown
+    origin = normalize_origin(str(step.origin or ""))
+    vault = vault_of(core)
+    saved: dict[str, Any] | None = None
+    if ref:
+        row = vault.find(ref)
+        if row is None:
+            raise VaultError("vault_not_found", f"no credential {ref!r}")
+        if origin is None or origin not in (row.get("origins") or []):
+            raise VaultError("credential_origin_mismatch", (
+                f"{row['handle']} is for {', '.join(row.get('origins') or [])}, not "
+                f"{step.origin}; nothing was filled"))
+        why = vault.usable(row)
+        if why:
+            raise VaultError("credential_not_allowed", why)
+        user, secret = vault.reveal(row["id"])
+        values = {"username": user, "password": secret}
+        del user, secret
+        handle = row["handle"]
+    else:
+        if not password:
+            raise VaultError("vault_bad_value", "password is required")
+        values = {"password": str(password)}
+        if username:
+            values["username"] = str(username)
+        if save:
+            if origin is None:
+                raise VaultError("vault_bad_origin", (
+                    f"the step's page {step.origin} is not an https origin; not saved"))
+            if not username:
+                raise VaultError("vault_bad_value", "username is required to save")
+            saved = vault.add(origins=[origin], username=username, password=password,
+                              label=label, by=by)
+        handle = saved["handle"] if saved else None
+    try:
+        answer = await login_handoff.answer_credential(core, step_id, values)
+    finally:
+        values.clear()
+    if handle is not None:
+        row = vault.find(handle)
+        if row is not None:
+            vault.touch(row["id"])
+            await _used(core, row, origin, "step", step.session_id, "answered")
+    return {"step": answer, **({"credential": saved} if saved else {})}
 
 
 # ---------------------------------------------------------------------------
@@ -623,8 +624,9 @@ async def _submit_and_check(run: _Run, facts: dict[str, Any], origin: str, fill_
             "blocked and the person was told; do not retry on any site"))
     if outcome == "otp_required":
         return ToolResult(ok=True, output=(
-            f"{done}; {origin} asks for a one-time code: call browser_login "
-            f'{{credential: "{handle}", step: "otp"}} and the person is asked for it'),
+            f"{done}; {origin} asks for a one-time code. That is the person's step: the "
+            "browser shows it to them (login hand-off) and fills the code they enter; wait "
+            "for it, never ask for the code in chat"),
             meta={"outcome": outcome})
     if outcome == "captcha":
         return _fail("captcha", (
@@ -633,30 +635,6 @@ async def _submit_and_check(run: _Run, facts: dict[str, Any], origin: str, fill_
     return ToolResult(ok=True, output=(
         f"{done}; the login form was submitted but the outcome is unclear: take a snapshot"),
         meta={"outcome": outcome})
-
-
-async def _otp(run: _Run, facts: dict[str, Any]) -> ToolResult:
-    core, session = run.ctx.core, run.ctx.session
-    origin = page_origin(facts, list(run.row.get("origins") or []))
-    pick_field(facts, list(run.row.get("origins") or []), "otp")  # refuse before asking
-    codes = codes_of(core)
-    request = codes.open(session.id, run.row["handle"], origin)
-    await _notify_code(core, request)
-    try:
-        code = await asyncio.wait_for(asyncio.shield(request.future), CODE_TTL_SEC)
-    except asyncio.CancelledError:
-        codes.close(request.id)  # the turn was interrupted: the request closes with it
-        raise
-    except TimeoutError:
-        codes.close(request.id)
-        await _used(core, run.row, origin, "otp", session.id, "code_timeout")
-        return _fail("code_timeout", (
-            "the person did not give the one-time code within 5 minutes; hand the login over "
-            "or ask them"))
-    fresh = await run.driver.inspect(facts.get("targetId"))
-    target, fill_id = await _fill(run, fresh, "otp", code)
-    del code
-    return await _submit_and_check(run, fresh, target.origin, fill_id)
 
 
 async def browser_login(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
@@ -705,8 +683,6 @@ async def browser_login(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
                 core, session, row, origin,
                 f"Jarvis wants to log in to {origin} as {row.get('userHint')}"):
             return _fail("declined", "the person did not allow this use of the login")
-        if step == "otp":
-            return await _otp(run, facts)
         if step == "submit":
             pick_field(facts, list(row.get("origins") or []), "password")
             return await _submit_and_check(run, facts, origin, f"fill-{uuid.uuid4().hex[:8]}")
@@ -746,9 +722,9 @@ LOGIN_TOOL = Tool(
         "Log in on the page open now with a login the person saved for you, named by its "
         "handle (you never see the password). The server checks the page is exactly that "
         "login's site and fills it in the browser; step 'auto' fills username and password "
-        "and submits, or use 'username' / 'password' / 'submit' for multi-page logins and "
-        "'otp' when the site asks for a one-time code (the person is asked for it). Never "
-        "type a password or code yourself."),
+        "and submits, or use 'username' / 'password' / 'submit' for multi-page logins. A "
+        "one-time code, CAPTCHA or passkey is the person's step (the login hand-off). "
+        "Never type a password or code yourself."),
     input_schema={
         "type": "object",
         "properties": {
@@ -770,7 +746,11 @@ def install(session: Any) -> None:
 
 
 def attach(core: Any) -> None:
-    """Project sessions a credential allows get ``browser_login`` (§7.8.5)."""
+    """Project sessions a credential allows get ``browser_login`` (§7.8.5); the
+    R4 email-code policy hook of WP8 (``login_handoff.EMAIL_CODE_POLICY``)."""
+    from snowpea_core.jarvis import login_handoff
+
+    login_handoff.EMAIL_CODE_POLICY = email_code_policy
     sessions = getattr(core, "sessions", None)
     hooks = getattr(sessions, "created_hooks", None)
     if hooks is None or any(getattr(h, "_vault_hook", False) for h in hooks):
@@ -797,14 +777,13 @@ def attach(core: Any) -> None:
 __all__ = [
     "LOGIN_TOOL",
     "ChromiumDriver",
-    "CodeRequests",
     "HostDriver",
     "LoginRefused",
     "allowance_refusal",
     "attach",
     "browser_login",
-    "codes_of",
+    "email_code_policy",
+    "fill_step",
     "install",
     "pick_field",
-    "valid_code",
 ]

@@ -446,7 +446,7 @@ SECRET_PARAMS: frozenset[str] = frozenset(
 #: which could hold a param) and answered without it.
 NO_LOG_METHODS: frozenset[str] = frozenset({
     "jarvis.vault.add", "jarvis.vault.replace", "jarvis.vault.update",
-    "jarvis.vault.revoke", "jarvis.vault.code",
+    "jarvis.vault.revoke", "jarvis.vault.fillStep",
 })
 
 

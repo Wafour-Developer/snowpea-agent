@@ -969,7 +969,7 @@ REMOTE_LOGIN_ALLOWED: frozenset[str] = REMOTE_LOGIN_METHODS | frozenset({
     # M90 §9.6.7 (V3): the vault from a remote web login: read, add and revoke with
     # reauth and the tunnel unlock, narrowing updates, 2FA codes (never replace).
     "jarvis.vault.list", "jarvis.vault.add", "jarvis.vault.update", "jarvis.vault.revoke",
-    "jarvis.vault.uses", "jarvis.vault.code",
+    "jarvis.vault.uses", "jarvis.vault.fillStep",
     # external CLIs (the external manager's own trust and ownership rules apply)
     "external.clis", "external.list", "external.get", "external.read", "external.open",
     "external.send", "external.setMode", "external.interrupt", "external.create",

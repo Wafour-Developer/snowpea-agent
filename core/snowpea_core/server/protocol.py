@@ -13490,19 +13490,17 @@ class JarvisCredential(Payload):
             "project roots. Each session still asks the person once."
         ),
     )
+    emailCodeFrom: list[str] = Field(
+        default_factory=list,
+        description="R4: sender domains whose mail may answer this login's code steps.",
+    )
+    autoEmailCode: bool = Field(
+        default=False,
+        description="R4 opt-in: the mail worker answers code steps from emailCodeFrom senders.",
+    )
     createdAt: str | None = Field(default=None)
     lastUsedAt: str | None = Field(default=None)
     failures: int = Field(default=0, description="Wrong passwords in the last 24 h.")
-
-
-class JarvisVaultCodeRequest(Payload):
-    """An open 2FA code request (§9.6.6): the site sent the person a one-time code."""
-
-    requestId: str
-    handle: str
-    origin: str
-    sessionId: str
-    expiresAt: str
 
 
 class JarvisVaultListResult(Payload):
@@ -13515,7 +13513,6 @@ class JarvisVaultListResult(Payload):
     warning: str | None = Field(
         default=None, description="Shown in Settings when the key is a file (V1)."
     )
-    codeRequests: list[JarvisVaultCodeRequest] = Field(default_factory=list)
 
 
 class JarvisVaultAddParams(Payload):
@@ -13536,6 +13533,8 @@ class JarvisVaultAddParams(Payload):
             "the tunnel; only with jarvis.vault.remoteAdd."
         ),
     )
+    emailCodeFrom: list[str] = Field(default_factory=list)
+    autoEmailCode: bool = False
 
 
 class JarvisVaultReplaceParams(Payload):
@@ -13554,6 +13553,8 @@ class JarvisVaultUpdateParams(Payload):
     allowSessions: bool | Literal["all"] | list[str] | None = Field(
         default=None, description="A local person only, unless narrowing to false."
     )
+    emailCodeFrom: list[str] | None = None
+    autoEmailCode: bool | None = None
 
 
 class JarvisVaultRevokeParams(Payload):
@@ -13588,13 +13589,28 @@ class JarvisVaultUsesResult(Payload):
     uses: list[JarvisVaultUse] = Field(default_factory=list)
 
 
-class JarvisVaultCodeParams(Payload):
-    requestId: str
-    code: str = Field(description="The one-time code (4-10 letters/digits); used once.")
+class JarvisVaultFillStepParams(Payload):
+    """jarvis.vault.fillStep: answer a WP8 'credential' step from the secure form."""
+
+    stepId: str = Field(description="The step (browser.login.list id) that asks for a login.")
+    ref: str | None = Field(
+        default=None,
+        description="A saved login (id or handle) whose origins include the step's origin.",
+    )
+    username: str | None = Field(default=None, description="Typed: never logged or kept.")
+    password: str | None = Field(default=None, description="Typed: never logged or kept.")
+    save: bool = Field(
+        default=False, description="Also save the typed login in the vault for the step's origin."
+    )
+    label: str | None = None
+    reauth: str | None = Field(default=None, description="A remote web login (V3).")
 
 
-class JarvisVaultCodeResult(Payload):
-    accepted: bool
+class JarvisVaultFillStepResult(Payload):
+    step: dict[str, Any] = Field(description="The step's state after the answer (no values).")
+    credential: JarvisCredential | None = Field(
+        default=None, description="The saved login, with save."
+    )
 
 
 class JarvisVaultChangedNotification(Payload):
@@ -15708,12 +15724,14 @@ METHODS: dict[str, RpcMethod] = {
             "A login's recent uses from the Jarvis ledger (handle and origin only).",
         ),
         _m(
-            "jarvis.vault.code",
-            JarvisVaultCodeParams,
-            JarvisVaultCodeResult,
+            "jarvis.vault.fillStep",
+            JarvisVaultFillStepParams,
+            JarvisVaultFillStepResult,
             (
-                "Answer a 2FA code request (§9.6.6): the code is filled once on the request's "
-                "origin and never kept. People only."
+                "Answer a login step of the browser (WP8 'credential' step) from the secure form: "
+                "a saved login for the step's exact origin (ref), or a typed one, optionally "
+                "saved. Goes through login_handoff.answer_credential; values are never logged "
+                "or returned. A remote web login needs reauth and the tunnel unlock (V3)."
             ),
         ),
         _m(
@@ -16123,7 +16141,6 @@ EVENTS: dict[str, type[BaseModel]] = {
     "browser.view.ended": BrowserViewEndedNotification,
     # M90 §9.6 (jarvisVault): person-only (jarvis.*); never a value.
     "jarvis.vault.changed": JarvisVaultChangedNotification,
-    "jarvis.vault.codeRequested": JarvisVaultCodeRequest,
     "jarvis.credential.used": JarvisCredentialUsedNotification,
 }
 
@@ -16441,7 +16458,7 @@ CAPABILITIES: list[str] = [
     # host.view.*; settings jarvis.browser.remoteView.
     "browserRemoteView",
     # M90 §9.6 (WP25, WP26): the Jarvis vault: jarvis.vault.*, jarvis.vault.changed,
-    # jarvis.vault.codeRequested, jarvis.credential.used, proposals credential_confirm /
+    # jarvis.credential.used, jarvis.vault.fillStep, proposals credential_confirm /
     # credential_request, settings jarvis.vault.*, the browser_login worker tool and
     # session_create credentials.
     "jarvisVault",
@@ -16783,7 +16800,7 @@ IMPLEMENTED_METHODS: frozenset[str] = frozenset(
         "jarvis.vault.update",
         "jarvis.vault.revoke",
         "jarvis.vault.uses",
-        "jarvis.vault.code",
+        "jarvis.vault.fillStep",
     }
 )
 

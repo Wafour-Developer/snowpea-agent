@@ -297,7 +297,7 @@ PERSON_METHODS: dict[str, bool] = {
     "jarvis.vault.update": False,
     "jarvis.vault.revoke": False,
     "jarvis.vault.uses": False,
-    "jarvis.vault.code": False,
+    "jarvis.vault.fillStep": False,
     # M90 §3: people read Jarvis's proposal history (a remote web login too).
     "jarvis.proposal.list": False,
     # M90 §2: Jarvis's setup steps are the person's (a remote web login too).

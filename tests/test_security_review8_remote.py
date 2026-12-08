@@ -211,7 +211,7 @@ JARVIS_ROWS: dict[str, str] = {
     "jarvis.vault.list": "yynnnnn", "jarvis.vault.add": "yynnnnn",
     "jarvis.vault.replace": "ynnnnnn", "jarvis.vault.update": "yynnnnn",
     "jarvis.vault.revoke": "yynnnnn", "jarvis.vault.uses": "yynnnnn",
-    "jarvis.vault.code": "yynnnnn",
+    "jarvis.vault.fillStep": "yynnnnn",
     "jarvis.briefing.set": "yynnnnn",  # a remote login: only {enabled: false}
     "jarvis.delegation.set": "ynnnnnn",  # review 8, H8-2 (was yynnnn)
     "jarvis.delegation.revoke": "yyyyyyn",  # only takes authority away

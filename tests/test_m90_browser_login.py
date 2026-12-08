@@ -25,9 +25,10 @@ from _support import connect, make_daemon
 from test_m90_agent_browser import fake_log, set_mode, write_fake, write_locator
 
 from snowpea_core import browser_agents
-from snowpea_core.jarvis import vault, vault_login
+from snowpea_core.jarvis import login_handoff, vault, vault_login
 from snowpea_core.jarvis.ports import TASK_WORKER_SURFACE
 from snowpea_core.jarvis.vault_login import LoginRefused, pick_field
+from snowpea_core.server.errors import RpcError
 from snowpea_core.tools.registry import ToolContext
 
 SENTINEL = "Lgn-Sntl-91c2e8?Z"
@@ -319,37 +320,166 @@ async def test_rate_limits_hold_across_tasks(daemon: Any, tmp_path: Path) -> Non
     assert "10 minutes" in again.error
 
 
-async def test_a_2fa_code_is_asked_from_the_person_and_used_once(
-        daemon: Any, tmp_path: Path, http: aiohttp.ClientSession) -> None:
+async def test_a_code_wall_is_the_person_s_step_not_a_core_code_request(
+        daemon: Any, tmp_path: Path) -> None:
     bin_dir, _row = _setup(daemon, tmp_path)
     _login_mode(bin_dir, outcome="otp_required")
     worker = await _worker(daemon, tmp_path, "example")
     run = worker.session_tools["browser_login"].run
     first = await run(_ctx(daemon, worker), {"credential": "example"})
-    assert first.ok and 'step: "otp"' in first.output
-    page = facts(username=False, kind="otp", type_="text")
-    _login_mode(bin_dir, page, outcome="ok")
-    client = await connect(http, daemon)
-    task = asyncio.ensure_future(run(_ctx(daemon, worker, "c2"),
-                                     {"credential": "example", "step": "otp"}))
-    for _ in range(int(TIMEOUT / 0.02)):
-        listed = await client.ok("jarvis.vault.list")
-        if listed["codeRequests"]:
-            break
-        await asyncio.sleep(0.02)
-    [request] = listed["codeRequests"]
-    assert request["origin"] == ORIGIN and request["handle"] == "example"
-    assert (await client.ok("jarvis.vault.code", {"requestId": request["requestId"],
-                                                  "code": "482913"}))["accepted"] is True
-    result = await asyncio.wait_for(task, TIMEOUT)
-    assert result.ok, result.error
-    fills = [c["params"] for c in _host_calls(daemon) if c["method"] == "host.credential.fill"]
-    assert fills[-1]["kind"] == "otp" and fills[-1]["valueSha"] == sha("482913")
-    again = await client.ok("jarvis.vault.code", {"requestId": request["requestId"],
-                                                  "code": "482913"})
-    assert again["accepted"] is False
-    assert "482913" not in (daemon.core.paths.home / "jarvis" / "ledger.jsonl").read_text()
-    await client.stop()
+    assert first.ok and "person's step" in first.output and "never ask" in first.output
+    bad = await run(_ctx(daemon, worker, "c2"), {"credential": "example", "step": "otp"})
+    assert not bad.ok and bad.meta["code"] == "bad_step"
+    assert not hasattr(vault_login, "codes_of")  # one code path: WP8's browser.login.code
+
+
+# -- the seam with WP8: credential steps and R4 email codes ---------------------------
+
+
+class _StepHost:
+    """A core-launched host connection for WP8's step store (in process)."""
+
+    def __init__(self) -> None:
+        self.surface_id = "s-vault-step-host"
+        self.client_kind = "browser"
+        self.host_role = "jarvis"
+        self.closed = False
+        self.on_close: list[Any] = []
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def call(self, method: str, params: dict[str, Any], timeout: Any = None
+                   ) -> dict[str, Any]:
+        import copy
+
+        self.calls.append((method, copy.deepcopy(params)))  # WP8 clears its dicts after
+        return {"state": "resolved", "wall": {"present": False}}
+
+    async def notify(self, method: str, params: dict[str, Any]) -> None:
+        return None
+
+
+class _Hub:
+    async def notify(self, method: str, params: dict[str, Any]) -> None:
+        return None
+
+
+@pytest_asyncio.fixture
+async def steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    from snowpea_core.config.settings import Settings
+    from snowpea_core.jarvis.login_handoff import HandoffStore
+    from snowpea_core.tools.host_tools import HOST_TOOLS, _Host
+
+    monkeypatch.setattr(vault, "_keyring", lambda: None)
+    monkeypatch.setattr(login_handoff, "EMAIL_CODE_POLICY", None)
+    settings = Settings()
+    sessions = SimpleNamespace(get=lambda sid: SimpleNamespace(id=sid), on_close=[])
+    core = SimpleNamespace(settings=settings, hub=_Hub(), sessions=sessions,
+                           paths=SimpleNamespace(home=tmp_path / "home"),
+                           web_remote=SimpleNamespace(listening=False), tunnel=None)
+    store = HandoffStore(core)
+    core.login_handoffs = store
+    host = _StepHost()
+    HOST_TOOLS._hosts[host.surface_id] = _Host(conn=host, tools={})
+    store.check_host = lambda conn, session_id: "jarvis"  # type: ignore[method-assign]
+    try:
+        yield SimpleNamespace(core=core, store=store, host=host)
+    finally:
+        HOST_TOOLS._hosts.pop(host.surface_id, None)
+        store.detach()
+
+
+async def _step(steps: Any, **extra: Any) -> Any:
+    raw = {"stepId": "h1", "sessionId": "sess-1", "targetId": "t", "origin": ORIGIN,
+           "need": {"kind": "credential"}, "canView": False, **extra}
+    return await steps.store.needed(steps.host, raw)
+
+
+def _answers(steps: Any) -> list[dict[str, Any]]:
+    return [p["answer"] for m, p in steps.host.calls if m == "host.human.answer"]
+
+
+async def test_a_saved_login_answers_a_credential_step_for_its_exact_origin(steps: Any) -> None:
+    v = vault.vault_of(steps.core)
+    v.add(origins=[ORIGIN], username=USER, password=SENTINEL, handle="example")
+    v.add(origins=["https://other.test"], username="x", password=SENTINEL, handle="other")
+    step = await _step(steps)
+    with pytest.raises(vault.VaultError) as info:
+        await vault_login.fill_step(steps.core, step.id, ref="other")
+    assert info.value.code == "credential_origin_mismatch" and _answers(steps) == []
+    out = await vault_login.fill_step(steps.core, step.id, ref="example")
+    assert out["step"]["state"] == "resolved"
+    assert _answers(steps) == [{"type": "credential",
+                                "values": {"username": USER, "password": SENTINEL}}]
+    assert SENTINEL not in str(out)
+
+
+async def test_a_typed_login_answers_a_step_and_is_saved_only_when_asked(steps: Any) -> None:
+    from snowpea_core.server import jarvis_vault_handlers as h
+    from snowpea_core.server.protocol import JarvisVaultFillStepParams
+
+    person = SimpleNamespace(authenticated=True, closed=False, client_kind="tui",
+                             remote_login=False, client_version="0.3.0", client_id="tui-1",
+                             surface_id="tui-s", locale=None)
+    step = await _step(steps)
+    out = await h.vault_fill_step_handler(person, JarvisVaultFillStepParams(
+        stepId=step.id, username=USER, password=SENTINEL), steps.core)
+    assert out.credential is None and vault.vault_of(steps.core).list() == []
+    step = await _step(steps, stepId="h2")
+    out = await h.vault_fill_step_handler(person, JarvisVaultFillStepParams(
+        stepId=step.id, username=USER, password=SENTINEL, save=True), steps.core)
+    assert out.credential is not None and out.credential.origins == [ORIGIN]
+    assert vault.vault_of(steps.core).reveal(out.credential.id) == (USER, SENTINEL)
+    assert SENTINEL not in out.model_dump_json()
+    assert [a["values"]["password"] for a in _answers(steps)] == [SENTINEL, SENTINEL]
+    # A remote web login: reauth first (V3); nothing reaches the browser without it.
+    remote = SimpleNamespace(**{**vars(person), "client_kind": "web", "remote_login": True})
+    step = await _step(steps, stepId="h3")
+    with pytest.raises(RpcError):
+        await h.vault_fill_step_handler(remote, JarvisVaultFillStepParams(
+            stepId=step.id, username=USER, password=SENTINEL), steps.core)
+    assert len(_answers(steps)) == 2
+    # A code step is not a credential step: WP8 refuses, nothing is sent.
+    step = await _step(steps, stepId="h4", need={"kind": "otp"})
+    with pytest.raises(RpcError) as info:
+        await h.vault_fill_step_handler(person, JarvisVaultFillStepParams(
+            stepId=step.id, password=SENTINEL), steps.core)
+    assert info.value.data["reason"] == "not_credential"
+
+
+async def test_r4_email_codes_follow_the_credential_s_opt_in(steps: Any) -> None:
+    v = vault.vault_of(steps.core)
+    row = v.add(origins=[ORIGIN], username=USER, password=SENTINEL, handle="example",
+                email_code_from=["mail.example.test", "@Example.test"])
+    assert row["emailCodeFrom"] == ["mail.example.test", "example.test"]
+    assert row["autoEmailCode"] is False
+    vault_login.attach(SimpleNamespace(sessions=None))
+    assert login_handoff.EMAIL_CODE_POLICY is vault_login.email_code_policy
+    step = await _step(steps, need={"kind": "otp", "otpChannel": "email"})
+    with pytest.raises(login_handoff.StepError) as info:
+        await steps.store.answer_email_code(step.id, "123456", "no-reply@example.test", 9e12)
+    assert info.value.reason == "email_codes_off"  # not opted in
+    # A remote web login cannot turn it on; a local person can.
+    with pytest.raises(vault.VaultError):
+        v.update("example", auto_email_code=True, narrowing_only=True)
+    with pytest.raises(vault.VaultError):
+        v.update("example", email_code_from=["evil.test"], narrowing_only=True)
+    v.update("example", auto_email_code=True)
+    assert vault_login.email_code_policy(steps.core, step) == {"mail.example.test",
+                                                              "example.test"}
+    with pytest.raises(login_handoff.StepError) as info:
+        await steps.store.answer_email_code(step.id, "123456", "x@evil.test", 9e12)
+    assert info.value.reason == "sender"
+    out = await steps.store.answer_email_code(step.id, "123456", "no-reply@example.test",
+                                              step.opened_at + 1)
+    assert out["state"] == "resolved"
+    # Another origin's step gets nothing from this login; a suspect login neither.
+    other = await _step(steps, stepId="h9", origin="https://other.test",
+                        need={"kind": "otp", "otpChannel": "email"})
+    assert vault_login.email_code_policy(steps.core, other) is None
+    v.record_outcome("example", "locked")
+    assert vault_login.email_code_policy(steps.core, step) is None
+    with pytest.raises(vault.VaultError):
+        v.add(origins=[ORIGIN], username=USER, password=SENTINEL, auto_email_code=True)
 
 
 async def test_a_project_session_needs_allow_sessions_and_a_person_s_confirmation(

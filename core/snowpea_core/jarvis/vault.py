@@ -395,6 +395,8 @@ class Vault:
             "confirmEachUse": bool(row.get("confirmEachUse")),
             "expiresAt": row.get("expiresAt"), "state": row.get("state") or "active",
             "allowSessions": row.get("allowSessions", False),
+            "emailCodeFrom": list(row.get("emailCodeFrom") or []),
+            "autoEmailCode": bool(row.get("autoEmailCode")),
             "createdAt": row.get("createdAt"), "lastUsedAt": row.get("lastUsedAt"),
             "failures": len(row.get("failures") or []),
         }
@@ -473,6 +475,23 @@ class Vault:
             return sorted({str(Path(v).expanduser()) for v in value})
         raise VaultError("vault_bad_value", 'allowSessions is false, "all" or project roots')
 
+    @staticmethod
+    def check_email_domains(value: Any) -> list[str]:
+        """R4: sender domains whose mail may answer a code step (exact host names)."""
+        if value in (None, ""):
+            return []
+        if not isinstance(value, list) or len(value) > 10:
+            raise VaultError("vault_bad_value", "emailCodeFrom: at most 10 sender domains")
+        out: list[str] = []
+        for item in value:
+            host = _ascii_host(str(item or "").strip().lstrip("@"))
+            if host is None or "." not in host or host.startswith("["):
+                raise VaultError("vault_bad_value", (
+                    f"{str(item)[:80]!r} is not a sender domain (like github.com)"))
+            if host not in out:
+                out.append(host)
+        return out
+
     def _new_handle(self, rows: list[dict[str, Any]], origins: list[str],
                     wanted: Any) -> str:
         taken = {r.get("handle") for r in rows}
@@ -493,7 +512,8 @@ class Vault:
 
     def add(self, *, origins: Any, username: Any, password: Any, handle: Any = None,
             label: Any = None, confirm_each_use: bool = False, expires_at: Any = None,
-            allow_sessions: Any = False, by: str = "person") -> dict[str, Any]:
+            allow_sessions: Any = False, email_code_from: Any = None,
+            auto_email_code: bool = False, by: str = "person") -> dict[str, Any]:
         if not self.enabled():
             raise VaultError("vault_off", "the Jarvis vault is off (jarvis.vault.enabled)")
         bound = self.check_origins(origins)
@@ -501,6 +521,9 @@ class Vault:
         secret = self._check_value("password", password)
         expiry = self._check_expiry(expires_at)
         allow = self.check_allow_sessions(allow_sessions)
+        senders = self.check_email_domains(email_code_from)
+        if auto_email_code and not senders:
+            raise VaultError("vault_bad_value", "autoEmailCode needs emailCodeFrom domains")
         with self._lock:
             rows = self._rows()
             records = self._records()
@@ -513,7 +536,8 @@ class Vault:
                 "label": (str(label).strip()[:120] or None) if label else None,
                 "origins": bound, "userHint": mask_user(user), "purpose": "login",
                 "confirmEachUse": bool(confirm_each_use), "expiresAt": expiry,
-                "allowSessions": allow, "state": "active", "createdAt": now,
+                "allowSessions": allow, "emailCodeFrom": senders,
+                "autoEmailCode": bool(auto_email_code), "state": "active", "createdAt": now,
                 "lastUsedAt": None, "failures": [], "attempts": [], "by": by,
             }
             self._save_records(records)
@@ -542,6 +566,7 @@ class Vault:
 
     def update(self, ref: str, *, label: Any = None, confirm_each_use: Any = None,
                expires_at: Any = ..., allow_sessions: Any = ...,
+               email_code_from: Any = ..., auto_email_code: Any = None,
                narrowing_only: bool = False) -> dict[str, Any]:
         """Label, ``confirmEachUse``, ``expiresAt``, ``allowSessions`` (never origins).
 
@@ -573,6 +598,20 @@ class Vault:
                     raise VaultError("vault_remote_narrowing", (
                         "letting project sessions use a login needs a local connection"))
                 row["allowSessions"] = allow
+            if email_code_from is not ...:
+                senders = self.check_email_domains(email_code_from)
+                old = set(row.get("emailCodeFrom") or [])
+                if narrowing_only and not set(senders) <= old:
+                    raise VaultError("vault_remote_narrowing", (
+                        "adding email senders needs a local connection"))
+                row["emailCodeFrom"] = senders
+            if auto_email_code is not None:
+                if narrowing_only and auto_email_code and not row.get("autoEmailCode"):
+                    raise VaultError("vault_remote_narrowing", (
+                        "turning on automatic email codes needs a local connection"))
+                row["autoEmailCode"] = bool(auto_email_code)
+            if row.get("autoEmailCode") and not row.get("emailCodeFrom"):
+                row["autoEmailCode"] = False  # no sender, no automatic code
             self._save_rows(rows)
         self._notify("updated", row)
         return self.public(row)

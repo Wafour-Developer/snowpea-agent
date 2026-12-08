@@ -312,7 +312,7 @@ Server capabilities advertised in the `system.hello` result:
 | [`jarvis.status`](#jarvisstatus) | client → server | Jarvis mode (1.53.0, WP3): enabled, the Jarvis session, model, folder, budget, pauses. |
 | [`jarvis.takeover`](#jarvistakeover) | client → server | Jarvis mode (1.53.0, WP2): the person takes one session back; Jarvis stops deciding for it until jarvis.handback or the given minutes. |
 | [`jarvis.vault.add`](#jarvisvaultadd) | client → server | Save a login from the secure form (M90 §9.6.3). The value goes only into the encrypted vault; params are never logged. A local person; a remote web login only with jarvis.vault.remoteAdd, reauth and the tunnel unlock (V3), and without allowSessions. |
-| [`jarvis.vault.code`](#jarvisvaultcode) | client → server | Answer a 2FA code request (§9.6.6): the code is filled once on the request's origin and never kept. People only. |
+| [`jarvis.vault.fillStep`](#jarvisvaultfillstep) | client → server | Answer a login step of the browser (WP8 'credential' step) from the secure form: a saved login for the step's exact origin (ref), or a typed one, optionally saved. Goes through login_handoff.answer_credential; values are never logged or returned. A remote web login needs reauth and the tunnel unlock (V3). |
 | [`jarvis.vault.list`](#jarvisvaultlist) | client → server | The Jarvis vault (M90 §9.6, capability jarvisVault): saved logins without values, where the key is, and open 2FA code requests. People only. |
 | [`jarvis.vault.replace`](#jarvisvaultreplace) | client → server | Replace a login's value (clears 'suspect'). A local person only. |
 | [`jarvis.vault.revoke`](#jarvisvaultrevoke) | client → server | Delete a login for good (logout: also forget its sites' cookies in Jarvis's browser). A remote web login needs reauth and the tunnel unlock (V3). |
@@ -3047,7 +3047,9 @@ Save a login from the secure form (M90 §9.6.3). The value goes only into the en
 | field | type | required | description |
 |---|---|---|---|
 | `allowSessions` | `boolean \| "all" \| string[]` | no | A local person only (§7.8.5). |
+| `autoEmailCode` | `boolean` | no |  |
 | `confirmEachUse` | `boolean` | no |  |
+| `emailCodeFrom` | `string[]` | no |  |
 | `expiresAt` | `string \| null` | no |  |
 | `handle` | `string \| null` | no | Lowercase letters, digits, '-'. |
 | `label` | `string \| null` | no |  |
@@ -3060,26 +3062,32 @@ Save a login from the secure form (M90 §9.6.3). The value goes only into the en
 
 | field | type | required | description |
 |---|---|---|---|
-| `credential` | `{ allowSessions?: boolean \| "all" \| string[]; confirmEachUse?: boolean; createdAt?: string \| null; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; }` | yes | One saved login as the person's surfaces see it: never a value or a full username. |
+| `credential` | `{ allowSessions?: boolean \| "all" \| string[]; autoEmailCode?: boolean; confirmEachUse?: boolean; createdAt?: string \| null; emailCodeFrom?: string[]; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; }` | yes | One saved login as the person's surfaces see it: never a value or a full username. |
 
-### `jarvis.vault.code`
+### `jarvis.vault.fillStep`
 
 *Direction:* client → server
 
-Answer a 2FA code request (§9.6.6): the code is filled once on the request's origin and never kept. People only.
+Answer a login step of the browser (WP8 'credential' step) from the secure form: a saved login for the step's exact origin (ref), or a typed one, optionally saved. Goes through login_handoff.answer_credential; values are never logged or returned. A remote web login needs reauth and the tunnel unlock (V3).
 
 **Params**
 
 | field | type | required | description |
 |---|---|---|---|
-| `code` | `string` | yes | The one-time code (4-10 letters/digits); used once. |
-| `requestId` | `string` | yes |  |
+| `label` | `string \| null` | no |  |
+| `password` | `string \| null` | no | Typed: never logged or kept. |
+| `reauth` | `string \| null` | no | A remote web login (V3). |
+| `ref` | `string \| null` | no | A saved login (id or handle) whose origins include the step's origin. |
+| `save` | `boolean` | no | Also save the typed login in the vault for the step's origin. |
+| `stepId` | `string` | yes | The step (browser.login.list id) that asks for a login. |
+| `username` | `string \| null` | no | Typed: never logged or kept. |
 
 **Result**
 
 | field | type | required | description |
 |---|---|---|---|
-| `accepted` | `boolean` | yes |  |
+| `credential` | `{ allowSessions?: boolean \| "all" \| string[]; autoEmailCode?: boolean; confirmEachUse?: boolean; createdAt?: string \| null; emailCodeFrom?: string[]; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; } \| null` | no | The saved login, with save. |
+| `step` | `Record<string, unknown>` | yes | The step's state after the answer (no values). |
 
 ### `jarvis.vault.list`
 
@@ -3095,8 +3103,7 @@ _No params (send `{}`)._
 
 | field | type | required | description |
 |---|---|---|---|
-| `codeRequests` | `({ expiresAt: string; handle: string; origin: string; requestId: string; sessionId: string; })[]` | no |  |
-| `credentials` | `({ allowSessions?: boolean \| "all" \| string[]; confirmEachUse?: boolean; createdAt?: string \| null; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; })[]` | no |  |
+| `credentials` | `({ allowSessions?: boolean \| "all" \| string[]; autoEmailCode?: boolean; confirmEachUse?: boolean; createdAt?: string \| null; emailCodeFrom?: string[]; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; })[]` | no |  |
 | `enabled` | `boolean` | no | jarvis.vault.enabled. |
 | `keySource` | `"keyring" \| "file" \| null` | no | Where the master key is: the OS keychain, or the 0600 key file (V1). |
 | `warning` | `string \| null` | no | Shown in Settings when the key is a file (V1). |
@@ -3119,7 +3126,7 @@ Replace a login's value (clears 'suspect'). A local person only.
 
 | field | type | required | description |
 |---|---|---|---|
-| `credential` | `{ allowSessions?: boolean \| "all" \| string[]; confirmEachUse?: boolean; createdAt?: string \| null; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; }` | yes | One saved login as the person's surfaces see it: never a value or a full username. |
+| `credential` | `{ allowSessions?: boolean \| "all" \| string[]; autoEmailCode?: boolean; confirmEachUse?: boolean; createdAt?: string \| null; emailCodeFrom?: string[]; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; }` | yes | One saved login as the person's surfaces see it: never a value or a full username. |
 
 ### `jarvis.vault.revoke`
 
@@ -3139,7 +3146,7 @@ Delete a login for good (logout: also forget its sites' cookies in Jarvis's brow
 
 | field | type | required | description |
 |---|---|---|---|
-| `credential` | `{ allowSessions?: boolean \| "all" \| string[]; confirmEachUse?: boolean; createdAt?: string \| null; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; }` | yes | One saved login as the person's surfaces see it: never a value or a full username. |
+| `credential` | `{ allowSessions?: boolean \| "all" \| string[]; autoEmailCode?: boolean; confirmEachUse?: boolean; createdAt?: string \| null; emailCodeFrom?: string[]; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; }` | yes | One saved login as the person's surfaces see it: never a value or a full username. |
 
 ### `jarvis.vault.update`
 
@@ -3152,7 +3159,9 @@ Label, confirmEachUse, expiresAt, allowSessions (never origins). A remote web lo
 | field | type | required | description |
 |---|---|---|---|
 | `allowSessions` | `boolean \| "all" \| string[] \| null` | no | A local person only, unless narrowing to false. |
+| `autoEmailCode` | `boolean \| null` | no |  |
 | `confirmEachUse` | `boolean \| null` | no |  |
+| `emailCodeFrom` | `string[] \| null` | no |  |
 | `expiresAt` | `string \| null` | no | ISO time; '' clears it (a local person only). |
 | `id` | `string` | yes | Id or handle. |
 | `label` | `string \| null` | no |  |
@@ -3161,7 +3170,7 @@ Label, confirmEachUse, expiresAt, allowSessions (never origins). A remote web lo
 
 | field | type | required | description |
 |---|---|---|---|
-| `credential` | `{ allowSessions?: boolean \| "all" \| string[]; confirmEachUse?: boolean; createdAt?: string \| null; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; }` | yes | One saved login as the person's surfaces see it: never a value or a full username. |
+| `credential` | `{ allowSessions?: boolean \| "all" \| string[]; autoEmailCode?: boolean; confirmEachUse?: boolean; createdAt?: string \| null; emailCodeFrom?: string[]; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; }` | yes | One saved login as the person's surfaces see it: never a value or a full username. |
 
 ### `jarvis.vault.uses`
 
@@ -7762,18 +7771,8 @@ Set the sidebar order (1.47.0).
 | field | type | required | description |
 |---|---|---|---|
 | `action` | `string` | yes | 'added', 'replaced', 'updated', 'revoked', 'state' or 'notice'. |
-| `credential` | `{ allowSessions?: boolean \| "all" \| string[]; confirmEachUse?: boolean; createdAt?: string \| null; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; } \| null` | no |  |
+| `credential` | `{ allowSessions?: boolean \| "all" \| string[]; autoEmailCode?: boolean; confirmEachUse?: boolean; createdAt?: string \| null; emailCodeFrom?: string[]; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; } \| null` | no |  |
 | `message` | `string \| null` | no | With 'notice': text for the person. |
-
-### `jarvis.vault.codeRequested`
-
-| field | type | required | description |
-|---|---|---|---|
-| `expiresAt` | `string` | yes |  |
-| `handle` | `string` | yes |  |
-| `origin` | `string` | yes |  |
-| `requestId` | `string` | yes |  |
-| `sessionId` | `string` | yes |  |
 
 ### `job.event`
 

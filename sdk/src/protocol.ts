@@ -4615,7 +4615,9 @@ export interface JarvisTakeoverResult {
 export interface JarvisVaultAddParams {
   /** A local person only (§7.8.5). */
   allowSessions?: boolean | "all" | string[];
+  autoEmailCode?: boolean;
   confirmEachUse?: boolean;
+  emailCodeFrom?: string[];
   expiresAt?: string | null;
   /** Lowercase letters, digits, '-'. */
   handle?: string | null;
@@ -4636,9 +4638,13 @@ export interface JarvisVaultAddResult {
   credential: {
     /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
     allowSessions?: boolean | "all" | string[];
+    /** R4 opt-in: the mail worker answers code steps from emailCodeFrom senders. */
+    autoEmailCode?: boolean;
     /** Ask the person before each use. */
     confirmEachUse?: boolean;
     createdAt?: string | null;
+    /** R4: sender domains whose mail may answer this login's code steps. */
+    emailCodeFrom?: string[];
     /** When it stops being used (ISO). */
     expiresAt?: string | null;
     /** Wrong passwords in the last 24 h. */
@@ -4661,16 +4667,58 @@ export interface JarvisVaultAddResult {
   };
 }
 
-/** `jarvis.vault.code` params. Answer a 2FA code request (§9.6.6): the code is filled once on the request's origin and never kept. People only. */
-export interface JarvisVaultCodeParams {
-  /** The one-time code (4-10 letters/digits); used once. */
-  code: string;
-  requestId: string;
+/** `jarvis.vault.fillStep` params. Answer a login step of the browser (WP8 'credential' step) from the secure form: a saved login for the step's exact origin (ref), or a typed one, optionally saved. Goes through login_handoff.answer_credential; values are never logged or returned. A remote web login needs reauth and the tunnel unlock (V3). */
+export interface JarvisVaultFillStepParams {
+  label?: string | null;
+  /** Typed: never logged or kept. */
+  password?: string | null;
+  /** A remote web login (V3). */
+  reauth?: string | null;
+  /** A saved login (id or handle) whose origins include the step's origin. */
+  ref?: string | null;
+  /** Also save the typed login in the vault for the step's origin. */
+  save?: boolean;
+  /** The step (browser.login.list id) that asks for a login. */
+  stepId: string;
+  /** Typed: never logged or kept. */
+  username?: string | null;
 }
 
-/** `jarvis.vault.code` result. */
-export interface JarvisVaultCodeResult {
-  accepted: boolean;
+/** `jarvis.vault.fillStep` result. */
+export interface JarvisVaultFillStepResult {
+  /** The saved login, with save. */
+  credential?: {
+    /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
+    allowSessions?: boolean | "all" | string[];
+    /** R4 opt-in: the mail worker answers code steps from emailCodeFrom senders. */
+    autoEmailCode?: boolean;
+    /** Ask the person before each use. */
+    confirmEachUse?: boolean;
+    createdAt?: string | null;
+    /** R4: sender domains whose mail may answer this login's code steps. */
+    emailCodeFrom?: string[];
+    /** When it stops being used (ISO). */
+    expiresAt?: string | null;
+    /** Wrong passwords in the last 24 h. */
+    failures?: number;
+    /** The name Jarvis and workers use (e.g. github-com). */
+    handle: string;
+    /** Stable id (cred-...). */
+    id: string;
+    /** The person's own label. */
+    label?: string | null;
+    lastUsedAt?: string | null;
+    /** Exact https origins (https://host[:port]) it is filled on; at most 5. */
+    origins: string[];
+    /** 'login' only in M90. */
+    purpose?: "login";
+    /** 'suspect' after two wrong passwords in 24 h or a locked signal: no fill until the person replaces or re-confirms it. */
+    state?: "active" | "suspect" | "revoked";
+    /** The masked username (ab***@gmail.com). */
+    userHint: string;
+  } | null;
+  /** The step's state after the answer (no values). */
+  step: Record<string, unknown>;
 }
 
 /** `jarvis.vault.list` params. The Jarvis vault (M90 §9.6, capability jarvisVault): saved logins without values, where the key is, and open 2FA code requests. People only. */
@@ -4678,19 +4726,16 @@ export type JarvisVaultListParams = Record<string, unknown>;
 
 /** `jarvis.vault.list` result. */
 export interface JarvisVaultListResult {
-  codeRequests?: ({
-    expiresAt: string;
-    handle: string;
-    origin: string;
-    requestId: string;
-    sessionId: string;
-  })[];
   credentials?: ({
     /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
     allowSessions?: boolean | "all" | string[];
+    /** R4 opt-in: the mail worker answers code steps from emailCodeFrom senders. */
+    autoEmailCode?: boolean;
     /** Ask the person before each use. */
     confirmEachUse?: boolean;
     createdAt?: string | null;
+    /** R4: sender domains whose mail may answer this login's code steps. */
+    emailCodeFrom?: string[];
     /** When it stops being used (ISO). */
     expiresAt?: string | null;
     /** Wrong passwords in the last 24 h. */
@@ -4734,9 +4779,13 @@ export interface JarvisVaultReplaceResult {
   credential: {
     /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
     allowSessions?: boolean | "all" | string[];
+    /** R4 opt-in: the mail worker answers code steps from emailCodeFrom senders. */
+    autoEmailCode?: boolean;
     /** Ask the person before each use. */
     confirmEachUse?: boolean;
     createdAt?: string | null;
+    /** R4: sender domains whose mail may answer this login's code steps. */
+    emailCodeFrom?: string[];
     /** When it stops being used (ISO). */
     expiresAt?: string | null;
     /** Wrong passwords in the last 24 h. */
@@ -4775,9 +4824,13 @@ export interface JarvisVaultRevokeResult {
   credential: {
     /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
     allowSessions?: boolean | "all" | string[];
+    /** R4 opt-in: the mail worker answers code steps from emailCodeFrom senders. */
+    autoEmailCode?: boolean;
     /** Ask the person before each use. */
     confirmEachUse?: boolean;
     createdAt?: string | null;
+    /** R4: sender domains whose mail may answer this login's code steps. */
+    emailCodeFrom?: string[];
     /** When it stops being used (ISO). */
     expiresAt?: string | null;
     /** Wrong passwords in the last 24 h. */
@@ -4804,7 +4857,9 @@ export interface JarvisVaultRevokeResult {
 export interface JarvisVaultUpdateParams {
   /** A local person only, unless narrowing to false. */
   allowSessions?: boolean | "all" | string[] | null;
+  autoEmailCode?: boolean | null;
   confirmEachUse?: boolean | null;
+  emailCodeFrom?: string[] | null;
   /** ISO time; '' clears it (a local person only). */
   expiresAt?: string | null;
   /** Id or handle. */
@@ -4818,9 +4873,13 @@ export interface JarvisVaultUpdateResult {
   credential: {
     /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
     allowSessions?: boolean | "all" | string[];
+    /** R4 opt-in: the mail worker answers code steps from emailCodeFrom senders. */
+    autoEmailCode?: boolean;
     /** Ask the person before each use. */
     confirmEachUse?: boolean;
     createdAt?: string | null;
+    /** R4: sender domains whose mail may answer this login's code steps. */
+    emailCodeFrom?: string[];
     /** When it stops being used (ISO). */
     expiresAt?: string | null;
     /** Wrong passwords in the last 24 h. */
@@ -13530,9 +13589,13 @@ export interface JarvisVaultChangedPayload {
   credential?: {
     /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
     allowSessions?: boolean | "all" | string[];
+    /** R4 opt-in: the mail worker answers code steps from emailCodeFrom senders. */
+    autoEmailCode?: boolean;
     /** Ask the person before each use. */
     confirmEachUse?: boolean;
     createdAt?: string | null;
+    /** R4: sender domains whose mail may answer this login's code steps. */
+    emailCodeFrom?: string[];
     /** When it stops being used (ISO). */
     expiresAt?: string | null;
     /** Wrong passwords in the last 24 h. */
@@ -13555,15 +13618,6 @@ export interface JarvisVaultChangedPayload {
   } | null;
   /** With 'notice': text for the person. */
   message?: string | null;
-}
-
-/** `jarvis.vault.codeRequested` notification payload. */
-export interface JarvisVaultCodeRequestedPayload {
-  expiresAt: string;
-  handle: string;
-  origin: string;
-  requestId: string;
-  sessionId: string;
 }
 
 /** `job.event` notification payload. */
@@ -15181,7 +15235,7 @@ export interface MethodMap {
   "jarvis.status": { params: JarvisStatusParams; result: JarvisStatusResult };
   "jarvis.takeover": { params: JarvisTakeoverParams; result: JarvisTakeoverResult };
   "jarvis.vault.add": { params: JarvisVaultAddParams; result: JarvisVaultAddResult };
-  "jarvis.vault.code": { params: JarvisVaultCodeParams; result: JarvisVaultCodeResult };
+  "jarvis.vault.fillStep": { params: JarvisVaultFillStepParams; result: JarvisVaultFillStepResult };
   "jarvis.vault.list": { params: JarvisVaultListParams; result: JarvisVaultListResult };
   "jarvis.vault.replace": { params: JarvisVaultReplaceParams; result: JarvisVaultReplaceResult };
   "jarvis.vault.revoke": { params: JarvisVaultRevokeParams; result: JarvisVaultRevokeResult };
@@ -15493,7 +15547,7 @@ export type ClientMethod =
   | "jarvis.status"
   | "jarvis.takeover"
   | "jarvis.vault.add"
-  | "jarvis.vault.code"
+  | "jarvis.vault.fillStep"
   | "jarvis.vault.list"
   | "jarvis.vault.replace"
   | "jarvis.vault.revoke"
@@ -15729,7 +15783,6 @@ export interface EventMap {
   "jarvis.session.changed": JarvisSessionChangedPayload;
   "jarvis.state": JarvisStatePayload;
   "jarvis.vault.changed": JarvisVaultChangedPayload;
-  "jarvis.vault.codeRequested": JarvisVaultCodeRequestedPayload;
   "job.event": JobEventPayload;
   "lsp.changed": LspChangedPayload;
   "lsp.install.progress": LspInstallProgressPayload;
@@ -15790,7 +15843,6 @@ export const EVENT_NAMES: readonly EventName[] = [
   "jarvis.session.changed",
   "jarvis.state",
   "jarvis.vault.changed",
-  "jarvis.vault.codeRequested",
   "job.event",
   "lsp.changed",
   "lsp.install.progress",

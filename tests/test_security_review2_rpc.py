@@ -66,7 +66,8 @@ TABLE: dict[str, tuple[str, str, str, str]] = {
     "jarvis.vault.update": (P, P, R, R),
     "jarvis.vault.revoke": (P, R, R, R),
     "jarvis.vault.uses": (P, P, R, R),
-    "jarvis.vault.code": (P, P, R, R),
+    # fillStep from a remote login needs reauth (none sent here): the handler refuses.
+    "jarvis.vault.fillStep": (P, R, R, R),
     "jarvis.delegation.list": (P, P, R, R),
     "jarvis.delegation.set": (P, R, R, R),  # security review 8, H8-2 (was P for remote)
     "jarvis.delegation.revoke": (P, P, P, P),  # an unknown id: not_found for anyone
@@ -194,7 +195,7 @@ async def _params(daemon: Daemon, ide: RpcClient, tmp_path: Path) -> dict[str, d
         "jarvis.vault.replace": {"id": "nope", "password": "x"},
         "jarvis.vault.update": {"id": "nope"}, "jarvis.vault.revoke": {"id": "nope"},
         "jarvis.vault.uses": {"id": "nope"},
-        "jarvis.vault.code": {"requestId": "code-nope", "code": "123456"},
+        "jarvis.vault.fillStep": {"stepId": "hs-nope", "password": "x"},
         "jarvis.onboarding.get": {}, "jarvis.onboarding.restart": {},
         "jarvis.onboarding.set": {"step": "notify", "state": "later"},
         "jarvis.delegation.set": {"scope": "session", "target": sid, "level": "staged",

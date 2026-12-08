@@ -169,7 +169,7 @@ TABLE: dict[str, tuple[str, ...]] = {
         # M90 §9.6 (V3): the vault; the handlers judge a remote login (reauth,
         # tunnel unlock, narrowing only).
         "jarvis.vault.list", "jarvis.vault.add", "jarvis.vault.update",
-        "jarvis.vault.revoke", "jarvis.vault.uses", "jarvis.vault.code",
+        "jarvis.vault.revoke", "jarvis.vault.uses", "jarvis.vault.fillStep",
     ),
     # A local person only.
     "ynnnnn": (
