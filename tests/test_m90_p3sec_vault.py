@@ -866,3 +866,175 @@ async def test_session_create_gives_named_logins_asks_for_others_and_refuses_tai
         assert not refused.ok and "person's own request" in refused.error
     finally:
         await started.stop()
+
+
+# ---------------------------------------------------------------------------
+# Browser team (B9 window): a loginWall.check follows every fill and submit,
+# on every path
+# ---------------------------------------------------------------------------
+
+
+def _forget_attempts(v: Any) -> None:
+    """Each path is a new task: the per-origin and per-day limits are not tested here."""
+    rows = v._rows()
+    for row in rows:
+        row["attempts"] = []
+    v._save_rows(rows)
+
+
+class _ScriptedHost:
+    """A core-launched host connection answering the B9 calls from a script."""
+
+    def __init__(self, **script: Any) -> None:
+        self.script = script
+        self.calls: list[str] = []
+        self.closed = False
+        self.gate = asyncio.Event()
+
+    async def call(self, method: str, params: dict[str, Any], timeout: Any = None) -> Any:
+        self.calls.append(method)
+        step = self.script.get(method)
+        if callable(step):
+            step = step(len([m for m in self.calls if m == method]))
+        if step == "hang":
+            await self.gate.wait()
+        if isinstance(step, BaseException):
+            raise step
+        if step is not None:
+            return step
+        if method == "host.loginForm.inspect":
+            return bl.facts()
+        if method == "host.credential.fill":
+            return {"filled": True}
+        if method == "host.credential.submit":
+            return {"submitted": True}
+        return {"wall": False}
+
+    def checks_after_last_write(self) -> bool:
+        writes = [i for i, m in enumerate(self.calls)
+                  if m in ("host.credential.fill", "host.credential.submit")]
+        checks = [i for i, m in enumerate(self.calls) if m == "host.loginWall.check"]
+        return not writes or bool(checks and checks[-1] > writes[-1])
+
+
+async def test_every_fill_and_submit_is_followed_by_a_login_wall_check(
+        daemon: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(vault_login, "FINISH_CHECK_TIMEOUT", 0.3, raising=False)
+    v = vault.vault_of(daemon.core)
+    v.add(origins=[ORIGIN], username=USER, password=SENTINEL, handle="example")
+    host: _ScriptedHost
+
+    async def driver(_ctx: Any) -> Any:
+        return vault_login.HostDriver(host, "sess")
+
+    monkeypatch.setattr(vault_login, "driver_for", driver)
+    paths = {
+        "ok": ({}, "ok"),
+        "fill refused": ({"host.credential.fill": {"filled": False, "refused": "insecure"}},
+                         "insecure"),
+        "submit refused": ({"host.credential.submit": {"submitted": False,
+                                                       "refused": "submit_failed"}},
+                           "submit_failed"),
+        "fill timeout": ({"host.credential.fill": TimeoutError()}, "host_error"),
+        "exception": ({"host.credential.submit": RuntimeError("boom")}, RuntimeError),
+        "check hangs": ({"host.credential.submit": {"submitted": False,
+                                                    "refused": "taken_over"},
+                         "host.loginWall.check": "hang"}, "taken_over"),
+    }
+    for index, (name, (script, expected)) in enumerate(paths.items()):
+        host = _ScriptedHost(**script)
+        # Each path is its own task (no rate limit between them).
+        worker = await _worker(daemon, tmp_path, "example")
+        ctx = _ctx(daemon, worker, f"c{index}")
+        if expected is RuntimeError:
+            with pytest.raises(RuntimeError):
+                await vault_login.browser_login(ctx, {"credential": "example"})
+        else:
+            result = await asyncio.wait_for(
+                vault_login.browser_login(ctx, {"credential": "example"}), TIMEOUT)
+            code = result.meta.get("outcome") if result.ok else result.meta.get("code")
+            assert code == expected, (name, result)
+        assert host.checks_after_last_write(), (name, host.calls)
+        _forget_attempts(v)
+
+    # Cancelled while the host holds the fill: the closing check still goes out.
+    host = _ScriptedHost(**{"host.credential.fill": "hang"})
+    _forget_attempts(v)
+    worker = await _worker(daemon, tmp_path, "example")
+    task = asyncio.ensure_future(
+        vault_login.browser_login(_ctx(daemon, worker, "cx"), {"credential": "example"}))
+    for _ in range(200):
+        if "host.credential.fill" in host.calls:
+            break
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert host.checks_after_last_write(), host.calls
+
+
+async def test_the_browser_team_s_refusals_map_to_retry_or_the_person(
+        daemon: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    v = vault.vault_of(daemon.core)
+    v.add(origins=[ORIGIN], username=USER, password=SENTINEL, handle="example")
+    host: _ScriptedHost
+
+    async def driver(_ctx: Any) -> Any:
+        return vault_login.HostDriver(host, "sess")
+
+    monkeypatch.setattr(vault_login, "driver_for", driver)
+    # not_submit_control once: the page is read again and submitted once more.
+    host = _ScriptedHost(**{"host.credential.submit": lambda n: (
+        {"submitted": False, "refused": "not_submit_control"} if n == 1 else None)})
+    worker = await _worker(daemon, tmp_path, "example")
+    result = await vault_login.browser_login(_ctx(daemon, worker), {"credential": "example"})
+    assert result.ok, result.error
+    assert host.calls.count("host.credential.submit") == 2
+    # origin_changed on a fill: read again, filled once more.
+    host = _ScriptedHost(**{"host.credential.fill": lambda n: (
+        {"filled": False, "refused": "origin_changed"} if n == 1 else None)})
+    _forget_attempts(v)
+    worker = await _worker(daemon, tmp_path, "example")
+    result = await vault_login.browser_login(_ctx(daemon, worker, "c2"),
+                                             {"credential": "example"})
+    assert result.ok, result.error
+    assert host.calls.count("host.loginForm.inspect") == 2
+    # submit_failed: its own code, no retry.
+    host = _ScriptedHost(**{"host.credential.submit": {"submitted": False,
+                                                       "refused": "submit_failed"}})
+    _forget_attempts(v)
+    worker = await _worker(daemon, tmp_path, "example")
+    result = await vault_login.browser_login(_ctx(daemon, worker, "c3"),
+                                             {"credential": "example"})
+    assert not result.ok and result.meta["code"] == "submit_failed"
+    assert host.calls.count("host.credential.submit") == 1
+
+
+async def test_a_step_answer_on_another_document_waits_for_the_fresh_step(steps: Any) -> None:
+    class _MovedHost(_StepHost):
+        async def call(self, method: str, params: dict[str, Any], timeout: Any = None
+                       ) -> dict[str, Any]:
+            self.calls.append((method, params))
+            if method == "host.human.answer" and params["answer"].get("type") == "otp":
+                raise RuntimeError("FieldNotFound: the page changed")
+            return {"state": "resolved"}
+
+    from snowpea_core.tools.host_tools import HOST_TOOLS, _Host
+
+    host = _MovedHost()
+    host.surface_id = "s-p3sec-moved"
+    HOST_TOOLS._hosts[host.surface_id] = _Host(conn=host, tools={})
+    try:
+        raw = {"stepId": "m1", "sessionId": "sess-1", "targetId": "t", "origin": ORIGIN,
+               "need": {"kind": "otp"}, "canView": False}
+        step = await steps.store.needed(host, raw)
+        with pytest.raises(login_handoff.StepError) as info:
+            await steps.store.answer_code(step.id, "123456")
+        assert info.value.reason == "FieldNotFound"
+        # The person's step stays open (no code kept), and the host's fresh
+        # host.human.needed for the new document opens the next one.
+        assert steps.store.get(step.id) is step
+        fresh = await steps.store.needed(host, {**raw, "stepId": "m2"})
+        assert fresh.id != step.id and fresh.need["kind"] == "otp"
+    finally:
+        HOST_TOOLS._hosts.pop(host.surface_id, None)

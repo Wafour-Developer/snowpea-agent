@@ -43,6 +43,7 @@ domains of the active credentials for the step's origin whose person turned
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import uuid
@@ -68,7 +69,10 @@ FILL_REFUSALS = frozenset({
     "not_agent_tab", "agent_scripted", "focus_moved",
 })
 #: ``host.credential.submit`` refusals ("and others": the fill ones too).
-SUBMIT_REFUSALS = FILL_REFUSALS | frozenset({"no_fill", "not_submit_control"})
+SUBMIT_REFUSALS = FILL_REFUSALS | frozenset({"no_fill", "not_submit_control",
+                                             "submit_failed"})
+#: The closing best-effort host.loginWall.check (:meth:`HostDriver.finish`).
+FINISH_CHECK_TIMEOUT = 5.0
 #: Refusals after which core reads the page again and tries once more: the
 #: refs went stale (a navigation, a re-render), or the page's own script
 #: touched the field (``agent_scripted``; a second one hands the login over).
@@ -202,6 +206,11 @@ class HostDriver:
     def __init__(self, conn: Any, session_id: str) -> None:
         self.conn = conn
         self.session_id = session_id
+        #: A fill or a submit was sent and no loginWall.check has answered since:
+        #: the host keeps the tab from model-visible reads until the next check
+        #: (browser team, B9 window), so :meth:`finish` always sends one.
+        self._window = False
+        self._target_id: str | None = None
 
     async def _call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         from snowpea_core.server.errors import RpcError
@@ -228,6 +237,8 @@ class HostDriver:
                                 {"targetId": target_id} if target_id else {})
 
     async def fill(self, fill_id: str, target: Target, value: str) -> dict[str, Any]:
+        self._window = True
+        self._target_id = target.target_id or self._target_id
         return await self._call("host.credential.fill", {
             "fillId": fill_id, "targetId": target.target_id, "frameId": target.frame_id,
             "fieldRef": target.field_ref, "kind": target.kind, "value": value,
@@ -235,18 +246,37 @@ class HostDriver:
 
     async def submit(self, fill_id: str, target_id: str | None, submit_ref: str | None
                      ) -> dict[str, Any]:
+        self._window = True
+        self._target_id = target_id or self._target_id
         return await self._call("host.credential.submit", {
             "fillId": fill_id, "targetId": target_id, "submitRef": submit_ref})
 
     async def check(self, target_id: str | None) -> dict[str, Any]:
-        return await self._call("host.loginWall.check",
-                                {"targetId": target_id} if target_id else {})
+        answer = await self._call("host.loginWall.check",
+                                  {"targetId": target_id} if target_id else {})
+        self._window = False
+        return answer
 
     async def begin(self) -> None:
         """The host keeps the login tab from model-visible reads itself (B9)."""
 
     async def finish(self) -> None:
-        return None
+        """Every fill and submit is followed by a loginWall.check before the tool
+        returns, on every path (refused, timed out, cancelled, an exception): a
+        best-effort one here when the flow ended without it, bounded by
+        :data:`FINISH_CHECK_TIMEOUT`, its answer and errors ignored."""
+        if not self._window:
+            return
+        self._window = False
+        params: dict[str, Any] = {"sessionId": self.session_id}
+        if self._target_id:
+            params["targetId"] = self._target_id
+        try:
+            await asyncio.wait_for(
+                self.conn.call("host.loginWall.check", params, timeout=FINISH_CHECK_TIMEOUT),
+                FINISH_CHECK_TIMEOUT)
+        except Exception:  # noqa: BLE001 - best effort only (a timeout too)
+            log.debug("the closing loginWall.check was not answered")
 
 
 #: ``submitAction``: where the form's default submit control sends it when it
