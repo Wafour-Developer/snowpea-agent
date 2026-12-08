@@ -806,25 +806,32 @@ class JarvisService:
         return taint.text_taints(text) or (asks and taint.tainted(session))
 
     def _fold_wake(self, session: Any, text: str) -> bool:
-        """Fold ``text`` into an automatic wake with exactly the same taint still queued.
+        """Fold ``text`` into an automatic wake of the same taint class still queued.
 
-        M90 review H1/H2: "the same taint" is the same content sources and the same
-        agents, so a fold never widens what a turn read (one agent's notice never
-        joins another agent's wake, a digest never joins a clean one).  Only
+        M90 review H1/H2: the class is what the action gate decides on, so a fold
+        never widens what a turn may do: clean, *content* (it blocks every action,
+        so two digests may share a turn), or *agent output of exactly these
+        sessions* (one agent's notice never joins another agent's wake).  Only
         automatic wakes nobody listens to are foldable, so a routed-request turn
         (it has a listener) never takes one in."""
         from dataclasses import replace
 
         from snowpea_core.jarvis import taint
 
-        read = taint.scan(text)
+        def taint_class(body: str) -> object:
+            read = taint.scan(body)
+            if read.content:
+                return "content"
+            return frozenset(read.agents)
+
+        wanted = taint_class(text)
         queued = list(getattr(session, "queued_turns", None) or [])
         foldable = getattr(self, "_foldable", set())
         for index in range(len(queued) - 1, -1, -1):
             waiting = queued[index]
             if waiting.reason != WAKE_REASON or waiting.turn_id not in foldable:
                 continue
-            if taint.scan(waiting.text) != read:
+            if taint_class(waiting.text) != wanted:
                 continue
             joined = f"{waiting.text}\n\n{text}"
             session.queued_turns[index] = replace(waiting, text=joined)
