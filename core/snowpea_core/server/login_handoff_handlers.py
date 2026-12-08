@@ -103,8 +103,10 @@ async def login_open_handler(conn: RpcConnection, params: BrowserLoginOpenParams
         link=login_handoff.remote_link(core, step.id, ticket))
 
 
-async def login_code_handler(_conn: RpcConnection, params: BrowserLoginCodeParams,
+async def login_code_handler(conn: RpcConnection, params: BrowserLoginCodeParams,
                              core: Core) -> BrowserLoginStateResult:
+    # A code completes a login: through the tunnel it needs the terminal unlock too.
+    _tunnel_gate(conn)
     try:
         out = await _store(core).answer_code(params.id, params.code)
     except StepError as exc:

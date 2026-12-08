@@ -663,6 +663,24 @@ async def test_a_closing_session_or_host_ends_its_steps(fake: SimpleNamespace) -
     assert fake.core.hub.sent[-1][1]["outcome"] == "host_gone"
 
 
+async def test_a_code_through_the_tunnel_needs_the_terminal_unlock(
+    fake: SimpleNamespace,
+) -> None:
+    step = await _open(fake, need={"kind": "otp"})
+    params = protocol.BrowserLoginCodeParams(id=step.id, code="246810")
+    locked = Viewer(remote=True, tunnel=True, unlocked=False)
+    with pytest.raises(RpcError) as info:
+        await handlers.login_code_handler(locked, params, fake.core)
+    assert info.value.data["reason"] == "terminal_locked"
+    assert not [p for m, p in fake.host.calls if m == "host.human.answer"]
+    # Unlocked through the tunnel, or a remote login on the LAN: the code goes through.
+    for conn in (Viewer(remote=True, tunnel=True, unlocked=True), Viewer(remote=True)):
+        out = await handlers.login_code_handler(conn, params, fake.core)
+        assert out.state == "resolved"
+    sent = [p["answer"] for m, p in fake.host.calls if m == "host.human.answer"]
+    assert sent == [{"type": "otp", "code": "246810"}] * 2
+
+
 async def test_email_codes_are_off_until_the_person_opts_in(
     fake: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
