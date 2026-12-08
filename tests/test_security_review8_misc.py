@@ -179,7 +179,10 @@ async def test_session_steer_makes_the_running_turn_the_causes(
     target.turn_callers["t-running"] = snapshot(PERSON)
     await _prompt(core, stub_jarvis, monkeypatch, target, CAUSES["remote_login"],
                   jt.session_steer)
-    assert target.turn_callers["t-running"].kind == "remote_login"
+    # M90 round 2: the cause joins the running turn when the steer is inserted
+    # (after its recheck passes), not when Jarvis asks; the steer carries it.
+    assert target.turn_callers["t-running"].kind == "person"
+    assert target.rpc_steers[-1][3].kind == "remote_login"
     target.turn_task.cancel()
 
 

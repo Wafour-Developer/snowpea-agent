@@ -124,23 +124,28 @@ async def run_worker(
     """
     from snowpea_core.agent import loop as agent_loop
 
-    refused = budget_refusal(core, share=share)
+    refused, held = reserve_budget(core, share=share)
     if refused is not None:
-        # P4 review (§8): reserved before dispatch, not found spent afterwards.
+        # P4 review (§8): reserved before dispatch, not found spent afterwards;
+        # round 2: an actual reservation, so concurrent work cannot spend it twice.
         return WorkerResult("error", refused, None)
     isolated = tools is not None
-    workdir.mkdir(parents=True, exist_ok=True)
-    session = await core.sessions.create(
-        workdir=workdir,
-        mode="accept",
-        origin_surface=TASK_WORKER_SURFACE,
-        origin_conn=None,
-        kind="scheduled",
-        job_id=job_id,
-        deny_exec=isolated,
-        # A task worker's fixed design mode (M19 WP8), whatever the project default.
-        caller=ModeCaller.internal("jarvis-task-worker"),
-    )
+    try:
+        workdir.mkdir(parents=True, exist_ok=True)
+        session = await core.sessions.create(
+            workdir=workdir,
+            mode="accept",
+            origin_surface=TASK_WORKER_SURFACE,
+            origin_conn=None,
+            kind="scheduled",
+            job_id=job_id,
+            deny_exec=isolated,
+            # A task worker's fixed design mode (M19 WP8), whatever the project default.
+            caller=ModeCaller.internal("jarvis-task-worker"),
+        )
+    except BaseException:
+        settle_tokens(core, 0, share=share, held=held)  # nothing ran: give it back
+        raise
     session.unattended = True
     if session_tools:
         session.session_tools = dict(session_tools)
@@ -175,7 +180,7 @@ async def run_worker(
     finally:
         session.turn_jobs.pop(turn_id, None)
         core.hub.unsubscribe(collector)
-        settle_tokens(core, collector.tokens, share=share)
+        settle_tokens(core, collector.tokens, share=share, held=held)
         with contextlib.suppress(Exception):
             await core.sessions.close(session.id)
         core.lifecycle.set_counter("sessions", len(core.sessions))
@@ -238,19 +243,51 @@ def budget_refusal(core: Core, *, share: bool = False) -> str | None:
     return None
 
 
-def settle_tokens(core: Core, tokens: int, *, share: bool = False) -> None:
-    """A worker's tokens: on Jarvis's daily allowance, and (``share``) the loop's share."""
-    if tokens <= 0:
-        return
+#: Tokens one worker reserves at admission (round 2); what it really used is
+#: counted when it ends and the reservation is given back.
+WORKER_RESERVE = 20_000
+
+
+def reserve_budget(core: Core, *, share: bool = False) -> tuple[str | None, dict[str, int]]:
+    """Round 2: admit a worker by reserving part of what is left — of Jarvis's daily
+    allowance, and (``share``) of the loop's share — so two workers started at the
+    same moment cannot both spend the same remainder.  ``(refusal, held)``."""
+    refused = budget_refusal(core, share=share)
+    if refused is not None:
+        return refused, {}
+    service = getattr(core, "jarvis", None)
+    intake = getattr(service, "intake", None) if service is not None else None
+    loop = getattr(service, "loop", None) if service is not None else None
+    held: dict[str, int] = {}
+    if intake is not None:
+        got = intake.budget.reserve(WORKER_RESERVE)
+        if got is None:
+            return "Jarvis's daily token allowance is spent; the task waits for tomorrow", {}
+        held["daily"] = got
+    if share and loop is not None:
+        got = loop.reserve_share(WORKER_RESERVE)
+        if got is None:
+            if intake is not None:
+                intake.budget.settle(held.get("daily", 0), 0)
+            return "the loop's share of today's tokens is spent", {}
+        held["share"] = got
+    return None, held
+
+
+def settle_tokens(core: Core, tokens: int, *, share: bool = False,
+                  held: dict[str, int] | None = None) -> None:
+    """A worker's tokens: on Jarvis's daily allowance, and (``share``) the loop's
+    share; ``held`` (round 2): the reservations made at admission, given back."""
+    held = held or {}
     service = getattr(core, "jarvis", None)
     intake = getattr(service, "intake", None) if service is not None else None
     if intake is not None:
         with contextlib.suppress(Exception):
-            intake.budget.add_tokens(tokens)
+            intake.budget.settle(held.get("daily", 0), tokens)
     loop = getattr(service, "loop", None) if service is not None else None
     if share and loop is not None:
         with contextlib.suppress(Exception):
-            loop.count_tokens(tokens)
+            loop.settle_share(held.get("share", 0), tokens)
 
 
 async def run_isolated(

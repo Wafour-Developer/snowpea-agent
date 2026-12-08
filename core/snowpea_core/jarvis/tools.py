@@ -956,18 +956,20 @@ async def session_steer(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
 
         return await remote_work.remote_session_steer(service, ctx, target, text)
     session = await _live(service, target)
-    from snowpea_core.agent import loop as agent_loop
     from snowpea_core.session import mode_guard
 
     who = _cause_for(ctx, service, mode_guard.effective_mode(session), "steering a session")
     task = getattr(session, "turn_task", None)
     running = session.current_turn is not None or (task is not None and not task.done())
     if running:
-        session.rpc_steers.append(("jarvis", text))
+        # Round 2: rechecked right before it enters the running turn (exposure,
+        # pause, delegation, the caller's ceiling …); only then does the steered
+        # turn become the cause's too (as session.steer).
+        via = "person" if human_turn(ctx.session) else "delegation"
+        session.rpc_steers.append((
+            "jarvis", text,
+            queued_precheck(service, session.id, who, status=False, via=via), who))
         session.user_waiting.set()
-        if getattr(who, "kind", "none") != "none":
-            # The steered turn is the cause's too from now on (as session.steer).
-            agent_loop.note_caller(session, session.current_turn or "", who)
         output = f"steered the running turn of {target.session_id}"
     else:
         turn_id = _start(service, session, text, None, who)

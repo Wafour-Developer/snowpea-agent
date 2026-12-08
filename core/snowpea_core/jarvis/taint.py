@@ -308,6 +308,7 @@ def seal(session: Any) -> int:
         if (getattr(message, "source", None) or {}).get("form") == "summary":
             continue  # made from withheld text only (compaction seals first)
         message.untrusted = label
+        message.untrusted_turn = str(turn)
         tagged += 1
         if index < persisted:
             rewrite = True
@@ -334,15 +335,21 @@ def _withheld(message: Any) -> Any:
 
 def request_view(session: Any, messages: list[Any]) -> list[Any]:
     """``messages`` as a request of ``session`` may show them: untrusted ones from
-    earlier turns withheld.  The running turn's own messages stay whole."""
+    earlier turns withheld.
+
+    Round 2: decided by the turn id recorded with the tag, never by object
+    identity (a rewrite — snapshot pruning, image stubbing — makes new objects).
+    An untrusted message is shown only when its recorded turn IS the running one;
+    one with no recorded turn (stored before turn ids existed) is always withheld.
+    The running turn's own messages are tagged only when the history is written,
+    so until then they are simply untagged and visible to it."""
     if not any(getattr(m, "untrusted", None) for m in messages):
         return messages
-    turn, base = _base(session)
     current = getattr(session, "current_turn", None)
-    older = base if (turn and turn == current and base is not None) else None
     out = []
     for message in messages:
-        if getattr(message, "untrusted", None) and (older is None or id(message) in older):
+        owner = getattr(message, "untrusted_turn", None)
+        if getattr(message, "untrusted", None) and not (current and owner == current):
             out.append(_withheld(message))
         else:
             out.append(message)

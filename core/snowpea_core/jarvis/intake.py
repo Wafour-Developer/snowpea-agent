@@ -190,6 +190,8 @@ class Budget:
         self.path = path
         self._wakes: deque[float] = deque()
         self._day, self._tokens = self._load()
+        #: Tokens running work reserved at admission and has not settled yet.
+        self._reserved = 0
 
     def _settings(self) -> Any:
         return self.service.core.settings.jarvis.budget
@@ -226,12 +228,32 @@ class Budget:
         if self.wakes_this_hour() >= int(settings.wakesPerHour):
             return True
         cap = int(settings.dailyTokens)
-        return bool(cap) and self.tokens_today() >= cap
+        return bool(cap) and self.tokens_today() + self._reserved >= cap
 
     def tokens_spent(self) -> bool:
-        """Today's token allowance is used up (the wake rate aside)."""
+        """Today's token allowance is used up (the wake rate aside), counting what
+        running work has reserved."""
         cap = int(self._settings().dailyTokens)
-        return bool(cap) and self.tokens_today() >= cap
+        return bool(cap) and self.tokens_today() + self._reserved >= cap
+
+    def reserve(self, estimate: int) -> int | None:
+        """Round 2: admit one piece of work by reserving ``estimate`` tokens of what is
+        left today; ``None`` when nothing is left.  Returns the amount reserved (at
+        most what is left), which :meth:`settle` gives back."""
+        cap = int(self._settings().dailyTokens)
+        if not cap:
+            return 0
+        left = cap - self.tokens_today() - self._reserved
+        if left <= 0:
+            return None
+        held = max(1, min(int(estimate), left))
+        self._reserved += held
+        return held
+
+    def settle(self, reserved: int, used: int) -> None:
+        """The work ended: its reservation is released and what it used is counted."""
+        self._reserved = max(0, self._reserved - max(0, int(reserved)))
+        self.add_tokens(used)
 
     def count_wake(self) -> None:
         self._wakes.append(self.service.clock.monotonic())
