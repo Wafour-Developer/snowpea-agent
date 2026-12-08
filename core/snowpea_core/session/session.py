@@ -147,6 +147,12 @@ class Session:
     #: Tools only this session sees, laid over the daemon's registry
     #: (Jarvis's tools, M19 WP4); ``name -> Tool``.
     session_tools: dict[str, Any] = field(default_factory=dict)
+    #: M90 §9.6.4 (WP26): the Jarvis vault credential ids this session's
+    #: ``browser_login`` may use, fixed when the task was created
+    #: (``session_create {browser: true, credentials}``); never widened later.
+    credential_allowance: frozenset[str] = frozenset()
+    #: M90 §7.8.5: credential ids the person confirmed for this project session.
+    credentials_confirmed: set[str] = field(default_factory=set)
     #: The agent definition's prompt shape (``identity``, ``deferredTools``,
     #: ``skillsIndex``) and the plugin it came from; see
     #: :func:`snowpea_core.agent.session_agent.apply_prompt_shape`.

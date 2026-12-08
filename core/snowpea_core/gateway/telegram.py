@@ -290,6 +290,18 @@ class TelegramAdapter:
         with contextlib.suppress(GatewayError):
             await self._api("sendChatAction", {"chat_id": channel_id, "action": "typing"})
 
+    async def delete_message(self, channel_id: str, message_id: str) -> bool:
+        """Delete a message in a chat (M90 §9.6.3: a login a person typed).
+
+        Bots may delete incoming messages in private chats within 48 hours; the
+        result is checked, and the router warns when it did not work."""
+        try:
+            result = await self._api(
+                "deleteMessage", {"chat_id": channel_id, "message_id": message_id})
+        except GatewayError:
+            return False
+        return result is True or (isinstance(result, dict) and bool(result))
+
     async def edit(self, channel_id: str, message_id: str, text: str) -> None:
         """Rewrite one of our own messages, which is how progress stays to one."""
         try:

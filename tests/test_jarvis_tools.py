@@ -163,6 +163,11 @@ async def test_tools_exist_only_on_the_jarvis_session(tmp_path: Path) -> None:
             "ask_user",
             # M90 WP4 (jarvis/exposure.py)
             "project_expose_request",
+            # M90 WP25 (jarvis/vault_tools.py): handles only, never a value
+            "credential_list",
+            "credential_request",
+            "credential_confirm",
+            "credential_report_leak",
             # terminal sessions (1.73.0, hooks.tools)
             "terminal_list",
             "terminal_read",

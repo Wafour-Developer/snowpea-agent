@@ -432,7 +432,7 @@ export interface ApprovalListResult {
       /** The proposal's id (jarvis.proposal.list), 'pp-…'. */
       id: string;
       /** What the proposal changes. */
-      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request";
       /** Server-written facts: what changes, where. */
       lines?: string[];
       /** Only a person at this machine confirms it (an app, the TUI or the local web page): a remote web login and a messenger may decline or press 'later' only (jarvis_person_only, details.reason 'local_only'). */
@@ -597,7 +597,7 @@ export interface ApprovalRequestParams {
     /** The proposal's id (jarvis.proposal.list), 'pp-…'. */
     id: string;
     /** What the proposal changes. */
-    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request";
     /** Server-written facts: what changes, where. */
     lines?: string[];
     /** Only a person at this machine confirms it (an app, the TUI or the local web page): a remote web login and a messenger may decline or press 'later' only (jarvis_person_only, details.reason 'local_only'). */
@@ -4353,7 +4353,7 @@ export interface JarvisProposalListResult {
     /** 'pp-…'; ApprovalProposal.id. */
     id: string;
     /** What it changes. */
-    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request";
     /** Made outside the person's own turn (a wake): the proactive rate limits apply. */
     proactive?: boolean;
     /** The approval request carrying the card while it is open. */
@@ -4609,6 +4609,256 @@ export interface JarvisTakeoverResult {
     /** True after jarvis.takeover without a limit, until jarvis.handback. */
     takenOver?: boolean;
   };
+}
+
+/** `jarvis.vault.add` params. Save a login from the secure form (M90 §9.6.3). The value goes only into the encrypted vault; params are never logged. A local person; a remote web login only with jarvis.vault.remoteAdd, reauth and the tunnel unlock (V3), and without allowSessions. */
+export interface JarvisVaultAddParams {
+  /** A local person only (§7.8.5). */
+  allowSessions?: boolean | "all" | string[];
+  confirmEachUse?: boolean;
+  expiresAt?: string | null;
+  /** Lowercase letters, digits, '-'. */
+  handle?: string | null;
+  label?: string | null;
+  /** Exact https origins, at most 5, no wildcards. */
+  origins: string[];
+  /** Never logged, echoed or returned. */
+  password: string;
+  /** A remote web login (V3): the remote password again, plus the tunnel unlock over the tunnel; only with jarvis.vault.remoteAdd. */
+  reauth?: string | null;
+  /** Never stored outside the encrypted record. */
+  username: string;
+}
+
+/** `jarvis.vault.add` result. */
+export interface JarvisVaultAddResult {
+  /** One saved login as the person's surfaces see it: never a value or a full username. */
+  credential: {
+    /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
+    allowSessions?: boolean | "all" | string[];
+    /** Ask the person before each use. */
+    confirmEachUse?: boolean;
+    createdAt?: string | null;
+    /** When it stops being used (ISO). */
+    expiresAt?: string | null;
+    /** Wrong passwords in the last 24 h. */
+    failures?: number;
+    /** The name Jarvis and workers use (e.g. github-com). */
+    handle: string;
+    /** Stable id (cred-...). */
+    id: string;
+    /** The person's own label. */
+    label?: string | null;
+    lastUsedAt?: string | null;
+    /** Exact https origins (https://host[:port]) it is filled on; at most 5. */
+    origins: string[];
+    /** 'login' only in M90. */
+    purpose?: "login";
+    /** 'suspect' after two wrong passwords in 24 h or a locked signal: no fill until the person replaces or re-confirms it. */
+    state?: "active" | "suspect" | "revoked";
+    /** The masked username (ab***@gmail.com). */
+    userHint: string;
+  };
+}
+
+/** `jarvis.vault.code` params. Answer a 2FA code request (§9.6.6): the code is filled once on the request's origin and never kept. People only. */
+export interface JarvisVaultCodeParams {
+  /** The one-time code (4-10 letters/digits); used once. */
+  code: string;
+  requestId: string;
+}
+
+/** `jarvis.vault.code` result. */
+export interface JarvisVaultCodeResult {
+  accepted: boolean;
+}
+
+/** `jarvis.vault.list` params. The Jarvis vault (M90 §9.6, capability jarvisVault): saved logins without values, where the key is, and open 2FA code requests. People only. */
+export type JarvisVaultListParams = Record<string, unknown>;
+
+/** `jarvis.vault.list` result. */
+export interface JarvisVaultListResult {
+  codeRequests?: ({
+    expiresAt: string;
+    handle: string;
+    origin: string;
+    requestId: string;
+    sessionId: string;
+  })[];
+  credentials?: ({
+    /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
+    allowSessions?: boolean | "all" | string[];
+    /** Ask the person before each use. */
+    confirmEachUse?: boolean;
+    createdAt?: string | null;
+    /** When it stops being used (ISO). */
+    expiresAt?: string | null;
+    /** Wrong passwords in the last 24 h. */
+    failures?: number;
+    /** The name Jarvis and workers use (e.g. github-com). */
+    handle: string;
+    /** Stable id (cred-...). */
+    id: string;
+    /** The person's own label. */
+    label?: string | null;
+    lastUsedAt?: string | null;
+    /** Exact https origins (https://host[:port]) it is filled on; at most 5. */
+    origins: string[];
+    /** 'login' only in M90. */
+    purpose?: "login";
+    /** 'suspect' after two wrong passwords in 24 h or a locked signal: no fill until the person replaces or re-confirms it. */
+    state?: "active" | "suspect" | "revoked";
+    /** The masked username (ab***@gmail.com). */
+    userHint: string;
+  })[];
+  /** jarvis.vault.enabled. */
+  enabled?: boolean;
+  /** Where the master key is: the OS keychain, or the 0600 key file (V1). */
+  keySource?: "keyring" | "file" | null;
+  /** Shown in Settings when the key is a file (V1). */
+  warning?: string | null;
+}
+
+/** `jarvis.vault.replace` params. Replace a login's value (clears 'suspect'). A local person only. */
+export interface JarvisVaultReplaceParams {
+  /** Id or handle. */
+  id: string;
+  password: string;
+  /** Omitted: the stored one stays. */
+  username?: string | null;
+}
+
+/** `jarvis.vault.replace` result. */
+export interface JarvisVaultReplaceResult {
+  /** One saved login as the person's surfaces see it: never a value or a full username. */
+  credential: {
+    /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
+    allowSessions?: boolean | "all" | string[];
+    /** Ask the person before each use. */
+    confirmEachUse?: boolean;
+    createdAt?: string | null;
+    /** When it stops being used (ISO). */
+    expiresAt?: string | null;
+    /** Wrong passwords in the last 24 h. */
+    failures?: number;
+    /** The name Jarvis and workers use (e.g. github-com). */
+    handle: string;
+    /** Stable id (cred-...). */
+    id: string;
+    /** The person's own label. */
+    label?: string | null;
+    lastUsedAt?: string | null;
+    /** Exact https origins (https://host[:port]) it is filled on; at most 5. */
+    origins: string[];
+    /** 'login' only in M90. */
+    purpose?: "login";
+    /** 'suspect' after two wrong passwords in 24 h or a locked signal: no fill until the person replaces or re-confirms it. */
+    state?: "active" | "suspect" | "revoked";
+    /** The masked username (ab***@gmail.com). */
+    userHint: string;
+  };
+}
+
+/** `jarvis.vault.revoke` params. Delete a login for good (logout: also forget its sites' cookies in Jarvis's browser). A remote web login needs reauth and the tunnel unlock (V3). */
+export interface JarvisVaultRevokeParams {
+  /** Id or handle. */
+  id: string;
+  /** Also forget the site's cookies in Jarvis's browser (host.site.forget). */
+  logout?: boolean;
+  /** A remote web login (V3). */
+  reauth?: string | null;
+}
+
+/** `jarvis.vault.revoke` result. */
+export interface JarvisVaultRevokeResult {
+  /** One saved login as the person's surfaces see it: never a value or a full username. */
+  credential: {
+    /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
+    allowSessions?: boolean | "all" | string[];
+    /** Ask the person before each use. */
+    confirmEachUse?: boolean;
+    createdAt?: string | null;
+    /** When it stops being used (ISO). */
+    expiresAt?: string | null;
+    /** Wrong passwords in the last 24 h. */
+    failures?: number;
+    /** The name Jarvis and workers use (e.g. github-com). */
+    handle: string;
+    /** Stable id (cred-...). */
+    id: string;
+    /** The person's own label. */
+    label?: string | null;
+    lastUsedAt?: string | null;
+    /** Exact https origins (https://host[:port]) it is filled on; at most 5. */
+    origins: string[];
+    /** 'login' only in M90. */
+    purpose?: "login";
+    /** 'suspect' after two wrong passwords in 24 h or a locked signal: no fill until the person replaces or re-confirms it. */
+    state?: "active" | "suspect" | "revoked";
+    /** The masked username (ab***@gmail.com). */
+    userHint: string;
+  };
+}
+
+/** `jarvis.vault.update` params. Label, confirmEachUse, expiresAt, allowSessions (never origins). A remote web login may only narrow. */
+export interface JarvisVaultUpdateParams {
+  /** A local person only, unless narrowing to false. */
+  allowSessions?: boolean | "all" | string[] | null;
+  confirmEachUse?: boolean | null;
+  /** ISO time; '' clears it (a local person only). */
+  expiresAt?: string | null;
+  /** Id or handle. */
+  id: string;
+  label?: string | null;
+}
+
+/** `jarvis.vault.update` result. */
+export interface JarvisVaultUpdateResult {
+  /** One saved login as the person's surfaces see it: never a value or a full username. */
+  credential: {
+    /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
+    allowSessions?: boolean | "all" | string[];
+    /** Ask the person before each use. */
+    confirmEachUse?: boolean;
+    createdAt?: string | null;
+    /** When it stops being used (ISO). */
+    expiresAt?: string | null;
+    /** Wrong passwords in the last 24 h. */
+    failures?: number;
+    /** The name Jarvis and workers use (e.g. github-com). */
+    handle: string;
+    /** Stable id (cred-...). */
+    id: string;
+    /** The person's own label. */
+    label?: string | null;
+    lastUsedAt?: string | null;
+    /** Exact https origins (https://host[:port]) it is filled on; at most 5. */
+    origins: string[];
+    /** 'login' only in M90. */
+    purpose?: "login";
+    /** 'suspect' after two wrong passwords in 24 h or a locked signal: no fill until the person replaces or re-confirms it. */
+    state?: "active" | "suspect" | "revoked";
+    /** The masked username (ab***@gmail.com). */
+    userHint: string;
+  };
+}
+
+/** `jarvis.vault.uses` params. A login's recent uses from the Jarvis ledger (handle and origin only). */
+export interface JarvisVaultUsesParams {
+  /** Id or handle. */
+  id: string;
+}
+
+/** `jarvis.vault.uses` result. */
+export interface JarvisVaultUsesResult {
+  uses?: ({
+    at: string;
+    handle: string;
+    origin?: string | null;
+    result: string;
+    sessionId?: string | null;
+    step: string;
+  })[];
 }
 
 /** `job.cancel` params. Cancel a scheduled job. */
@@ -12460,7 +12710,7 @@ export interface ApprovalPendingPayload {
       /** The proposal's id (jarvis.proposal.list), 'pp-…'. */
       id: string;
       /** What the proposal changes. */
-      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request";
       /** Server-written facts: what changes, where. */
       lines?: string[];
       /** Only a person at this machine confirms it (an app, the TUI or the local web page): a remote web login and a messenger may decline or press 'later' only (jarvis_person_only, details.reason 'local_only'). */
@@ -12981,6 +13231,19 @@ export interface JarvisBrowserStatePayload {
   state: "starting" | "ready" | "stopping" | "stopped" | "crashed" | "failed" | "unavailable";
 }
 
+/** `jarvis.credential.used` notification payload. */
+export interface JarvisCredentialUsedPayload {
+  at: string;
+  handle: string;
+  id: string;
+  origin?: string | null;
+  /** 'filled', 'submitted', an outcome ('ok', 'wrong_password', 'locked', 'captcha', 'otp_required', 'unknown') or a refusal code (credential_origin_mismatch, insecure, not_password_field, no_field, rate_limited, origin_changed, ...). */
+  result: string;
+  sessionId: string;
+  /** 'username', 'password', 'otp', 'submit' or 'outcome'. */
+  step: string;
+}
+
 /** `jarvis.decision` notification payload. */
 export interface JarvisDecisionPayload {
   /** The decision. */
@@ -13173,7 +13436,7 @@ export interface JarvisProposalChangedPayload {
     /** 'pp-…'; ApprovalProposal.id. */
     id: string;
     /** What it changes. */
-    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request";
     /** Made outside the person's own turn (a wake): the proactive rate limits apply. */
     proactive?: boolean;
     /** The approval request carrying the card while it is open. */
@@ -13258,6 +13521,49 @@ export interface JarvisStatePayload {
     /** The Jarvis session (SessionSummary.role 'jarvis'); null before it was first created. */
     sessionId?: string | null;
   };
+}
+
+/** `jarvis.vault.changed` notification payload. */
+export interface JarvisVaultChangedPayload {
+  /** 'added', 'replaced', 'updated', 'revoked', 'state' or 'notice'. */
+  action: string;
+  credential?: {
+    /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
+    allowSessions?: boolean | "all" | string[];
+    /** Ask the person before each use. */
+    confirmEachUse?: boolean;
+    createdAt?: string | null;
+    /** When it stops being used (ISO). */
+    expiresAt?: string | null;
+    /** Wrong passwords in the last 24 h. */
+    failures?: number;
+    /** The name Jarvis and workers use (e.g. github-com). */
+    handle: string;
+    /** Stable id (cred-...). */
+    id: string;
+    /** The person's own label. */
+    label?: string | null;
+    lastUsedAt?: string | null;
+    /** Exact https origins (https://host[:port]) it is filled on; at most 5. */
+    origins: string[];
+    /** 'login' only in M90. */
+    purpose?: "login";
+    /** 'suspect' after two wrong passwords in 24 h or a locked signal: no fill until the person replaces or re-confirms it. */
+    state?: "active" | "suspect" | "revoked";
+    /** The masked username (ab***@gmail.com). */
+    userHint: string;
+  } | null;
+  /** With 'notice': text for the person. */
+  message?: string | null;
+}
+
+/** `jarvis.vault.codeRequested` notification payload. */
+export interface JarvisVaultCodeRequestedPayload {
+  expiresAt: string;
+  handle: string;
+  origin: string;
+  requestId: string;
+  sessionId: string;
 }
 
 /** `job.event` notification payload. */
@@ -14874,6 +15180,13 @@ export interface MethodMap {
   "jarvis.session.set": { params: JarvisSessionSetParams; result: JarvisSessionSetResult };
   "jarvis.status": { params: JarvisStatusParams; result: JarvisStatusResult };
   "jarvis.takeover": { params: JarvisTakeoverParams; result: JarvisTakeoverResult };
+  "jarvis.vault.add": { params: JarvisVaultAddParams; result: JarvisVaultAddResult };
+  "jarvis.vault.code": { params: JarvisVaultCodeParams; result: JarvisVaultCodeResult };
+  "jarvis.vault.list": { params: JarvisVaultListParams; result: JarvisVaultListResult };
+  "jarvis.vault.replace": { params: JarvisVaultReplaceParams; result: JarvisVaultReplaceResult };
+  "jarvis.vault.revoke": { params: JarvisVaultRevokeParams; result: JarvisVaultRevokeResult };
+  "jarvis.vault.update": { params: JarvisVaultUpdateParams; result: JarvisVaultUpdateResult };
+  "jarvis.vault.uses": { params: JarvisVaultUsesParams; result: JarvisVaultUsesResult };
   "job.cancel": { params: JobCancelParams; result: JobCancelResult };
   "job.delete": { params: JobDeleteParams; result: JobDeleteResult };
   "job.list": { params: JobListParams; result: JobListResult };
@@ -15179,6 +15492,13 @@ export type ClientMethod =
   | "jarvis.session.set"
   | "jarvis.status"
   | "jarvis.takeover"
+  | "jarvis.vault.add"
+  | "jarvis.vault.code"
+  | "jarvis.vault.list"
+  | "jarvis.vault.replace"
+  | "jarvis.vault.revoke"
+  | "jarvis.vault.update"
+  | "jarvis.vault.uses"
   | "job.cancel"
   | "job.delete"
   | "job.list"
@@ -15398,6 +15718,7 @@ export interface EventMap {
   "integration.changed": IntegrationChangedPayload;
   "jarvis.access": JarvisAccessPayload;
   "jarvis.browser.state": JarvisBrowserStatePayload;
+  "jarvis.credential.used": JarvisCredentialUsedPayload;
   "jarvis.decision": JarvisDecisionPayload;
   "jarvis.delegation.changed": JarvisDelegationChangedPayload;
   "jarvis.escalation": JarvisEscalationPayload;
@@ -15407,6 +15728,8 @@ export interface EventMap {
   "jarvis.proposal.changed": JarvisProposalChangedPayload;
   "jarvis.session.changed": JarvisSessionChangedPayload;
   "jarvis.state": JarvisStatePayload;
+  "jarvis.vault.changed": JarvisVaultChangedPayload;
+  "jarvis.vault.codeRequested": JarvisVaultCodeRequestedPayload;
   "job.event": JobEventPayload;
   "lsp.changed": LspChangedPayload;
   "lsp.install.progress": LspInstallProgressPayload;
@@ -15456,6 +15779,7 @@ export const EVENT_NAMES: readonly EventName[] = [
   "integration.changed",
   "jarvis.access",
   "jarvis.browser.state",
+  "jarvis.credential.used",
   "jarvis.decision",
   "jarvis.delegation.changed",
   "jarvis.escalation",
@@ -15465,6 +15789,8 @@ export const EVENT_NAMES: readonly EventName[] = [
   "jarvis.proposal.changed",
   "jarvis.session.changed",
   "jarvis.state",
+  "jarvis.vault.changed",
+  "jarvis.vault.codeRequested",
   "job.event",
   "lsp.changed",
   "lsp.install.progress",

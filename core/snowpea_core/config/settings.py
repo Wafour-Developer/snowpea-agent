@@ -1195,6 +1195,21 @@ class JarvisBrowserSettings(_Model):
     remoteView: bool = True
 
 
+class JarvisVaultSettings(_Model):
+    """The Jarvis vault (M90 §9.6, §12; WP25).  All a local person's (jarvis.*)."""
+
+    #: Saved logins may be added and used.
+    enabled: bool = True
+    #: V1: without an OS keychain, keep the master key in a 0600 file in the home.
+    keyFileFallback: bool = True
+    #: V3: a remote web login may add and revoke (reauth + tunnel unlock), never read.
+    remoteAdd: bool = True
+    #: V2: take logins typed into a chat out before any model turn (a safety net).
+    chatCapture: bool = True
+    #: Login attempts per credential per day (§9.6.5).
+    maxAttemptsPerDay: int = Field(default=5, ge=1, le=50)
+
+
 class JarvisSettings(_Model):
     """Jarvis mode (M19, beta, 1.53.0): one supervising session per daemon.
 
@@ -1224,6 +1239,8 @@ class JarvisSettings(_Model):
     exposeBrowser: bool = True
     #: M90 §7: Jarvis's own headless browser (``session_create {browser: true}``).
     browser: JarvisBrowserSettings = Field(default_factory=JarvisBrowserSettings)
+    #: M90 §9.6: the logins Jarvis may use (the vault).
+    vault: JarvisVaultSettings = Field(default_factory=JarvisVaultSettings)
     proactive: JarvisProactiveSettings = Field(default_factory=JarvisProactiveSettings)
     briefing: JarvisBriefingSettings = Field(default_factory=JarvisBriefingSettings)
     briefings: JarvisBriefingsSettings = Field(default_factory=JarvisBriefingsSettings)

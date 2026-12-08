@@ -2774,6 +2774,9 @@ ProposalKind = Literal[
     "browser_login",
     "onboarding_notify",
     "browser_private_host",
+    # M90 §9.6 (WP25): save a login captured from a chat / ask for a login.
+    "credential_confirm",
+    "credential_request",
 ]
 
 #: The buttons a proposal card may carry besides confirm/decline (M90 §3.1).
@@ -13458,6 +13461,168 @@ class BrowserViewEndedNotification(Payload):
             "host_gone or closed."
         )
     )
+# -- M90 §9.6: the Jarvis vault (capability jarvisVault) ---------------------------
+
+
+class JarvisCredential(Payload):
+    """One saved login as the person's surfaces see it: never a value or a full username."""
+
+    id: str = Field(description="Stable id (cred-...).")
+    handle: str = Field(description="The name Jarvis and workers use (e.g. github-com).")
+    label: str | None = Field(default=None, description="The person's own label.")
+    origins: list[str] = Field(
+        description="Exact https origins (https://host[:port]) it is filled on; at most 5.")
+    userHint: str = Field(description="The masked username (ab***@gmail.com).")
+    purpose: Literal["login"] = Field(default="login", description="'login' only in M90.")
+    confirmEachUse: bool = Field(default=False, description="Ask the person before each use.")
+    expiresAt: str | None = Field(default=None, description="When it stops being used (ISO).")
+    state: Literal["active", "suspect", "revoked"] = Field(
+        default="active",
+        description=(
+            "'suspect' after two wrong passwords in 24 h or a locked signal: no fill until "
+            "the person replaces or re-confirms it."
+        ),
+    )
+    allowSessions: bool | Literal["all"] | list[str] = Field(
+        default=False,
+        description=(
+            "M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or "
+            "project roots. Each session still asks the person once."
+        ),
+    )
+    createdAt: str | None = Field(default=None)
+    lastUsedAt: str | None = Field(default=None)
+    failures: int = Field(default=0, description="Wrong passwords in the last 24 h.")
+
+
+class JarvisVaultCodeRequest(Payload):
+    """An open 2FA code request (§9.6.6): the site sent the person a one-time code."""
+
+    requestId: str
+    handle: str
+    origin: str
+    sessionId: str
+    expiresAt: str
+
+
+class JarvisVaultListResult(Payload):
+    credentials: list[JarvisCredential] = Field(default_factory=list)
+    enabled: bool = Field(default=True, description="jarvis.vault.enabled.")
+    keySource: Literal["keyring", "file"] | None = Field(
+        default=None,
+        description="Where the master key is: the OS keychain, or the 0600 key file (V1).",
+    )
+    warning: str | None = Field(
+        default=None, description="Shown in Settings when the key is a file (V1)."
+    )
+    codeRequests: list[JarvisVaultCodeRequest] = Field(default_factory=list)
+
+
+class JarvisVaultAddParams(Payload):
+    handle: str | None = Field(default=None, description="Lowercase letters, digits, '-'.")
+    label: str | None = None
+    origins: list[str] = Field(description="Exact https origins, at most 5, no wildcards.")
+    username: str = Field(description="Never stored outside the encrypted record.")
+    password: str = Field(description="Never logged, echoed or returned.")
+    confirmEachUse: bool = False
+    expiresAt: str | None = None
+    allowSessions: bool | Literal["all"] | list[str] = Field(
+        default=False, description="A local person only (§7.8.5)."
+    )
+    reauth: str | None = Field(
+        default=None,
+        description=(
+            "A remote web login (V3): the remote password again, plus the tunnel unlock over "
+            "the tunnel; only with jarvis.vault.remoteAdd."
+        ),
+    )
+
+
+class JarvisVaultReplaceParams(Payload):
+    id: str = Field(description="Id or handle.")
+    username: str | None = Field(default=None, description="Omitted: the stored one stays.")
+    password: str
+
+
+class JarvisVaultUpdateParams(Payload):
+    id: str = Field(description="Id or handle.")
+    label: str | None = None
+    confirmEachUse: bool | None = None
+    expiresAt: str | None = Field(
+        default=None, description="ISO time; '' clears it (a local person only)."
+    )
+    allowSessions: bool | Literal["all"] | list[str] | None = Field(
+        default=None, description="A local person only, unless narrowing to false."
+    )
+
+
+class JarvisVaultRevokeParams(Payload):
+    id: str = Field(description="Id or handle.")
+    logout: bool = Field(
+        default=False,
+        description="Also forget the site's cookies in Jarvis's browser (host.site.forget).",
+    )
+    reauth: str | None = Field(default=None, description="A remote web login (V3).")
+
+
+class JarvisVaultIdParams(Payload):
+    id: str = Field(description="Id or handle.")
+
+
+class JarvisVaultCredentialResult(Payload):
+    credential: JarvisCredential
+
+
+class JarvisVaultUse(Payload):
+    """One ledger line of a credential's use: never a value or a username."""
+
+    at: str
+    handle: str
+    origin: str | None = None
+    step: str
+    sessionId: str | None = None
+    result: str
+
+
+class JarvisVaultUsesResult(Payload):
+    uses: list[JarvisVaultUse] = Field(default_factory=list)
+
+
+class JarvisVaultCodeParams(Payload):
+    requestId: str
+    code: str = Field(description="The one-time code (4-10 letters/digits); used once.")
+
+
+class JarvisVaultCodeResult(Payload):
+    accepted: bool
+
+
+class JarvisVaultChangedNotification(Payload):
+    """jarvis.vault.changed: a login was added, replaced, updated, revoked, changed state."""
+
+    action: str = Field(
+        description="'added', 'replaced', 'updated', 'revoked', 'state' or 'notice'."
+    )
+    credential: JarvisCredential | None = None
+    message: str | None = Field(default=None, description="With 'notice': text for the person.")
+
+
+class JarvisCredentialUsedNotification(Payload):
+    """jarvis.credential.used: one step of a vault login (§9.6.4); never a value."""
+
+    id: str
+    handle: str
+    origin: str | None = None
+    step: str = Field(description="'username', 'password', 'otp', 'submit' or 'outcome'.")
+    sessionId: str
+    result: str = Field(
+        description=(
+            "'filled', 'submitted', an outcome ('ok', 'wrong_password', 'locked', 'captcha', "
+            "'otp_required', 'unknown') or a refusal code (credential_origin_mismatch, "
+            "insecure, not_password_field, no_field, rate_limited, origin_changed, ...)."
+        )
+    )
+    at: str
 
 
 class BrowserModuleInstance(Payload):
@@ -15493,6 +15658,65 @@ METHODS: dict[str, RpcMethod] = {
             "s2c",
         ),
         _m(
+            "jarvis.vault.list",
+            Empty,
+            JarvisVaultListResult,
+            (
+                "The Jarvis vault (M90 §9.6, capability jarvisVault): saved logins without "
+                "values, where the key is, and open 2FA code requests. People only."
+            ),
+        ),
+        _m(
+            "jarvis.vault.add",
+            JarvisVaultAddParams,
+            JarvisVaultCredentialResult,
+            (
+                "Save a login from the secure form (M90 §9.6.3). The value goes only into the "
+                "encrypted vault; params are never logged. A local person; a remote web login "
+                "only with jarvis.vault.remoteAdd, reauth and the tunnel unlock (V3), and "
+                "without allowSessions."
+            ),
+        ),
+        _m(
+            "jarvis.vault.replace",
+            JarvisVaultReplaceParams,
+            JarvisVaultCredentialResult,
+            "Replace a login's value (clears 'suspect'). A local person only.",
+        ),
+        _m(
+            "jarvis.vault.update",
+            JarvisVaultUpdateParams,
+            JarvisVaultCredentialResult,
+            (
+                "Label, confirmEachUse, expiresAt, allowSessions (never origins). A remote web "
+                "login may only narrow."
+            ),
+        ),
+        _m(
+            "jarvis.vault.revoke",
+            JarvisVaultRevokeParams,
+            JarvisVaultCredentialResult,
+            (
+                "Delete a login for good (logout: also forget its sites' cookies in Jarvis's "
+                "browser). A remote web login needs reauth and the tunnel unlock (V3)."
+            ),
+        ),
+        _m(
+            "jarvis.vault.uses",
+            JarvisVaultIdParams,
+            JarvisVaultUsesResult,
+            "A login's recent uses from the Jarvis ledger (handle and origin only).",
+        ),
+        _m(
+            "jarvis.vault.code",
+            JarvisVaultCodeParams,
+            JarvisVaultCodeResult,
+            (
+                "Answer a 2FA code request (§9.6.6): the code is filled once on the request's "
+                "origin and never kept. People only."
+            ),
+        ),
+        _m(
             "jarvis.proposal.list",
             JarvisProposalListParams,
             JarvisProposalListResult,
@@ -15897,6 +16121,10 @@ EVENTS: dict[str, type[BaseModel]] = {
     # M90 §9.4 (browserRemoteView): to the one viewing connection only, never stored.
     "browser.view.frame": BrowserViewFrameNotification,
     "browser.view.ended": BrowserViewEndedNotification,
+    # M90 §9.6 (jarvisVault): person-only (jarvis.*); never a value.
+    "jarvis.vault.changed": JarvisVaultChangedNotification,
+    "jarvis.vault.codeRequested": JarvisVaultCodeRequest,
+    "jarvis.credential.used": JarvisCredentialUsedNotification,
 }
 
 CAPABILITIES: list[str] = [
@@ -16212,6 +16440,11 @@ CAPABILITIES: list[str] = [
     # M90 §9.4 (WP8): browser.view.open/input/ack/close, browser.view.frame / ended,
     # host.view.*; settings jarvis.browser.remoteView.
     "browserRemoteView",
+    # M90 §9.6 (WP25, WP26): the Jarvis vault: jarvis.vault.*, jarvis.vault.changed,
+    # jarvis.vault.codeRequested, jarvis.credential.used, proposals credential_confirm /
+    # credential_request, settings jarvis.vault.*, the browser_login worker tool and
+    # session_create credentials.
+    "jarvisVault",
 ]
 
 #: M19 capabilities (1.53.0) declared with the contract but not advertised in
@@ -16543,6 +16776,14 @@ IMPLEMENTED_METHODS: frozenset[str] = frozenset(
         "host.human.ended",
         "host.view.frame",
         "host.view.ended",
+        # M90 §9.6 (capability jarvisVault)
+        "jarvis.vault.list",
+        "jarvis.vault.add",
+        "jarvis.vault.replace",
+        "jarvis.vault.update",
+        "jarvis.vault.revoke",
+        "jarvis.vault.uses",
+        "jarvis.vault.code",
     }
 )
 

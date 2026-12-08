@@ -50,6 +50,10 @@ class FakeAdapter:
         self.button_updates: list[tuple[str, str, str]] = []
         #: Set False to act as a platform that cannot redraw buttons.
         self.can_update_buttons = True
+        #: ``(channel_id, message_id)`` of every ``delete_message`` (M90 §9.6.3).
+        self.deleted: list[tuple[str, str]] = []
+        #: Set False to act as a platform whose bot cannot delete a user's message.
+        self.can_delete = True
         self.started = False
         self.stopped = False
         self._on_message: OnMessage | None = None
@@ -76,6 +80,13 @@ class FakeAdapter:
 
     async def typing(self, channel_id: str) -> None:
         self.typing_calls.append(channel_id)
+
+    async def delete_message(self, channel_id: str, message_id: str) -> bool:
+        """Like Telegram's deleteMessage; ``can_delete`` False acts as Discord/Slack."""
+        if not self.can_delete:
+            raise RuntimeError("this platform cannot delete a user's message")
+        self.deleted.append((channel_id, message_id))
+        return True
 
     async def edit(self, channel_id: str, message_id: str, text: str) -> None:
         self.edits.append((channel_id, message_id, text))

@@ -83,6 +83,9 @@ class SessionManager:
         #: ``callback(session)`` for every new session, before it is announced
         #: (1.56.0): the Jarvis service stores its per-session switch.
         self.on_created: Any = None
+        #: More ``callback(session)`` hooks, run after :attr:`on_created` (M90
+        #: WP26: ``browser_login`` for a project a vault credential allows).
+        self.created_hooks: list[Any] = []
 
     def mark_active(self, session: Session) -> bool:
         """Make ``session`` the active one; False for a subagent or job run.
@@ -299,6 +302,11 @@ class SessionManager:
                 created(session)
             except Exception:  # noqa: BLE001 - a hook never fails a create
                 log.warning("on_created hook failed for %s", session.id, exc_info=True)
+        for hook in list(self.created_hooks):
+            try:
+                hook(session)
+            except Exception:  # noqa: BLE001 - a hook never fails a create
+                log.warning("created hook failed for %s", session.id, exc_info=True)
         await self.announce_sessions_changed("created", session.id)
         return session
 

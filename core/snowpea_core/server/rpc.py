@@ -304,7 +304,13 @@ class RpcDispatcher:
         except Exception as exc:  # noqa: BLE001 - handlers must not kill the loop
             from snowpea_core.server.person_gate import connection_kind
 
-            if getattr(self.core, "stopping", False):
+            if method in NO_LOG_METHODS:
+                error_id = errors.new_error_id()
+                log.error("handler for %s failed: %s (error id %s)", method,
+                          type(exc).__name__, error_id)
+                err = RpcError(errors.INTERNAL, errors.internal_text(error_id),
+                               {"errorId": error_id})
+            elif getattr(self.core, "stopping", False):
                 # Field fix 2026-12-08: a request caught by the stop (job.list
                 # on a closed store during an update) is a retryable refusal,
                 # not an internal error.
@@ -431,9 +437,17 @@ class RpcDispatcher:
 #: error of a call that holds one never echoes any input back.
 SECRET_PARAMS: frozenset[str] = frozenset(
     {"reauth", "token", "password", "pastedKey", "secret", "launchNonce",
-     # M90 §9 (WP8): a one-time code, a view ticket, the view's typed input.
-     "code", "ticket", "events"}
+     # M90 §9 (WP8): a one-time code, a view ticket, the view's typed input;
+     # M90 §9.6 (WP25): the vault's username.
+     "code", "ticket", "events", "username"}
 )
+
+#: M90 §9.6.2: methods whose failure is logged by type only (no exception text,
+#: which could hold a param) and answered without it.
+NO_LOG_METHODS: frozenset[str] = frozenset({
+    "jarvis.vault.add", "jarvis.vault.replace", "jarvis.vault.update",
+    "jarvis.vault.revoke", "jarvis.vault.code",
+})
 
 
 def _without_secrets(exc: ValidationError, raw: dict[str, Any]) -> list[Any]:

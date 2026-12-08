@@ -288,6 +288,16 @@ PERSON_METHODS: dict[str, bool] = {
     "browser.view.input": False,
     "browser.view.ack": False,
     "browser.view.close": False,
+    # M90 §9.6.8 (WP25): the vault.  People only; replacing a value is a local
+    # person's; add/revoke from a remote web login need reauth and the tunnel
+    # unlock, update from there only narrows (V3, the handlers check).
+    "jarvis.vault.list": False,
+    "jarvis.vault.add": False,
+    "jarvis.vault.replace": True,
+    "jarvis.vault.update": False,
+    "jarvis.vault.revoke": False,
+    "jarvis.vault.uses": False,
+    "jarvis.vault.code": False,
     # M90 §3: people read Jarvis's proposal history (a remote web login too).
     "jarvis.proposal.list": False,
     # M90 §2: Jarvis's setup steps are the person's (a remote web login too).

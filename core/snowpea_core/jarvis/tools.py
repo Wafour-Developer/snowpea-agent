@@ -935,6 +935,49 @@ def _title_from(prompt: str, title: str | None) -> str | None:
     return (first[:59] + "…" if len(first) > 60 else first) or None
 
 
+#: Most logins one browser task may be given.
+MAX_TASK_CREDENTIALS = 5
+
+
+def credential_allowance(ctx: ToolContext, service: JarvisService,
+                         args: dict[str, Any]) -> frozenset[str]:
+    """M90 §9.6.4: the vault credential ids a new browser task may use.
+
+    Fixed here, once: only in Jarvis's answer to the person's own request
+    (``proposal_tools.person_request``: a person's connection or the bound
+    messenger person, no wake or worker report joined), and never in a turn
+    marked tainted (``Session.tainted_turns``, §18.11.3).  A worker (always
+    tainted: it reads web pages) can never add one."""
+    wanted = args.get("credentials")
+    if not wanted:
+        return frozenset()
+    if not isinstance(wanted, list) or not all(isinstance(h, str) and h for h in wanted) \
+            or len(wanted) > MAX_TASK_CREDENTIALS:
+        raise Refused(f"credentials is a list of at most {MAX_TASK_CREDENTIALS} login handles "
+                      "(credential_list)")
+    from snowpea_core.jarvis.proposal_tools import person_request
+    from snowpea_core.jarvis.vault import vault_of
+
+    turn = getattr(ctx.session, "current_turn", None)
+    if person_request(ctx) is None or (
+            turn and turn in (getattr(ctx.session, "tainted_turns", None) or ())):
+        raise Refused(
+            "a saved login can be given to a task only while you answer the person's own "
+            "request (not in a wake, a scheduled task or after reading web, mail or worker "
+            "output); ask the person to request it")
+    vault = vault_of(service.core)
+    ids: list[str] = []
+    for handle in wanted:
+        row = vault.find(handle)
+        if row is None:
+            raise Refused(f"no saved login {handle!r}; see credential_list")
+        why = vault.usable(row)
+        if why:
+            raise Refused(why)
+        ids.append(str(row["id"]))
+    return frozenset(ids)
+
+
 async def _create_browser_session(
     service: JarvisService, ctx: ToolContext, args: dict[str, Any]
 ) -> ToolResult:
@@ -975,6 +1018,7 @@ async def _create_browser_session(
     _authorized(service, ctx, None, str(workdir))
     prompt = _plain(_text(args, "prompt", limit=PROMPT_MAX_CHARS))
     title = _title_from(prompt, _text(args, "title", required=False, limit=120) or None)
+    allowance = credential_allowance(ctx, service, args)
     browsers = browser_agents.service_of(core)
     browsers.attach()
     try:
@@ -987,6 +1031,12 @@ async def _create_browser_session(
     session.unattended = True
     session.host_tools_from = JARVIS_BROWSER_ALIAS
     session.title = title
+    if allowance:
+        # M90 §9.6.4: the logins this task may use, fixed now; browser_login.
+        from snowpea_core.jarvis import vault_login
+
+        session.credential_allowance = allowance
+        vault_login.install(session)
     if core.store is not None:
         with contextlib.suppress(Exception):
             await core.store.update_host_tools_from(session.id, JARVIS_BROWSER_ALIAS)
@@ -1020,6 +1070,8 @@ async def session_create(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     service = _service(ctx)
     if args.get("browser"):
         return await _create_browser_session(service, ctx, args)
+    if args.get("credentials"):
+        raise Refused("credentials are for a browser task (browser: true) only")
     name = _text(args, "project")
     root = service.projects.resolve(name)
     if root is None or not service.projects.exposed(root):
@@ -1638,6 +1690,14 @@ def build_tools(service: JarvisService) -> list[Tool]:
                 },
                 "prompt": {"type": "string", "description": "First message (plain text)."},
                 "title": {"type": "string"},
+                "credentials": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "With browser: saved login handles (credential_list) the task may "
+                        "log in with (browser_login); only when the person asked for it now."
+                    ),
+                },
                 "cli": {
                     "type": "string",
                     "enum": ["claude", "codex", "agy", "cursor"],

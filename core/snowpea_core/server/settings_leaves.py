@@ -111,6 +111,9 @@ COMMAND_LIKE: dict[str, tuple[str, frozenset[str]]] = {
     # 1.56.0: lets a remote web login give Jarvis grants (with its password
     # again): authority of the daemon itself, a local person's switch only.
     "jarvis.delegation.remoteGrant": (DAEMON, NOBODY),
+    # M90 §9.6 (V1, V3): where the vault key may live, and remote adds.
+    "jarvis.vault.keyFileFallback": (DAEMON, NOBODY),
+    "jarvis.vault.remoteAdd": (DAEMON, NOBODY),
     # 1.56.0: whether a new session starts in Jarvis's sight (the per-session
     # switch's default): a local person's choice, like the switch above.
     "jarvis.sessions.default": (DAEMON, NOBODY),
@@ -243,7 +246,8 @@ PLAIN: dict[str, str] = {
         "external.view "
         "folder messenger.allowGrants messenger.route model notify.inApp notify.messenger "
         "notify.os proactive.decided proactive.error proactive.finished proactive.needsYou "
-        "onboarding.remindDays proposals.proactive quietMinutes stallMinutes"
+        "onboarding.remindDays proposals.proactive quietMinutes stallMinutes "
+        "vault.chatCapture vault.enabled vault.maxAttemptsPerDay"
     ),
     "lsp": "autoInstall disabled enable enabled idleTimeoutSec",
     "mcp": "enabled permissions.*",

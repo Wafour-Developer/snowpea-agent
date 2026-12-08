@@ -98,6 +98,7 @@ Server capabilities advertised in the `system.hello` result:
 - `jarvisRemote`
 - `jarvisRemoteGrant`
 - `jarvisSessionSwitch`
+- `jarvisVault`
 - `jobApprovals`
 - `jobMissedRuns`
 - `jobRuns`
@@ -310,6 +311,13 @@ Server capabilities advertised in the `system.hello` result:
 | [`jarvis.session.set`](#jarvissessionset) | client → server | Jarvis mode (1.56.0, capability jarvisSessionSwitch): turn one session's Jarvis switch on or off. A person only: a local connection or a remote web login (jarvis_person_only for a browser, a connector or an in-process caller; Jarvis has no tool for it). jarvis_disabled while Jarvis mode is off; invalid_params (details.reason project_hidden / jarvis_session / browser_hidden) when the switch is locked. Off hands what waits for Jarvis there to the person at once (route null, reason session_off); on routes what waits as if just asked (session_on). Grants are not touched. Announced as jarvis.session.changed. |
 | [`jarvis.status`](#jarvisstatus) | client → server | Jarvis mode (1.53.0, WP3): enabled, the Jarvis session, model, folder, budget, pauses. |
 | [`jarvis.takeover`](#jarvistakeover) | client → server | Jarvis mode (1.53.0, WP2): the person takes one session back; Jarvis stops deciding for it until jarvis.handback or the given minutes. |
+| [`jarvis.vault.add`](#jarvisvaultadd) | client → server | Save a login from the secure form (M90 §9.6.3). The value goes only into the encrypted vault; params are never logged. A local person; a remote web login only with jarvis.vault.remoteAdd, reauth and the tunnel unlock (V3), and without allowSessions. |
+| [`jarvis.vault.code`](#jarvisvaultcode) | client → server | Answer a 2FA code request (§9.6.6): the code is filled once on the request's origin and never kept. People only. |
+| [`jarvis.vault.list`](#jarvisvaultlist) | client → server | The Jarvis vault (M90 §9.6, capability jarvisVault): saved logins without values, where the key is, and open 2FA code requests. People only. |
+| [`jarvis.vault.replace`](#jarvisvaultreplace) | client → server | Replace a login's value (clears 'suspect'). A local person only. |
+| [`jarvis.vault.revoke`](#jarvisvaultrevoke) | client → server | Delete a login for good (logout: also forget its sites' cookies in Jarvis's browser). A remote web login needs reauth and the tunnel unlock (V3). |
+| [`jarvis.vault.update`](#jarvisvaultupdate) | client → server | Label, confirmEachUse, expiresAt, allowSessions (never origins). A remote web login may only narrow. |
+| [`jarvis.vault.uses`](#jarvisvaultuses) | client → server | A login's recent uses from the Jarvis ledger (handle and origin only). |
 | [`job.cancel`](#jobcancel) | client → server | Cancel a scheduled job. |
 | [`job.delete`](#jobdelete) | client → server | Delete a job, its schedule and run history; optionally its run sessions. |
 | [`job.list`](#joblist) | client → server | List scheduled jobs and their next run times. |
@@ -666,7 +674,7 @@ List tool calls still waiting for a decision.
 
 | field | type | required | description |
 |---|---|---|---|
-| `requests` | `({ args?: Record<string, unknown>; argsEscaped?: boolean \| null; blocked?: { by: string; kind?: string \| null; match?: string \| null; why: string; } \| null; diff?: string \| null; external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; externalTerminal?: { pane: string; text: string; } \| null; folder?: string \| null; guard?: string \| null; job?: { id: string; title?: string \| null; } \| null; neverDelegable?: boolean \| null; note?: string; paths?: string[] \| null; personOnly?: boolean \| null; proposal?: { actions?: ({ id: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote"; label: string; personOnly: boolean; })[]; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host"; lines?: string[]; localOnly?: boolean; locale?: string; note?: string \| null; options?: ({ detail?: string \| null; label: string; picked?: boolean; })[] \| null; secureLink?: { deepLink?: string \| null; kind: "settings" \| "remoteView"; localOnly?: boolean; webPath?: string \| null; } \| null; title: string; } \| null; reason?: string \| null; reasonCode?: string \| null; remember?: { display: string; exactLine?: boolean \| null; kind?: "script" \| null; note?: string \| null; pattern: string; scopes: ("project" \| "always")[]; script?: { path: string; sha256: string; } \| null; scripts?: ({ path: string; sha256: string; })[] \| null; } \| null; requestId: string; risk?: string; route?: "person" \| "jarvis" \| "auto" \| null; scopeHint?: "once" \| "session" \| "project" \| "always" \| "site" \| "task"; sessionId: string; site?: string \| null; timeoutSec?: number; tool: string; uncheckedWhy?: ({ file?: string \| null; line?: number \| null; part: string; reason: string; text: string; })[] \| null; })[]` | no | Approvals still pending. |
+| `requests` | `({ args?: Record<string, unknown>; argsEscaped?: boolean \| null; blocked?: { by: string; kind?: string \| null; match?: string \| null; why: string; } \| null; diff?: string \| null; external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; externalTerminal?: { pane: string; text: string; } \| null; folder?: string \| null; guard?: string \| null; job?: { id: string; title?: string \| null; } \| null; neverDelegable?: boolean \| null; note?: string; paths?: string[] \| null; personOnly?: boolean \| null; proposal?: { actions?: ({ id: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote"; label: string; personOnly: boolean; })[]; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host" \| "credential_confirm" \| "credential_request"; lines?: string[]; localOnly?: boolean; locale?: string; note?: string \| null; options?: ({ detail?: string \| null; label: string; picked?: boolean; })[] \| null; secureLink?: { deepLink?: string \| null; kind: "settings" \| "remoteView"; localOnly?: boolean; webPath?: string \| null; } \| null; title: string; } \| null; reason?: string \| null; reasonCode?: string \| null; remember?: { display: string; exactLine?: boolean \| null; kind?: "script" \| null; note?: string \| null; pattern: string; scopes: ("project" \| "always")[]; script?: { path: string; sha256: string; } \| null; scripts?: ({ path: string; sha256: string; })[] \| null; } \| null; requestId: string; risk?: string; route?: "person" \| "jarvis" \| "auto" \| null; scopeHint?: "once" \| "session" \| "project" \| "always" \| "site" \| "task"; sessionId: string; site?: string \| null; timeoutSec?: number; tool: string; uncheckedWhy?: ({ file?: string \| null; line?: number \| null; part: string; reason: string; text: string; })[] \| null; })[]` | no | Approvals still pending. |
 
 ### `approval.request`
 
@@ -691,7 +699,7 @@ Ask the client to approve a tool call.
 | `note` | `string` | no | Extra warning shown with the prompt, e.g. "modifies snowpea configuration". |
 | `paths` | `string[] \| null` | no | With reasonCode: the resolved absolute paths concerned (1.30.0). |
 | `personOnly` | `boolean \| null` | no | True on a request only a person may answer (1.53.0): Jarvis's delegation_set proposal (tool 'delegation_set', args {scope, target, level, allow, expiresAt, note}, from the Jarvis session). Answered with approval.respond {decision, scope: 'once'}: 'allow' only from a person's connection (else jarvis_person_only); 'deny' from anyone who sees it. 1.61.0: also a blocked call put to the person (blocked); a local browser 0.4.0+ may allow a security ask (blocked or reason set) of its own session with actor 'person' and personConfirm 'window' (capability browserPersonApprovals). |
-| `proposal` | `{ actions?: ({ id: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote"; label: string; personOnly: boolean; })[]; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host"; lines?: string[]; localOnly?: boolean; locale?: string; note?: string \| null; options?: ({ detail?: string \| null; label: string; picked?: boolean; })[] \| null; secureLink?: { deepLink?: string \| null; kind: "settings" \| "remoteView"; localOnly?: boolean; webPath?: string \| null; } \| null; title: string; } \| null` | no | M90 (jarvisProposals): the request is a Jarvis proposal (tool 'proposal', personOnly true); draw its card from this. A client that does not know it shows the generic person-only card, which still confirms or declines it. Null otherwise. |
+| `proposal` | `{ actions?: ({ id: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote"; label: string; personOnly: boolean; })[]; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host" \| "credential_confirm" \| "credential_request"; lines?: string[]; localOnly?: boolean; locale?: string; note?: string \| null; options?: ({ detail?: string \| null; label: string; picked?: boolean; })[] \| null; secureLink?: { deepLink?: string \| null; kind: "settings" \| "remoteView"; localOnly?: boolean; webPath?: string \| null; } \| null; title: string; } \| null` | no | M90 (jarvisProposals): the request is a Jarvis proposal (tool 'proposal', personOnly true); draw its card from this. A client that does not know it shows the generic person-only card, which still confirms or declines it. Null otherwise. |
 | `reason` | `string \| null` | no | Why core put this request to the person whatever the mode (1.54.0): 'cannot be checked against your block list' when the security lists are set and part of the call cannot be seen (a program only the shell knows, eval of a variable, a pipe into a shell, a path only the shell knows). Such a request is personOnly, routed to the person, never cached or remembered. Null otherwise. 1.55.0 (security review 6) adds two values: 'acts on snowpea's own controls' (the line runs snowpea's own CLI or code, or changes snowpea's own hooks, plugins, skills, commands or agents: asked in every mode, whatever the lists and settings say) and 'cannot tell what this code changes' (only code the check cannot resolve is in the way; security.unknownCode: 'allow' switches this one off). note carries the sentence for the person. |
 | `reasonCode` | `string \| null` | no | Why a call is asked by what it touches (1.30.0): 'config' (snowpea settings), 'secret' (a credential or key file), 'outside_project' (a write outside the session's project). 1.61.0, with blocked: 'blocked_command' (a command on the block list, the person's own patterns included), 'blocked_path' (a protected path) or 'blocked_control' (snowpea's own control files or the security lists themselves). Null for an ordinary ask. |
 | `remember` | `{ display: string; exactLine?: boolean \| null; kind?: "script" \| null; note?: string \| null; pattern: string; scopes: ("project" \| "always")[]; script?: { path: string; sha256: string; } \| null; scripts?: ({ path: string; sha256: string; })[] \| null; } \| null` | no | For a shell command (1.34.0, capability 'shellRemember'): the rule a 'project' or 'always' answer would store. Null when only 'once' (or 'session') can be given: a compound or complex line (; && \|\| \| & backticks $ redirects, heredocs, an env-var prefix, unquoted subshells or globs), a program named by a path or with non-ASCII letters, an argument that runs a command (--upload-pack, -c, --exec, rg --pre, …), sudo/su/doas, rm/dd/chmod/kill and the like, shells, interpreters and editors, network tools, npx-style package runners, git push/reset/clean/rm/fetch/pull/clone and other history rewrites, onceOnly args, an agent-switch guard, any reasonCode, and every non-shell call. Core keeps a 'project'/'always' answer to a shell request with a null remember to 'once'. Stored shell rules only ever match one such plain command. |
@@ -2957,7 +2965,7 @@ Jarvis proposals (M90 §3, capability jarvisProposals): the history from $SNOWPE
 
 | field | type | required | description |
 |---|---|---|---|
-| `proposals` | `({ action?: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote" \| null; at: string; by?: string \| null; choices?: number[] \| null; createdAt: string; error?: string \| null; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host"; proactive?: boolean; requestId?: string \| null; state: "open" \| "confirmed" \| "declined" \| "later" \| "expired" \| "cancelled" \| "failed"; target: string; title: string; })[]` | no | Newest first (from proposals.jsonl). |
+| `proposals` | `({ action?: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote" \| null; at: string; by?: string \| null; choices?: number[] \| null; createdAt: string; error?: string \| null; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host" \| "credential_confirm" \| "credential_request"; proactive?: boolean; requestId?: string \| null; state: "open" \| "confirmed" \| "declined" \| "later" \| "expired" \| "cancelled" \| "failed"; target: string; title: string; })[]` | no | Newest first (from proposals.jsonl). |
 
 ### `jarvis.session.set`
 
@@ -3027,6 +3035,151 @@ Jarvis mode (1.53.0, WP2): the person takes one session back; Jarvis stops decid
 | field | type | required | description |
 |---|---|---|---|
 | `state` | `{ exposed: boolean; grantId?: string \| null; level?: "staged" \| "full" \| null; levelScope?: "session" \| "project" \| "global" \| "default" \| null; pausedUntil?: string \| null; takenOver?: boolean; }` | yes | The session's Jarvis state after the call. |
+
+### `jarvis.vault.add`
+
+*Direction:* client → server
+
+Save a login from the secure form (M90 §9.6.3). The value goes only into the encrypted vault; params are never logged. A local person; a remote web login only with jarvis.vault.remoteAdd, reauth and the tunnel unlock (V3), and without allowSessions.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `allowSessions` | `boolean \| "all" \| string[]` | no | A local person only (§7.8.5). |
+| `confirmEachUse` | `boolean` | no |  |
+| `expiresAt` | `string \| null` | no |  |
+| `handle` | `string \| null` | no | Lowercase letters, digits, '-'. |
+| `label` | `string \| null` | no |  |
+| `origins` | `string[]` | yes | Exact https origins, at most 5, no wildcards. |
+| `password` | `string` | yes | Never logged, echoed or returned. |
+| `reauth` | `string \| null` | no | A remote web login (V3): the remote password again, plus the tunnel unlock over the tunnel; only with jarvis.vault.remoteAdd. |
+| `username` | `string` | yes | Never stored outside the encrypted record. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `credential` | `{ allowSessions?: boolean \| "all" \| string[]; confirmEachUse?: boolean; createdAt?: string \| null; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; }` | yes | One saved login as the person's surfaces see it: never a value or a full username. |
+
+### `jarvis.vault.code`
+
+*Direction:* client → server
+
+Answer a 2FA code request (§9.6.6): the code is filled once on the request's origin and never kept. People only.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `code` | `string` | yes | The one-time code (4-10 letters/digits); used once. |
+| `requestId` | `string` | yes |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `accepted` | `boolean` | yes |  |
+
+### `jarvis.vault.list`
+
+*Direction:* client → server
+
+The Jarvis vault (M90 §9.6, capability jarvisVault): saved logins without values, where the key is, and open 2FA code requests. People only.
+
+**Params**
+
+_No params (send `{}`)._
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `codeRequests` | `({ expiresAt: string; handle: string; origin: string; requestId: string; sessionId: string; })[]` | no |  |
+| `credentials` | `({ allowSessions?: boolean \| "all" \| string[]; confirmEachUse?: boolean; createdAt?: string \| null; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; })[]` | no |  |
+| `enabled` | `boolean` | no | jarvis.vault.enabled. |
+| `keySource` | `"keyring" \| "file" \| null` | no | Where the master key is: the OS keychain, or the 0600 key file (V1). |
+| `warning` | `string \| null` | no | Shown in Settings when the key is a file (V1). |
+
+### `jarvis.vault.replace`
+
+*Direction:* client → server
+
+Replace a login's value (clears 'suspect'). A local person only.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `id` | `string` | yes | Id or handle. |
+| `password` | `string` | yes |  |
+| `username` | `string \| null` | no | Omitted: the stored one stays. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `credential` | `{ allowSessions?: boolean \| "all" \| string[]; confirmEachUse?: boolean; createdAt?: string \| null; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; }` | yes | One saved login as the person's surfaces see it: never a value or a full username. |
+
+### `jarvis.vault.revoke`
+
+*Direction:* client → server
+
+Delete a login for good (logout: also forget its sites' cookies in Jarvis's browser). A remote web login needs reauth and the tunnel unlock (V3).
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `id` | `string` | yes | Id or handle. |
+| `logout` | `boolean` | no | Also forget the site's cookies in Jarvis's browser (host.site.forget). |
+| `reauth` | `string \| null` | no | A remote web login (V3). |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `credential` | `{ allowSessions?: boolean \| "all" \| string[]; confirmEachUse?: boolean; createdAt?: string \| null; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; }` | yes | One saved login as the person's surfaces see it: never a value or a full username. |
+
+### `jarvis.vault.update`
+
+*Direction:* client → server
+
+Label, confirmEachUse, expiresAt, allowSessions (never origins). A remote web login may only narrow.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `allowSessions` | `boolean \| "all" \| string[] \| null` | no | A local person only, unless narrowing to false. |
+| `confirmEachUse` | `boolean \| null` | no |  |
+| `expiresAt` | `string \| null` | no | ISO time; '' clears it (a local person only). |
+| `id` | `string` | yes | Id or handle. |
+| `label` | `string \| null` | no |  |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `credential` | `{ allowSessions?: boolean \| "all" \| string[]; confirmEachUse?: boolean; createdAt?: string \| null; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; }` | yes | One saved login as the person's surfaces see it: never a value or a full username. |
+
+### `jarvis.vault.uses`
+
+*Direction:* client → server
+
+A login's recent uses from the Jarvis ledger (handle and origin only).
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `id` | `string` | yes | Id or handle. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `uses` | `({ at: string; handle: string; origin?: string \| null; result: string; sessionId?: string \| null; step: string; })[]` | no |  |
 
 ### `job.cancel`
 
@@ -7339,7 +7492,7 @@ Set the sidebar order (1.47.0).
 |---|---|---|---|
 | `hostToolsFrom` | `string \| null` | no | The session's owning client (addendum 8). A browser profile shows only its own cards and those with null. |
 | `refused` | `{ code: string; message: string; reason: string; } \| null` | no | 1.55.0: set only on the re-announcement to the asking connection after its reply was refused; the request is still open. |
-| `request` | `{ args?: Record<string, unknown>; argsEscaped?: boolean \| null; blocked?: { by: string; kind?: string \| null; match?: string \| null; why: string; } \| null; diff?: string \| null; external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; externalTerminal?: { pane: string; text: string; } \| null; folder?: string \| null; guard?: string \| null; job?: { id: string; title?: string \| null; } \| null; neverDelegable?: boolean \| null; note?: string; paths?: string[] \| null; personOnly?: boolean \| null; proposal?: { actions?: ({ id: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote"; label: string; personOnly: boolean; })[]; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host"; lines?: string[]; localOnly?: boolean; locale?: string; note?: string \| null; options?: ({ detail?: string \| null; label: string; picked?: boolean; })[] \| null; secureLink?: { deepLink?: string \| null; kind: "settings" \| "remoteView"; localOnly?: boolean; webPath?: string \| null; } \| null; title: string; } \| null; reason?: string \| null; reasonCode?: string \| null; remember?: { display: string; exactLine?: boolean \| null; kind?: "script" \| null; note?: string \| null; pattern: string; scopes: ("project" \| "always")[]; script?: { path: string; sha256: string; } \| null; scripts?: ({ path: string; sha256: string; })[] \| null; } \| null; requestId: string; risk?: string; route?: "person" \| "jarvis" \| "auto" \| null; scopeHint?: "once" \| "session" \| "project" \| "always" \| "site" \| "task"; sessionId: string; site?: string \| null; timeoutSec?: number; tool: string; uncheckedWhy?: ({ file?: string \| null; line?: number \| null; part: string; reason: string; text: string; })[] \| null; }` | yes | The request now in the shared queue. |
+| `request` | `{ args?: Record<string, unknown>; argsEscaped?: boolean \| null; blocked?: { by: string; kind?: string \| null; match?: string \| null; why: string; } \| null; diff?: string \| null; external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; externalTerminal?: { pane: string; text: string; } \| null; folder?: string \| null; guard?: string \| null; job?: { id: string; title?: string \| null; } \| null; neverDelegable?: boolean \| null; note?: string; paths?: string[] \| null; personOnly?: boolean \| null; proposal?: { actions?: ({ id: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote"; label: string; personOnly: boolean; })[]; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host" \| "credential_confirm" \| "credential_request"; lines?: string[]; localOnly?: boolean; locale?: string; note?: string \| null; options?: ({ detail?: string \| null; label: string; picked?: boolean; })[] \| null; secureLink?: { deepLink?: string \| null; kind: "settings" \| "remoteView"; localOnly?: boolean; webPath?: string \| null; } \| null; title: string; } \| null; reason?: string \| null; reasonCode?: string \| null; remember?: { display: string; exactLine?: boolean \| null; kind?: "script" \| null; note?: string \| null; pattern: string; scopes: ("project" \| "always")[]; script?: { path: string; sha256: string; } \| null; scripts?: ({ path: string; sha256: string; })[] \| null; } \| null; requestId: string; risk?: string; route?: "person" \| "jarvis" \| "auto" \| null; scopeHint?: "once" \| "session" \| "project" \| "always" \| "site" \| "task"; sessionId: string; site?: string \| null; timeoutSec?: number; tool: string; uncheckedWhy?: ({ file?: string \| null; line?: number \| null; part: string; reason: string; text: string; })[] \| null; }` | yes | The request now in the shared queue. |
 
 ### `approval.resolved`
 
@@ -7520,6 +7673,18 @@ Set the sidebar order (1.47.0).
 | `reason` | `string \| null` | no | Why it stopped or failed. |
 | `state` | `"starting" \| "ready" \| "stopping" \| "stopped" \| "crashed" \| "failed" \| "unavailable"` | yes | As JarvisBrowserStatusResult.state. |
 
+### `jarvis.credential.used`
+
+| field | type | required | description |
+|---|---|---|---|
+| `at` | `string` | yes |  |
+| `handle` | `string` | yes |  |
+| `id` | `string` | yes |  |
+| `origin` | `string \| null` | no |  |
+| `result` | `string` | yes | 'filled', 'submitted', an outcome ('ok', 'wrong_password', 'locked', 'captcha', 'otp_required', 'unknown') or a refusal code (credential_origin_mismatch, insecure, not_password_field, no_field, rate_limited, origin_changed, ...). |
+| `sessionId` | `string` | yes |  |
+| `step` | `string` | yes | 'username', 'password', 'otp', 'submit' or 'outcome'. |
+
 ### `jarvis.decision`
 
 | field | type | required | description |
@@ -7574,7 +7739,7 @@ Set the sidebar order (1.47.0).
 
 | field | type | required | description |
 |---|---|---|---|
-| `proposal` | `{ action?: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote" \| null; at: string; by?: string \| null; choices?: number[] \| null; createdAt: string; error?: string \| null; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host"; proactive?: boolean; requestId?: string \| null; state: "open" \| "confirmed" \| "declined" \| "later" \| "expired" \| "cancelled" \| "failed"; target: string; title: string; }` | yes | The proposal as it stands now. |
+| `proposal` | `{ action?: "confirm" \| "decline" \| "later" \| "open_window" \| "open_remote" \| null; at: string; by?: string \| null; choices?: number[] \| null; createdAt: string; error?: string \| null; expiresAt: string; id: string; kind: "preset_connect" \| "project_expose" \| "briefing" \| "browser_login" \| "onboarding_notify" \| "browser_private_host" \| "credential_confirm" \| "credential_request"; proactive?: boolean; requestId?: string \| null; state: "open" \| "confirmed" \| "declined" \| "later" \| "expired" \| "cancelled" \| "failed"; target: string; title: string; }` | yes | The proposal as it stands now. |
 
 ### `jarvis.session.changed`
 
@@ -7591,6 +7756,24 @@ Set the sidebar order (1.47.0).
 |---|---|---|---|
 | `reason` | `"enabled" \| "disabled" \| "started" \| "stopped" \| "budget" \| "paused" \| "resumed" \| "settings"` | yes | What changed. |
 | `status` | `{ budget?: { dailyTokens: number; exhausted?: boolean; tokensToday?: number; wakesPerHour: number; wakesThisHour?: number; } \| null; delegationDefault?: "staged" \| "full"; enabled: boolean; folder: string; hiddenProjects?: string[]; model?: string \| null; paused?: ({ external?: { cli: "claude" \| "codex" \| "agy" \| "cursor"; id: string; } \| null; project?: string \| null; reason: "typing" \| "takeover"; sessionId?: string \| null; until?: string \| null; })[]; problems?: string[]; running?: boolean; sessionId?: string \| null; }` | yes | jarvis.status after the change. |
+
+### `jarvis.vault.changed`
+
+| field | type | required | description |
+|---|---|---|---|
+| `action` | `string` | yes | 'added', 'replaced', 'updated', 'revoked', 'state' or 'notice'. |
+| `credential` | `{ allowSessions?: boolean \| "all" \| string[]; confirmEachUse?: boolean; createdAt?: string \| null; expiresAt?: string \| null; failures?: number; handle: string; id: string; label?: string \| null; lastUsedAt?: string \| null; origins: string[]; purpose?: "login"; state?: "active" \| "suspect" \| "revoked"; userHint: string; } \| null` | no |  |
+| `message` | `string \| null` | no | With 'notice': text for the person. |
+
+### `jarvis.vault.codeRequested`
+
+| field | type | required | description |
+|---|---|---|---|
+| `expiresAt` | `string` | yes |  |
+| `handle` | `string` | yes |  |
+| `origin` | `string` | yes |  |
+| `requestId` | `string` | yes |  |
+| `sessionId` | `string` | yes |  |
 
 ### `job.event`
 

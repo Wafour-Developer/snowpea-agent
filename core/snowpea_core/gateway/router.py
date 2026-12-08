@@ -1319,6 +1319,10 @@ class GatewayRouter:
             return
         if not message.text.strip():
             return
+        # M90 §9.6: a login typed here is taken out before anything reads the
+        # text (commands, question answers, prompts); a 2FA code reply is used.
+        if await self._vault_inbound(binding, message, bound):
+            return
         # The chat commands come before the registry so ``/new`` and ``/help``
         # mean "this conversation" rather than a command inside whatever
         # session it happens to be attached to.
@@ -2073,6 +2077,67 @@ class GatewayRouter:
         except Exception as exc:  # noqa: BLE001 - already answered or gone
             log.info("question %s from %s was not applied: %s", request_id, by, exc)
 
+    async def _vault_inbound(self, binding: Binding, message: InboundMessage,
+                             bound: bool) -> bool:
+        """M90 §9.6.3 (b) and §9.6.6 for one messenger message; True when consumed.
+
+        A one-time code the bound person sends while exactly one code request
+        is open answers it (and never reaches a model).  A labelled login is
+        replaced by ``vault_capture.MARK`` in ``message.text`` (what every later
+        step reads), the model's note rides in ``metadata["vault_note"]``, the
+        message is deleted where the platform lets a bot (Telegram) and the
+        person is told; Discord and Slack get the warning instead.
+        """
+        if self.core is None:
+            return False
+        from snowpea_core.jarvis import vault_capture, vault_login
+
+        codes = vault_login.codes_of(self.core).list() if bound else []
+        code = vault_login.valid_code(message.text)
+        if codes and code is not None and any(c.isdigit() for c in code):
+            if len(codes) == 1 and vault_login.codes_of(self.core).answer(codes[0].id, code):
+                deleted = await self._delete_inbound(binding, message)
+                await self.send(binding, message.channel_id, (
+                    "🔐 Code received; it is used once for that login and not kept."
+                    + ("" if deleted else " You can delete your message above.")))
+                return True
+        if not vault_capture.enabled(self.core) or not vault_capture.scan(message.text):
+            return False
+        try:
+            caught = vault_capture.capture(self.core, message.text, surface=binding.platform)
+            text, note, saved = caught.text, caught.model_note, bool(caught.slots)
+        except Exception:  # noqa: BLE001 - fail closed: the values are removed anyway
+            log.warning("vault capture failed on a %s message", binding.platform)
+            text = vault_capture.redact(message.text, vault_capture.scan(message.text))
+            note, saved = "[login details were removed from this message and not saved]", False
+        message.text = text
+        message.metadata["vault_note"] = note
+        deleted = await self._delete_inbound(binding, message)
+        lines = ["🔐 I took the login out of this chat before Jarvis read it"
+                 + (" and deleted your message." if deleted else ".")]
+        if not deleted:
+            lines.append(f"{binding.platform.capitalize()} keeps your message: please delete "
+                         "it above.")
+        lines.append("The messenger's servers may keep a copy; consider changing this "
+                     "password.")
+        lines.append("A card asks you to confirm before it is saved." if saved else
+                     "It was not saved.")
+        lines.append("Next time use the secure form: Settings › Jarvis › Logins.")
+        await self.send(binding, message.channel_id, "\n".join(lines))
+        return False
+
+    async def _delete_inbound(self, binding: Binding, message: InboundMessage) -> bool:
+        """Delete the person's message where the platform lets a bot (Telegram)."""
+        adapter = self._adapters.get(binding.id)
+        delete = getattr(adapter, "delete_message", None)
+        if not callable(delete) or not message.message_id:
+            return False
+        try:
+            return bool(await delete(message.channel_id, str(message.message_id)))
+        except Exception:  # noqa: BLE001 - fall back to the warning
+            log.info("could not delete a %s message", binding.platform)
+            return False
+
     async def _handle_prompt(self, binding: Binding, message: InboundMessage) -> None:
         if self.core is None:
             return
@@ -2131,6 +2196,12 @@ class GatewayRouter:
         prepared = prepare_prompt(
             self.core, session, text, None, accept_wire=_accept_attachments, scope="workdir"
         )
+        vault_note = message.metadata.get("vault_note")
+        if vault_note:
+            # M90 §9.6.3 (b): what the model reads in place of a captured login.
+            from dataclasses import replace as _replace
+
+            prepared = _replace(prepared, model_text=f"{prepared.model_text}\n\n{vault_note}")
         turn_id = agent_loop.start_turn(
             self.core,
             session,

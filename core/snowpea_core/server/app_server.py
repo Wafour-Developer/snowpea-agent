@@ -1070,6 +1070,9 @@ def build_dispatcher(core: Core) -> RpcDispatcher:
     from snowpea_core.server.login_handoff_handlers import register_login_handoff_handlers
 
     register_login_handoff_handlers(dispatcher)
+    from snowpea_core.server.jarvis_vault_handlers import register_jarvis_vault_handlers
+
+    register_jarvis_vault_handlers(dispatcher)
     dispatcher.register("provider.configure", provider_configure_handler)
     dispatcher.register("provider.remove", provider_remove_handler)
     dispatcher.register("provider.loginWeb", provider_login_web_handler)
@@ -1349,6 +1352,12 @@ class Daemon:
 
             # M90 §9 (WP8): human steps end with their host, session or deadline.
             login_handoff.store_of(core).attach()
+            # M90 §9.6: browser_login for projects a vault login allows; vault events.
+            from snowpea_core.jarvis import vault_login
+            from snowpea_core.server import jarvis_vault_handlers
+
+            vault_login.attach(core)
+            jarvis_vault_handlers.hook_events(core)
         except Exception:  # noqa: BLE001 - the module never keeps the daemon from starting
             log.warning("browser module start check failed", exc_info=True)
         # 1.75.0: ask the vendors about stored keys nobody has checked, in the

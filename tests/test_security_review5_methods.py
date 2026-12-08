@@ -166,6 +166,10 @@ TABLE: dict[str, tuple[str, ...]] = {
         "browser.login.list", "browser.login.open", "browser.login.code", "browser.login.done",
         "browser.login.cancel", "browser.view.open", "browser.view.input", "browser.view.ack",
         "browser.view.close",
+        # M90 §9.6 (V3): the vault; the handlers judge a remote login (reauth,
+        # tunnel unlock, narrowing only).
+        "jarvis.vault.list", "jarvis.vault.add", "jarvis.vault.update",
+        "jarvis.vault.revoke", "jarvis.vault.uses", "jarvis.vault.code",
     ),
     # A local person only.
     "ynnnnn": (
@@ -188,6 +192,8 @@ TABLE: dict[str, tuple[str, ...]] = {
         # browser core launched (CORE_HOST_ALLOWED, not a column here); the handler
         # refuses every connection but a core-launched browser.
         "host.human.needed", "host.human.ended", "host.view.frame", "host.view.ended",
+        # M90 §9.6.7: replacing a saved login's value is a local person's.
+        "jarvis.vault.replace",
         # Security review 8, H8-2 (was yynnnn): a grant persists; a remote login
         # still revokes, takes over and hands back.
         "jarvis.delegation.set",

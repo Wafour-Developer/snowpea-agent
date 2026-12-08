@@ -112,6 +112,8 @@ async def main():
                     note(event="invoke", name=p["name"], args=p["args"], sessionId=p["sessionId"],
                          downloadDir=p.get("downloadDir"))
                     asyncio.ensure_future(answer_later(frame))
+                elif frame["method"].startswith("host.") and frame.get("id") is not None:
+                    asyncio.ensure_future(answer_host(frame))
                 elif frame.get("id") is None:
                     note(event="notify", method=frame["method"], params=frame.get("params"))
 
@@ -123,6 +125,34 @@ async def main():
             args = json.dumps(p["args"], sort_keys=True)
             answer = {"ok": True, "output": f"fake:{role}:{p['name']}:{args}"}
             await ws.send_json({"jsonrpc": "2.0", "id": frame["id"], "result": answer})
+
+        async def answer_host(frame):
+            # M90 B9 (WP26): login form facts and fills, scripted by mode.json
+            # "login".  A filled value is logged only as its sha256.
+            import hashlib
+            p = frame.get("params") or {}
+            live = json.loads(mode_file.read_text()) if mode_file.exists() else {}
+            login = live.get("login") or {}
+            method = frame["method"]
+            safe = {k: v for k, v in p.items() if k != "value"}
+            if "value" in p:
+                safe["valueSha"] = hashlib.sha256(str(p["value"]).encode()).hexdigest()
+            note(event="host", method=method, params=safe)
+            if method == "host.loginForm.inspect":
+                result = login.get("inspect") or {}
+            elif method == "host.credential.fill":
+                result = (login.get("fills") or {}).get(p.get("kind")) or {"filled": True}
+            elif method == "host.credential.submit":
+                result = login.get("submit") or {"submitted": True}
+            elif method == "host.loginWall.check":
+                result = {"outcome": login.get("outcome", "ok")}
+            elif method == "host.site.forget":
+                result = {"forgotten": len(p.get("origins") or [])}
+            else:
+                await ws.send_json({"jsonrpc": "2.0", "id": frame["id"], "error": {
+                    "code": -32601, "message": "unknown method: " + method}})
+                return
+            await ws.send_json({"jsonrpc": "2.0", "id": frame["id"], "result": result})
 
         reader = asyncio.ensure_future(read())
         hello = {"token": advert["token"], "clientVersion": "fake-module",

@@ -108,6 +108,8 @@ CONTROL: tuple[ControlEntry, ...] = (
     # M90 §7.5 / §7.8.9: the browser profiles core launches browsers on hold
     # cookies and logins (Jarvis's, and each session's own): no agent reads them.
     ControlEntry("jarvis/browser", "all", "Jarvis's browser profile (cookies, logins)"),
+    # M90 §9.6.2 (WP25): the vault (encrypted logins, their index and the key file).
+    ControlEntry("jarvis/vault", "all", "Jarvis's saved logins (the vault)"),
     ControlEntry("browser/sessions", "all", "the sessions' browser profiles (cookies, logins)"),
     ControlEntry("browser-install.json", "write", "where the snowpea browser is installed"),
     ControlEntry("jarvis", "write", "Jarvis mode's delegation rules and ledger"),
