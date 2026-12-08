@@ -106,6 +106,12 @@ async def settings_set(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     # 1.56.0: the switch that lets a remote web login give Jarvis grants is a
     # local person's; a session (whoever answers its approval) never flips it.
     refusal = tool_refusal(settings, updated)
+    if refusal is None:
+        # P1 review, H2: the global guidelines' switch and cap are a local
+        # person's; no session turns the guidelines off, in any mode.
+        from snowpea_core.guidelines import settings_tool_refusal
+
+        refusal = settings_tool_refusal(settings, updated)
     if refusal is not None:
         return ToolResult(ok=False, error=refusal)
     updated.carry_degraded(settings, patch)

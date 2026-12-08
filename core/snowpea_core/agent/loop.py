@@ -872,6 +872,39 @@ def window_too_small(window: int, needed: int) -> ProviderError | None:
     return error
 
 
+def guidelines_too_large(core: Core | None, session: Session) -> ProviderError | None:
+    """P1 review, M10: the person's global guidelines alone do not fit the model's
+    window.  They are never cut, so the turn ends before anything is sent, with
+    what to do about it; ``None`` when they fit (or are off, or the window is
+    unknown)."""
+    from snowpea_core import guidelines
+
+    home, _key = guidelines.for_prompt(core)
+    if home is None:
+        return None
+    window = int(compaction.window_for(core, session) or session.context_window or 0)  # type: ignore[arg-type]
+    if window <= 0:
+        return None
+    text, _notice = guidelines.load_for_prompt(home)
+    # A token is at least one byte: a file with fewer bytes than the window fits.
+    if len(text.encode("utf-8")) < window:
+        return None
+    needed = history_mod.estimate_tokens(text)
+    if needed < window:
+        return None
+    error = ProviderError(
+        CONTEXT_WINDOW_TOO_SMALL,
+        f"your global guidelines ({guidelines.shown_path(home)}) alone need about {needed} "
+        f"tokens, but the model's context window is {window}; snowpea never cuts them, so "
+        "nothing was sent. Shorten the file (/guidelines) or use a model with a larger "
+        "context window",
+    )
+    error.details = {  # type: ignore[attr-defined]
+        "windowTokens": window, "neededTokens": needed, "what": "globalGuidelines",
+    }
+    return error
+
+
 def _learn_overflow(
     core: Core,
     session: Session,
@@ -3067,6 +3100,9 @@ async def _drive(
             session, compaction.request_image_cap(core, session), session.images_seen_len
         )
         session.images_seen_len = len(session.history)
+        oversized = guidelines_too_large(core, session)
+        if oversized is not None:
+            raise oversized
         messages = _round_messages(build_messages(session, specs, memory_block, core=core), current)
         try:
             attempt = await _model_turn(core, session, provider, messages, specs, config)

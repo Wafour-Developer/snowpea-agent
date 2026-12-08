@@ -152,6 +152,36 @@ class Detached:
             return
         await _terminate_process_group(self.process)
 
+_WRITE_FLAGS = (os.O_WRONLY | os.O_CREAT | getattr(os, "O_CLOEXEC", 0)
+                | getattr(os, "O_BINARY", 0))
+
+
+def write_guarded(target: Path, payload: bytes) -> None:
+    """Write ``payload`` to ``target`` (created, or replaced in place), never
+    into the person's global guidelines or the daemon's records about them
+    (P1 review, H3).
+
+    The path is checked first; then the file is opened WITHOUT truncating it
+    and the opened file's ``(st_dev, st_ino)`` is compared with the protected
+    files, so a hard link (or a link swapped in after the check) to them is
+    refused before a byte changes.  ``PermissionError`` when refused; a
+    failure to look at the protected files refuses too (fail closed)."""
+    from snowpea_core import guidelines
+
+    guidelines.refuse_path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(target, _WRITE_FLAGS, 0o666)
+    try:
+        guidelines.refuse_open_file(fd)
+        os.ftruncate(fd, 0)
+        view = memoryview(payload)
+        while view:
+            written = os.write(fd, view)
+            view = view[written:]
+    finally:
+        os.close(fd)
+
+
 class LocalBackend:
     """Runs shell commands and file operations in the session's workdir."""
 
@@ -340,8 +370,9 @@ class LocalBackend:
         target = self.resolve(path)
 
         def _write() -> None:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
+            # Text mode as before: "\n" is written as the platform's newline.
+            text = content.replace("\n", os.linesep) if os.linesep != "\n" else content
+            write_guarded(target, text.encode("utf-8"))
             seal_parent_downloads(target)  # .gitignore '*' (1.71.0)
 
         await asyncio.to_thread(_write)
@@ -353,8 +384,7 @@ class LocalBackend:
         target = self.resolve(path)
 
         def _write() -> None:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(content)
+            write_guarded(target, content)
             seal_parent_downloads(target)  # .gitignore '*' (1.71.0)
 
         await asyncio.to_thread(_write)

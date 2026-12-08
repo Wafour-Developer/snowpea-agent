@@ -406,6 +406,16 @@ async def lsp_rename(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
                 "before writing outside it"
             ),
         )
+    from snowpea_core import guidelines
+
+    # P1 review, M6: the language server names the files; every one of them is
+    # checked before any is written (the call's own path was checked already).
+    home = guidelines.home_for(ctx.core)
+    if home is not None and any(
+        guidelines.is_global_guidelines(target, home=home, cwd=_workdir(ctx))
+        for target in updates
+    ):
+        return ToolResult(ok=False, error=f"{guidelines.REFUSAL}; nothing was renamed")
     written: list[str] = []
     from snowpea_core.tools.fs import keep_crlf
 

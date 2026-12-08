@@ -289,6 +289,23 @@ def _mark_remote_servers(conn: Any, patch: dict[str, Any], current: dict[str, An
             merged_servers[name][SAVED_BY_KEY] = "remote_login"
 
 
+def _guidelines_settings_guard(conn: Any, core: Any, before: Any, after: Any) -> None:
+    """P1 review, H2: ``agent.globalGuidelines`` and ``agent.globalGuidelinesMaxChars``
+    are a local person's.  Judged on the merged document, not the patch, so a
+    write that replaces or resets the whole ``agent`` section cannot change them
+    either; a browser or remote web login still writes every other ``agent`` key."""
+    from snowpea_core.guidelines import changed_person_settings
+    from snowpea_core.server import settings_gate as gate
+    from snowpea_core.server.person_gate import connection_kind
+
+    if connection_kind(conn) == "person":
+        return
+    changed = changed_person_settings(before, after)
+    if changed:
+        gate.ledger_settings(core, conn, changed, refused=True, method="settings.set")
+        gate.refuse(conn, f"change {', '.join(changed)}")
+
+
 def _require_workdir(params: SettingsGetParams | SettingsSetParams) -> str:
     if not params.workdir:
         raise RpcError(errors.INVALID_PARAMS, 'workdir is required when scope is "project"')
@@ -376,6 +393,7 @@ async def settings_set_handler(
         updated_settings = Settings.model_validate(merged_global)
     except ValidationError as exc:
         raise _invalid(conn, exc) from exc
+    _guidelines_settings_guard(conn, core, core.settings, updated_settings)
     # A section that did not validate stays as it is on disk unless this sets it.
     updated_settings.carry_degraded(core.settings, params.patch)
     unknown = _unknown_profile_vendors(params.patch, updated_settings)

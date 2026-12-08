@@ -485,11 +485,12 @@ class AgentSettings(_Model):
     ignoreContextFiles: bool = False
     #: Merge the person's global guidelines (``$SNOWPEA_HOME/AGENTS.md``, M90
     #: §17) into every session's context block, before the project's files.
-    #: ``ignoreContextFiles`` does not turn them off; this does.
+    #: ``ignoreContextFiles`` does not turn them off; this does.  This and the
+    #: cap below are a local person's (``guidelines.PERSON_SETTINGS``).
     globalGuidelines: bool = True
     #: Save cap of the global guidelines (``guidelines.set`` refuses more);
-    #: the file is never cut in the prompt.
-    globalGuidelinesMaxChars: int = Field(default=10_000, ge=1)
+    #: the file is never cut in the prompt.  At most ``guidelines.MAX_CHARS_LIMIT``.
+    globalGuidelinesMaxChars: int = Field(default=10_000, ge=1, le=200_000)
     #: False keeps every tool result in the outgoing request verbatim.  True
     #: replaces results older than :attr:`keepToolRounds` tool rounds with a
     #: one-line stub and head/tail trims the long ones that remain

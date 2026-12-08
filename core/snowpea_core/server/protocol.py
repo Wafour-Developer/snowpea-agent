@@ -12615,6 +12615,14 @@ class GuidelinesGetResult(Payload):
     lastOutside: GuidelinesOutsideChange | None = Field(
         default=None, description="The latest outside edit, until the next guidelines.set."
     )
+    notice: str | None = Field(
+        default=None,
+        description=(
+            "Set when the file is there but not used (a symbolic link, not a regular file, "
+            "not UTF-8, too large): show it; text is then ''. guidelines.set replaces such a "
+            "file, but refuses a symbolic link or a non-regular file there."
+        ),
+    )
 
 
 class GuidelinesSetParams(Payload):

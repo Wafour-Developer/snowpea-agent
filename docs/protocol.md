@@ -1772,6 +1772,7 @@ _No params (send `{}`)._
 | `enabled` | `boolean` | no | settings agent.globalGuidelines: false keeps the file out of every prompt. |
 | `lastOutside` | `{ at: string; baseSha256: string; previousText: string; sha256: string; } \| null` | no | The latest outside edit, until the next guidelines.set. |
 | `maxChars` | `number` | yes | Save cap, settings agent.globalGuidelinesMaxChars. |
+| `notice` | `string \| null` | no | Set when the file is there but not used (a symbolic link, not a regular file, not UTF-8, too large): show it; text is then ''. guidelines.set replaces such a file, but refuses a symbolic link or a non-regular file there. |
 | `overCap` | `boolean` | yes | The file grew past maxChars outside snowpea: it is still loaded whole; show a warning. |
 | `path` | `string` | yes | The file's absolute path ($SNOWPEA_HOME/AGENTS.md). |
 | `sha256` | `string` | yes | SHA-256 of the file's bytes (of '' when missing); guidelines.set's baseSha256. |

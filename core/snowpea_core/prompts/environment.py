@@ -244,7 +244,7 @@ class ProjectContext:
     warnings: tuple[str, ...] = ()
 
     def __bool__(self) -> bool:
-        return bool(self.global_file or self.files or self.nested_skipped)
+        return bool(self.global_file or self.files or self.nested_skipped or self.warnings)
 
 
 def context_file_max_chars(
@@ -555,10 +555,11 @@ def find_nested_context_files(
 
 def load_global_guidelines(home: Path | str) -> str:
     """The person's global guidelines, ``<home>/AGENTS.md``, stripped; ``""`` when
-    missing or empty.  Exactly this one path: nothing is walked (M90 §17.2)."""
-    from snowpea_core.guidelines import path_for
+    missing, empty or not usable.  Exactly this one path: nothing is walked
+    (M90 §17.2), and a symbolic link there is not followed (P1 review, M8)."""
+    from snowpea_core.guidelines import load_for_prompt
 
-    return _read_instruction_file(path_for(home))
+    return load_for_prompt(home)[0]
 
 
 def build_project_context(
@@ -607,20 +608,22 @@ def build_project_context(
     )
     global_file: ContextFile | None = None
     same = ""
+    global_notice: str | None = None
     if global_home is not None:
-        same = load_global_guidelines(global_home)
-        if same:
-            from snowpea_core.guidelines import shown_path
+        from snowpea_core.guidelines import load_for_prompt, shown_path
 
+        same, global_notice = load_for_prompt(global_home)
+        if same:
             global_file = ContextFile(name=f"{shown_path(global_home)} (global)", text=same)
             total = max(total - len(same), min(total, CONTEXT_FILES_MIN_CHARS))
     files: list[ContextFile] = []
-    warnings: list[str] = []
+    warnings: list[str] = [global_notice] if global_notice else []
     if not read_project:
-        return ProjectContext(global_file=global_file)
+        return ProjectContext(global_file=global_file, warnings=tuple(warnings))
     for loader in (_load_snowpea_files, _load_agents_chain, _load_claude_files, _load_cursor_rules):
-        files, warnings = loader(root, budget, same)
+        files, found = loader(root, budget, same)
         if files:
+            warnings.extend(found)
             break
     nested_loaded: list[str] = []
     nested_skipped: list[str] = []
