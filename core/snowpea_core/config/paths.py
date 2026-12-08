@@ -81,6 +81,16 @@ class Paths:
         return self.home / "credentials.json"
 
     @property
+    def global_guidelines(self) -> Path:
+        """The person's global guidelines (M90 §17), merged into every prompt."""
+        return self.home / "AGENTS.md"
+
+    @property
+    def guidelines_dir(self) -> Path:
+        """The daemon's record of the global guidelines (``AGENTS.last.md``, state)."""
+        return self.home / "guidelines"
+
+    @property
     def update_check_json(self) -> Path:
         """Cached ``system.checkUpdate`` answer, refreshed at most daily."""
         return self.home / "update-check.json"

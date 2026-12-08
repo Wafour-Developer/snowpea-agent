@@ -220,11 +220,18 @@ def environment_blocks(session: Session, core: Core | None = None) -> tuple[str,
     are actually useful (CORE-round-cost).
     """
     nested = not is_lean_child(session, core)
+    # The person's global guidelines (M90 §17): every session gets them, a lean
+    # child, a Jarvis or scheduled worker and a project-less one included.  Their
+    # SHA-256 (a stat, re-hashed only when the file moved) is in the key, so an
+    # edit takes effect at the next round of every session.
+    from snowpea_core import guidelines
+
+    global_home, global_sha = guidelines.for_prompt(core)
     # Mode and model are in the block; changing either rebuilds the stable
     # tier as well, so that cache is lost either way.
     key = (
         f"{session.id}:{session.workdir}:{int(nested)}:{session.mode}:"
-        f"{session.provider}:{session.model}"
+        f"{session.provider}:{session.model}:{global_sha}"
     )
     epoch = int(getattr(session.history, "compactions", 0) or 0)
     cached = _ENV_CACHE.get(key)
@@ -254,6 +261,7 @@ def environment_blocks(session: Session, core: Core | None = None) -> tuple[str,
         context_files_chars=total_override,
         include_nested=nested,
         orient=nested,
+        global_home=global_home,
     )
     project = env.project_context
     entry = _EnvCacheEntry(

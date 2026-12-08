@@ -483,6 +483,13 @@ class AgentSettings(_Model):
     #: ``--ignore-rules`` does — for a session that must run on snowpea's own
     #: defaults, or to reproduce a problem without the project's prose.
     ignoreContextFiles: bool = False
+    #: Merge the person's global guidelines (``$SNOWPEA_HOME/AGENTS.md``, M90
+    #: §17) into every session's context block, before the project's files.
+    #: ``ignoreContextFiles`` does not turn them off; this does.
+    globalGuidelines: bool = True
+    #: Save cap of the global guidelines (``guidelines.set`` refuses more);
+    #: the file is never cut in the prompt.
+    globalGuidelinesMaxChars: int = Field(default=10_000, ge=1)
     #: False keeps every tool result in the outgoing request verbatim.  True
     #: replaces results older than :attr:`keepToolRounds` tool rounds with a
     #: one-line stub and head/tail trims the long ones that remain

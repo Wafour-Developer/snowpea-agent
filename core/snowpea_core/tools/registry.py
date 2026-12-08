@@ -406,9 +406,20 @@ def effective_permission(
     raise it to ``config`` when the path is a settings or credentials file.
     ``core`` is passed so the hook can read the daemon's real home rather than
     re-deriving it from the environment.
+
+    A command (an ``exec`` call) whose text names the person's global
+    guidelines, ``$SNOWPEA_HOME/AGENTS.md``, is ``config`` (M90 §17.4, best
+    effort: a path computed while the program runs is not seen).
     """
     hook = tool.permission_for
     if hook is None:
+        if tool.permission == "exec":
+            from snowpea_core.guidelines import retag
+
+            try:
+                return retag("exec", args, session, core)  # type: ignore[return-value]
+            except Exception:  # noqa: BLE001 - a broken check must not widen permission
+                return tool.permission
         return tool.permission
     try:
         return hook(args or {}, session, core)

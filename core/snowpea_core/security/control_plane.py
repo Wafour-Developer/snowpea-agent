@@ -94,6 +94,11 @@ CONTROL: tuple[ControlEntry, ...] = (
     ControlEntry(".codex/auth.json", "all", "the Codex login"),
     ControlEntry(".claude/.credentials.json", "all", "the Claude Code login"),
     ControlEntry("settings.json", "write", "snowpea's settings", tool_edit=True),
+    # M90 §17: the person's global guidelines shape every session's prompt; the
+    # agent loop refuses a file tool writing them outright (``guidelines.refusal``).
+    ControlEntry("AGENTS.md", "write",
+                 "the global guidelines (the person edits them in Settings)"),
+    ControlEntry("guidelines", "write", "the global guidelines' last seen version"),
     # The global MCP file starts commands for every project, as a trusted source
     # (security review 7): only a person, or ``mcp.*`` behind a person, writes it.
     ControlEntry(".mcp.json", "write", "the MCP servers started for every project"),

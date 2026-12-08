@@ -198,9 +198,20 @@ class PermissionPolicy:
         ``checks_off`` (``security.enabled`` not true; owner decision
         2026-11-20): auto mode runs a ``config`` call unasked too — the ask on
         snowpea's own settings is the security layer's, and it is off.  Plan
-        and accept keep their rows."""
+        and accept keep their rows.
+
+        The person's global guidelines (``$SNOWPEA_HOME/AGENTS.md``, M90 §17.4)
+        are the exception to both: a file tool writing them is ``deny`` in every
+        mode, checks on or off, and nothing promotes it; a command naming them
+        (``config``) is asked in auto mode with the checks off too."""
+        from snowpea_core import guidelines
+
+        home = self._home()
+        if tool is not None and guidelines.refusal(tool, args, session, home) is not None:
+            return "deny"
         verdict = MODE_MATRIX.get(mode, {}).get(tag, "ask")
-        if checks_off and mode == "auto" and tag == "config":
+        if (checks_off and mode == "auto" and tag == "config"
+                and not guidelines.touches(tool, tag, args, session, home)):
             verdict = "allow"
         if (
             verdict == "ask"

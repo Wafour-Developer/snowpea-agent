@@ -197,6 +197,7 @@ PLAIN: dict[str, str] = {
     "agent": (
         "answerNudgeRounds autoAttachImages auto_budget_continuations busy contextFileMaxChars "
         "contextFilesMaxChars effort effortBy.* effortMap.* finish_request_continuations "
+        "globalGuidelines globalGuidelinesMaxChars "
         "ignoreContextFiles keepToolRounds "
         "max_tokens max_tool_rounds no_progress_rounds provider_connect_wait_sec "
         "provider_first_token_sec provider_idle_sec provider_retries provider_step_budget_sec "

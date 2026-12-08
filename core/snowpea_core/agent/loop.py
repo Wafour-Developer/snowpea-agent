@@ -3835,6 +3835,15 @@ async def _run_one_call(
             "same result another way; tell them what you wanted to do if it matters.",
         )
         return None
+    from snowpea_core import guidelines
+
+    refusal = guidelines.refusal(tool, call.arguments, session, core)
+    if refusal:
+        # M90 §17.4: the person's global guidelines are never written by a
+        # file tool — every mode, checks on or off, no rule or answer allows it.
+        await hub.emit_event(session.id, events.tool_call(call.id, call.name, call.arguments))
+        await _deny_call(core, session, call, refusal)
+        return None
     refusal = _jarvis_refusal(core, session, tool.name, tag, call.arguments)
     if refusal:
         await _deny_call(core, session, call, refusal)
@@ -3848,6 +3857,10 @@ async def _run_one_call(
 
     verdict = policy.decide(mode, tag, tool, call.arguments, session,
                             checks_off=not enforce.enabled(getattr(core, "settings", None)))
+    if verdict == "allow" and tag == "config" and guidelines.touches(
+            tool, tag, call.arguments, session, core):
+        # A command naming the global guidelines asks, checks off as well (§17.4).
+        verdict = "ask"
     guarded = _guarded_call(core, session, tool, tag)
     if guarded and verdict != "deny":
         # The rest of a turn the agent was switched in (addendum 25): its
