@@ -78,7 +78,7 @@ Send the bot a message and you are in a session. Slash commands work exactly as 
 
 Sessions created by a gateway show up in `session.list` with their origin, so a TUI attached to the same daemon can see what the chat is doing.
 
-With [Jarvis mode](jarvis.md#messengers) on, a bound chat talks to Jarvis instead, and Jarvis sends its notices, briefings and confirmations only to the bound person's private chat, never to a group.
+With [Jarvis mode](jarvis.md#messengers) on, a bound chat talks to Jarvis instead, and Jarvis sends its notices, briefings and confirmations only to the bound person's private chat, never to a group. While Jarvis routes the chats, routine output and missed-run notices go through Jarvis too. In a routed group, only the bound person can answer Jarvis's questions. The messengers also accept `/jarvis setup`, `/jarvis browser` and `/jarvis login`; they are placeholders until a later update.
 
 ## Chat commands
 
@@ -142,6 +142,8 @@ What should the renderer be? This decides how much engine control you keep.
 ```
 
 Unlike an approval, anyone in the conversation may answer: a question grants no permission, so there is nothing for a stranger to abuse. Press a button, or type the number — `2`, or `1,3` when the question takes several answers. Anything that is not a number is taken as a free-text answer, which is also what the "Other" button asks you for.
+
+On Telegram, Discord and Slack, a multi-select question works with buttons too. Each press toggles an option with a check mark, and the **Done** button sends the chosen answers.
 
 When one `ask_user` call carries several questions, the terminal shows them as tabs; a chat has no tabs, so the gateway posts them one at a time — the header line counts them (`❓ Storage (2/3)`) and the next question only appears once the current one is answered. All the answers go back together when the last one is in. After `questions.timeoutSec` (600 seconds by default) the agent is told nobody answered.
 

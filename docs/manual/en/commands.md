@@ -44,6 +44,9 @@ These are answered by the terminal UI itself rather than by the core, so they do
 | `/voice` | arm voice input; `Ctrl+Space` then records |
 | `/rec` | start or stop recording, same as `Ctrl+Space` |
 | `/tts on\|off` | speak each reply as it finishes |
+| `/guidelines` | open the [global guidelines](guidelines.md) file (`$SNOWPEA_HOME/AGENTS.md`) in your editor and save it through the daemon |
+| `/guidelines show` | print the global guidelines |
+| `/guidelines diff` | show what changed in the global guidelines |
 | `/update` | take the offered upgrade, same as `U` |
 | `/feedback`, `/개선하기` | send this conversation to the Snowpea team to improve the agent: shows what would be sent (masked) first and sends only when you pick Send. See [Sending feedback](tui.md#sending-feedback-개선하기). Needs a core with protocol 1.59.0 |
 
@@ -291,6 +294,16 @@ snowpea extension enable hello
 ```
 
 `reload` without a name reloads every enabled extension; `reload`, `enable` and `info` exit with 1 when the extension is in `error` or `incompatible`. See [Writing extensions](extensions.md).
+
+### Global guidelines
+
+```bash
+snowpea guidelines show
+snowpea guidelines edit
+snowpea guidelines path
+```
+
+`show` prints the global guidelines, `edit` opens them in `$EDITOR` and saves the result through the daemon, and `path` prints where the file is. The file applies to every session. See [Global guidelines](guidelines.md).
 
 ### Jobs
 

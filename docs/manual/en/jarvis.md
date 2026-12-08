@@ -236,7 +236,8 @@ Jarvis supervises the projects that you expose to it.
 
 When Jarvis mode is on, a bound messenger chat talks to Jarvis, not to an ordinary session.
 
-- **Only the bound person.** Jarvis talks only to the person bound to the chat. Other members of a group chat get a short reply that Jarvis talks only to its owner there, at most once every 10 minutes. Nothing they write reaches Jarvis.
+- **Only the bound person.** Jarvis talks only to the person bound to the chat. Other members of a group chat get a short reply that Jarvis talks only to its owner there, at most once every 10 minutes. Nothing they write reaches Jarvis. In a group that Jarvis routes, only the bound person can answer Jarvis's questions.
+- **Routine output goes through Jarvis.** While Jarvis routes the chats, the output of routines and the notices for missed runs go through Jarvis as well, not straight to the chat.
 - **Private chat only for anything Jarvis sends on its own.** Notices, briefings, delegation confirmations and forwarded requests go to the bound person's private chat, never to a group. If snowpea does not know a private chat for that person, nothing is sent, and the app shows an escalation: "messenger: no private chat." Write to the bot once in a direct message so snowpea learns it. The escalation repeats at most once an hour.
 - **Hidden projects stay hidden.** A request from a project you hid from Jarvis is not forwarded to your messenger either.
 - **Forwarded messages.** A message that someone forwarded reaches Jarvis as quoted, untrusted text. It cannot confirm a grant.
@@ -252,6 +253,8 @@ Commands in a messenger chat:
 | `/jarvis takeover <name>` | Gives you the named session. Jarvis decides nothing there until you hand it back. | Bound person |
 | `/jarvis handback <name>` | Gives the named session back to Jarvis | Bound person |
 | `/jarvis help` | Lists the commands | Anyone |
+
+`/jarvis setup`, `/jarvis browser` and `/jarvis login` also exist in the messengers. They are placeholders for now and will be filled in by a later update.
 
 The short forms also work: `enable`/`disable`, `take`, `back` or `return`. The Korean forms 켜기, 끄기, 인수, 반환 and 상태 also work. If a name matches more than one session, snowpea lists them and asks you to be exact.
 
@@ -366,6 +369,10 @@ Jarvis can read and, under the delegation rules, instruct sessions of Claude Cod
 The steps are on the [External sessions](external-sessions.md) page.
 
 **Terminals (beta).** Jarvis can also see the terminals whose Jarvis switch is on, read their screens, type into CLI terminals on your request or delegated work, and start Claude Code, Codex, agy or Cursor in a terminal with their default permissions. It never types into a plain shell, never answers a prompt in a terminal started with a dangerous option, and writes every answer to the ledger. See [Terminal sessions (beta)](terminals.md#jarvis-and-terminals-beta).
+
+## Global guidelines
+
+The [global guidelines](guidelines.md) file (`$SNOWPEA_HOME/AGENTS.md`) also applies to Jarvis, its routines and its subagents. Jarvis reads the same rules as every other session. The file does not apply to external Claude Code, Codex, agy or Cursor sessions.
 
 ## Settings reference
 

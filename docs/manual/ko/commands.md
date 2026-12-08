@@ -44,6 +44,9 @@ snowpea commands list --json
 | `/voice` | 음성 입력을 켬. 이후 `Ctrl+Space` 로 녹음 |
 | `/rec` | 녹음 시작·중지, `Ctrl+Space` 와 같음 |
 | `/tts on\|off` | 답변이 끝날 때마다 읽어 줌 |
+| `/guidelines` | [전역 지침](guidelines.md) 파일(`$SNOWPEA_HOME/AGENTS.md`)을 편집기에서 열고, 데몬을 통해 저장 |
+| `/guidelines show` | 전역 지침 내용을 출력 |
+| `/guidelines diff` | 전역 지침에서 바뀐 부분을 보여 줌 |
 | `/update` | 제안된 업그레이드를 받음, `U` 와 같음 |
 | `/feedback`, `/개선하기` | 이 대화를 Snowpea 팀에 보내 에이전트 개선에 쓰이게 함. 보낼 내용(가린 뒤)을 먼저 보여 주고, 보내기를 골라야만 보냄. [개선하기](tui.md#개선하기-대화-보내기) 참고. 프로토콜 1.59.0 이상의 코어 필요 |
 
@@ -290,6 +293,16 @@ snowpea extension enable hello
 ```
 
 이름 없는 `reload`는 켜진 확장을 모두 다시 불러옵니다. `reload`, `enable`, `info`는 확장이 `error`나 `incompatible`이면 종료 코드 1로 끝납니다. [확장 만들기](extensions.md)를 보세요.
+
+### 전역 지침
+
+```bash
+snowpea guidelines show
+snowpea guidelines edit
+snowpea guidelines path
+```
+
+`show`는 전역 지침을 출력하고, `edit`는 `$EDITOR`에서 열어 결과를 데몬을 통해 저장하며, `path`는 파일 위치를 출력합니다. 이 파일은 모든 세션에 적용됩니다. [전역 지침](guidelines.md)을 보세요.
 
 ### 잡
 

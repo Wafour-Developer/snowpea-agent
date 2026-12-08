@@ -18,6 +18,7 @@ If you have just installed snowpea, read [Install](install.md), then [Setup](set
 | [Terminal UI](tui.md) | the keys, the panels, attachments, voice, and what the screen is telling you |
 | [snowpea web](web.md) | you want the IDE's screen in a browser, or to read a trajectory |
 | [Commands](commands.md) | you want the full list of slash commands and CLI subcommands |
+| [Global guidelines](guidelines.md) | you want one set of rules that every session, project and Jarvis follows |
 | [Attachments and voice](voice.md) | sending images and files in a prompt, speaking to the agent and having it speak back |
 | [Plugins](plugins.md) | installing or writing skills, agents, commands, hooks and MCP servers |
 | [Writing extensions](extensions.md) | you want to add a Python tool, prompt section, hook, command or MCP server to the daemon |
