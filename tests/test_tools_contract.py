@@ -542,6 +542,7 @@ def test_default_max_output_chars_is_twenty_thousand() -> None:
 def test_browser_catalog_ids_and_tags() -> None:
     metas = {m.id: m for m in browser_providers.metas()}
     assert list(metas) == [
+        "snowpea",  # M90 §7.8: the default, which falls back to local_chromium
         "local_chromium",
         "camoufox",
         "browser_use_local",
@@ -549,7 +550,7 @@ def test_browser_catalog_ids_and_tags() -> None:
         "firecrawl_cloud",
         "host",
     ]
-    assert metas["local_chromium"].default is True
+    assert metas["snowpea"].default is True and metas["local_chromium"].default is False
     # The connected browser (protocol 1.6.0) needs no key and is never the default.
     assert metas["host"].key == "no key" and metas["host"].default is False
     assert metas["local_chromium"].tier == "free"
@@ -578,6 +579,9 @@ async def test_local_chromium_navigates_and_snapshots(
     """Skips itself when the Chromium binaries have not been downloaded."""
     page = workdir / "page.html"
     page.write_text("<html><body><h1>Snowpea test page</h1></body></html>")
+    # Core's own Chromium by choice (M90: the snowpea provider's fallback opens
+    # no file:// page).
+    ctx.core.settings.browser.provider = "local_chromium"
     try:
         result = await run(ctx, "browser_navigate", url=page.as_uri())
         if not result.ok and browser.BROWSER_NOT_INSTALLED in (result.error or ""):

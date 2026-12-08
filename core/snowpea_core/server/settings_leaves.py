@@ -101,9 +101,19 @@ COMMAND_LIKE: dict[str, tuple[str, frozenset[str]]] = {
     "web.remote.tunnel.hostname": (DAEMON, NOBODY),
     "web.remote.tunnel.binary": (PROGRAM, NOBODY),
     "updates.channel": (DAEMON, NOBODY),
+    # M90 §16: what the daemon downloads and runs as the headless browser module.
+    "browser.module.feed": (ENDPOINT, NOBODY),
+    "browser.module.autoUpdate": (DAEMON, NOBODY),
+    "browser.module.allowNoSandbox": (DAEMON, NOBODY),
+    # M90 §12 (WP6): the executable core launches as the Jarvis browser.
+    "jarvis.browser.path": (PROGRAM, NOBODY),
+    "jarvis.browser.provider": (DAEMON, NOBODY),
     # 1.56.0: lets a remote web login give Jarvis grants (with its password
     # again): authority of the daemon itself, a local person's switch only.
     "jarvis.delegation.remoteGrant": (DAEMON, NOBODY),
+    # M90 §9.6 (V1, V3): where the vault key may live, and remote adds.
+    "jarvis.vault.keyFileFallback": (DAEMON, NOBODY),
+    "jarvis.vault.remoteAdd": (DAEMON, NOBODY),
     # 1.56.0: whether a new session starts in Jarvis's sight (the per-session
     # switch's default): a local person's choice, like the switch above.
     "jarvis.sessions.default": (DAEMON, NOBODY),
@@ -217,7 +227,10 @@ PLAIN: dict[str, str] = {
         "stt.language stt.model stt.provider tts.autoSpeak tts.enabled tts.model tts.provider "
         "tts.speakAck tts.voice tts.voices.*"
     ),
-    "browser": "defaultAgent fastModel headless provider siteMemory",
+    "browser": (
+        "agents.maxSessions agents.sessionIdleMinutes defaultAgent fastModel headless "
+        "provider providerChosenBy siteMemory"
+    ),
     "checkpoints": "enabled maxBytes maxTurns scanShellWrites",
     "context": "autoCompact autoCompactPercent keepLastMessages",
     "daemon": "idleTimeoutSec keepAwake",
@@ -227,12 +240,14 @@ PLAIN: dict[str, str] = {
         "briefings.projects.[].project briefings.projects.[].schedule "
         "briefings.projects.[].sections briefings.projects.[].timezone "
         "budget.dailyTokens budget.wakesPerHour delegation.default "
+        "browser.idleMinutes browser.loginTimeoutMinutes browser.maxDownloadMB browser.remoteView "
         "delegation.projectTtlHours enabled exposeBrowser external.clis.*.defaultMode "
         "external.clis.*.enabled external.enabled external.idleSec external.maxProcesses "
         "external.view "
         "folder messenger.allowGrants messenger.route model notify.inApp notify.messenger "
         "notify.os proactive.decided proactive.error proactive.finished proactive.needsYou "
-        "onboarding.remindDays proposals.proactive quietMinutes stallMinutes"
+        "onboarding.remindDays proposals.proactive quietMinutes stallMinutes "
+        "vault.chatCapture vault.enabled vault.maxAttemptsPerDay"
     ),
     "lsp": "autoInstall disabled enable enabled idleTimeoutSec",
     "mcp": "enabled permissions.*",

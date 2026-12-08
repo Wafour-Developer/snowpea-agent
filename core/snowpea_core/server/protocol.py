@@ -406,6 +406,31 @@ class HelloParams(Payload):
         ),
     )
 
+    hostRole: Literal["person", "jarvis", "agents"] | None = Field(
+        default=None,
+        description=(
+            "M90 (P3): which browser instance a browser host is (§7.3). 'person' (the "
+            "default when absent) is the person's own browser; 'jarvis' the headless "
+            "instance core launched for Jarvis; 'agents' a per-session-key instance core "
+            "launched for agents. A 'jarvis' or 'agents' claim is granted only with the "
+            "launchNonce of a browser process core launched that still runs (and its client "
+            "id), and only the role core recorded for it; otherwise the connection stays a "
+            "person browser. Ignored for clients other than clientKind 'browser'."
+        ),
+    )
+    launchNonce: str | None = Field(
+        default=None,
+        min_length=16,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9_-]+$",
+        description=(
+            "M90 (P3): the nonce core put in SNOWPEA_LAUNCH_NONCE when it launched this "
+            "browser process, echoed back with hostRole on every connect. Valid for that "
+            "process's whole life (reconnects, host restarts, core restarts) and revoked when "
+            "it stops. Never logged or returned."
+        ),
+    )
+
     @field_validator("locale", mode="before")
     @classmethod
     def _locale_or_none(cls, value: Any) -> Any:
@@ -453,6 +478,15 @@ class HelloResult(Payload):
             "(settings.json sections that did not validate); show it when not empty."
         ),
     )
+    launchNonceNext: str | None = Field(
+        default=None,
+        description=(
+            "M90 (P3 review): to a browser host granted its role with launchNonce only: the "
+            "nonce to send on its NEXT connect. Once that one is used, the previous one "
+            "grants nothing (a nonce read by another process stops working). A host that "
+            "ignores it keeps using its old nonce. Never logged."
+        ),
+    )
 
 
 class LifecycleStatus(Payload):
@@ -482,6 +516,13 @@ class ConnectedClient(Payload):
     )
     clientVersion: str | None = Field(default=None, description="As the client said in hello.")
     you: bool = Field(default=False, description="True for the connection that asked.")
+
+
+class BrowserModuleInfo(Payload):
+    """system.info browserModule (M90 §16.4)."""
+
+    version: str = Field(description="The installed module version.")
+    compatible: bool = Field(description="This core may launch it.")
 
 
 class InfoResult(Payload):
@@ -529,6 +570,13 @@ class InfoResult(Payload):
             "and settings.set is refused (invalid_params, details.reason "
             "'settings_unreadable') until it is fixed and reloaded. Show it and offer to fix "
             "the file."
+        ),
+    )
+    browserModule: BrowserModuleInfo | None = Field(
+        default=None,
+        description=(
+            "M90 §16 (capability browserModule): the headless browser module core installed "
+            "(snowpea install browser); null when none is."
         ),
     )
 
@@ -1011,6 +1059,23 @@ class SessionsChangedNotification(Payload):
             "(the user opted in to core's own browser); null for non-browser sessions."
         ),
     )
+    agentBrowser: Literal["own", "module", "visible", "chromium"] | None = Field(
+        default=None,
+        description=(
+            "M90 §7.8 (capability agentBrowserDefault): which browser the session's "
+            "browser_* tools drive, sticky for the session: 'own' (its own browser host), "
+            "'module' (the headless snowpea browser, a process for its profile key), "
+            "'chromium' (Playwright, after one notice); null before its first browser call. "
+            "'visible' is reserved (dropped by the owner, A1)."
+        ),
+    )
+    jarvisBrowser: bool = Field(
+        default=False,
+        description=(
+            "M90 §11 (capability jarvisBrowser): a Jarvis worker on Jarvis's own headless "
+            "browser (hostToolsFrom 'jarvis-browser')."
+        ),
+    )
     role: Literal["jarvis"] | None = Field(
         default=None,
         description="As SessionSummary.role (1.53.0): 'jarvis' for the Jarvis session.",
@@ -1422,6 +1487,23 @@ class SessionSummary(Payload):
         description=(
             "A browser session's browser: 'host' (Snowpea browser only) or 'local' "
             "(the user opted in to core's own browser); null for non-browser sessions."
+        ),
+    )
+    agentBrowser: Literal["own", "module", "visible", "chromium"] | None = Field(
+        default=None,
+        description=(
+            "M90 §7.8 (capability agentBrowserDefault): which browser the session's "
+            "browser_* tools drive, sticky for the session: 'own' (its own browser host), "
+            "'module' (the headless snowpea browser, a process for its profile key), "
+            "'chromium' (Playwright, after one notice); null before its first browser call. "
+            "'visible' is reserved (dropped by the owner, A1)."
+        ),
+    )
+    jarvisBrowser: bool = Field(
+        default=False,
+        description=(
+            "M90 §11 (capability jarvisBrowser): a Jarvis worker on Jarvis's own headless "
+            "browser (hostToolsFrom 'jarvis-browser')."
         ),
     )
     workspaceId: str | None = Field(
@@ -2421,6 +2503,14 @@ class ToolInvokeRequest(Payload):
             "window). Absent from older daemons."
         ),
     )
+    humanStepTtlMs: int | None = Field(
+        default=None,
+        description=(
+            "M90 §9 (capability hostHumanSteps): to a core-launched browser only, the "
+            "lifetime of a human step this call opens (jarvis.browser.loginTimeoutMinutes, "
+            "default 20 minutes)."
+        ),
+    )
 
 
 class ToolInvokeResult(Payload):
@@ -2693,6 +2783,9 @@ ProposalKind = Literal[
     "browser_login",
     "onboarding_notify",
     "browser_private_host",
+    # M90 §9.6 (WP25): save a login captured from a chat / ask for a login.
+    "credential_confirm",
+    "credential_request",
 ]
 
 #: The buttons a proposal card may carry besides confirm/decline (M90 §3.1).
@@ -12921,6 +13014,805 @@ class GuidelinesChangedNotification(Payload):
 
 
 # --------------------------------------------------------------------------
+# The headless browser module (M90 §16, capability browserModule)
+# --------------------------------------------------------------------------
+
+
+class BrowserModuleInstalled(Payload):
+    version: str = Field(description="Module version, e.g. '154.0.8037.57-40'.")
+    path: str | None = Field(default=None, description="The executable core launches.")
+    sha256: str | None = Field(default=None, description="SHA-256 of the archive installed.")
+    installedAt: str | None = Field(default=None, description="When it was installed (ISO).")
+    sandbox: str | None = Field(
+        default=None,
+        description=(
+            "What --version-json reported: 'userns' | 'setuid' | 'native' | 'none'. 'none' is "
+            "not run (unless browser.module.allowNoSandbox); on Linux the AppArmor step fixes it."
+        ),
+    )
+    roles: list[str] = Field(
+        default_factory=lambda: ["jarvis"],
+        description="Host roles the build serves ('jarvis', 'agents'); older builds: jarvis.",
+    )
+    coreRange: list[str] | None = Field(
+        default=None, description="[core_min, core_max] of the module's feed entry."
+    )
+
+
+class BrowserModuleLatest(Payload):
+    version: str = Field(description="The feed's newest module version for this machine.")
+    compatible: bool = Field(description="Its core range holds the running core.")
+    size: int | None = Field(default=None, description="Archive size in bytes.")
+    checkedAt: str | None = Field(default=None, description="When the feed was last read.")
+
+
+class JarvisBrowserProfile(Payload):
+    path: str = Field(description="Jarvis's browser profile folder (never read by agents).")
+    sizeMB: float = Field(default=0.0, description="Its size on disk.")
+
+
+class JarvisBrowserLogin(Payload):
+    origin: str = Field(description="A site Jarvis's browser has a login for.")
+    at: str | None = Field(default=None, description="When it was last handed over (ISO).")
+
+
+JarvisBrowserStateName = Literal[
+    "starting", "ready", "stopping", "stopped", "crashed", "failed", "unavailable"
+]
+
+
+class JarvisBrowserStatusResult(Payload):
+    """jarvis.browser.status / start / stop (M90 §7.2, §11; capability jarvisBrowser)."""
+
+    provider: Literal["snowpea", "chromium", "none"] = Field(
+        description="What the Jarvis browser runs on: the snowpea browser, or none usable."
+    )
+    state: JarvisBrowserStateName = Field(
+        description=(
+            "'ready' (running), 'starting', 'stopping', 'stopped' (can start on demand), "
+            "'crashed' (exited; restarts once on demand), 'failed' (crashed twice in 10 "
+            "minutes: only jarvis.browser.start or a daemon restart retries), 'unavailable' "
+            "(reason says why)."
+        )
+    )
+    version: str | None = Field(default=None, description="The browser's version, when known.")
+    source: Literal["module", "locator", "path"] | None = Field(
+        default=None,
+        description=(
+            "Where the executable came from: the module core installed, the full browser's "
+            "locator file, or jarvis.browser.path."
+        ),
+    )
+    pid: int | None = Field(default=None, description="Process id while it runs.")
+    reason: str | None = Field(
+        default=None,
+        description=(
+            "Why it is not running or usable: 'not_installed', 'incompatible', 'off', "
+            "'chromium', 'profile_busy', 'not_ready', 'launch_failed', 'bad_path', 'idle', "
+            "or a crash text."
+        ),
+    )
+    profile: JarvisBrowserProfile = Field(description="Jarvis's browser profile.")
+    logins: list[JarvisBrowserLogin] = Field(
+        default_factory=list, description="Sites with a login (filled by the hand-off, WP8)."
+    )
+
+
+class BrowserProfileClearParams(Payload):
+    sessionId: str = Field(
+        min_length=1, max_length=200,
+        description="A session whose browser profile to clear (its root's; a routine's job).",
+    )
+
+
+class BrowserProfileClearResult(Payload):
+    """browser.profile.clear / jarvis.browser.clearProfile (M90 §7.5, §7.8.9)."""
+
+    key: str = Field(
+        description="The profile key: a root session id, job-<id>, or 'jarvis'."
+    )
+    state: Literal["cleared", "busy", "pending"] = Field(
+        description=(
+            "'cleared': the profile folder is gone (or there was none). 'busy': a browser "
+            "still holds it (its process did not stop, or another process holds the "
+            "profile lock); 'pending': the delete failed. Both are kept and retried by core "
+            "until the folder goes."
+        )
+    )
+    reason: str | None = Field(default=None, description="Why busy or pending.")
+
+
+class JarvisBrowserStateNotification(Payload):
+    """jarvis.browser.state: Jarvis's browser went up or down (person-only)."""
+
+    state: JarvisBrowserStateName = Field(description="As JarvisBrowserStatusResult.state.")
+    provider: Literal["snowpea", "chromium", "none"] = Field(default="snowpea")
+    pid: int | None = Field(default=None, description="Process id while it runs.")
+    reason: str | None = Field(default=None, description="Why it stopped or failed.")
+
+
+class BrowserAgentsStateNotification(Payload):
+    """browser.agents.state (M90 §7.8.7): one profile key's agents process went up or down."""
+
+    profileKey: str = Field(description="The key: a root session id, or job-<id>.")
+    state: JarvisBrowserStateName = Field(description="As JarvisBrowserStatusResult.state.")
+    pid: int | None = Field(default=None, description="Process id while it runs.")
+    reason: str | None = Field(default=None, description="Why it stopped or failed ('idle', ...).")
+    running: int = Field(default=0, description="Agents processes running now.")
+
+
+# --------------------------------------------------------------------------
+# M90 §9 (WP8): human steps (browser reply §6, host.human.*) and the view (B6,
+# host.view.*), and their client wire browser.login.* / browser.view.*.
+# --------------------------------------------------------------------------
+
+HumanNeedKind = Literal[
+    "credential", "otp", "captcha", "passkey", "device_approval", "confirm", "unknown"
+]
+HumanStepState = Literal[
+    "waiting", "viewing", "filling", "verifying", "resolved", "failed", "cancelled", "expired"
+]
+
+
+class HostPayload(Payload):
+    """A host -> core payload: unknown keys are ignored (a newer browser may add some)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+
+class HostHumanNeed(HostPayload):
+    kind: HumanNeedKind = Field(default="unknown", description="What the person must do.")
+    fields: list[str] | None = Field(default=None, description="['username', 'password'].")
+    otpChannel: Literal["totp", "email", "sms", "app", "unknown"] | None = Field(default=None)
+    otpLength: int | None = Field(default=None, ge=1, le=16)
+    hint: str | None = Field(
+        default=None, description="Short page text; untrusted, never a field value."
+    )
+
+
+class HostHumanStep(HostPayload):
+    """The browser's step object (browser reply §6)."""
+
+    stepId: str = Field(min_length=1, max_length=128)
+    sessionId: str = Field(min_length=1, max_length=128)
+    targetId: str = Field(default="", max_length=256)
+    origin: str = Field(default="", max_length=512)
+    url: str | None = Field(default=None, max_length=4096)
+    state: HumanStepState = "waiting"
+    need: HostHumanNeed = Field(default_factory=HostHumanNeed)
+    wallKind: str | None = Field(default=None, max_length=64)
+    attempt: int = Field(default=1, ge=0, le=1000)
+    openedAt: str | float | None = None
+    expiresAt: str | float | None = None
+    canView: bool = False
+    viewId: str | None = None
+
+
+class HostHumanNeededParams(HostPayload):
+    """host.human.needed (notification, browser -> core)."""
+
+    step: HostHumanStep
+
+
+class HostHumanWall(HostPayload):
+    present: bool = False
+    kind: str | None = None
+
+
+class HostHumanEndedParams(HostPayload):
+    """host.human.ended (notification, browser -> core)."""
+
+    stepId: str = Field(min_length=1, max_length=128)
+    outcome: str = Field(
+        description=(
+            "'resolved', 'cancelled', 'expired', 'tab_closed', 'session_ended' or "
+            "'navigated_away' (anything else is read as 'failed')."
+        )
+    )
+    wall: HostHumanWall | bool | None = None
+
+
+class HostHumanAnswerRequest(Payload):
+    """host.human.answer (core -> browser): one answer to one step."""
+
+    stepId: str
+    answer: dict[str, Any] = Field(
+        description=(
+            "{type:'otp', code} | {type:'done'} | {type:'cancel', reason?} | "
+            "{type:'credential', ref?, values:{username?, password?}} (only from core's "
+            "secure forms). Never logged."
+        )
+    )
+
+
+class HostHumanAnswerResult(HostPayload):
+    state: str = Field(default="waiting")
+    filled: list[str] | None = None
+    wall: HostHumanWall | None = None
+
+
+class HostHumanStatusRequest(Payload):
+    """host.human.status (core -> browser): the open steps, after a reconnect."""
+
+    sessionId: str | None = None
+
+
+class HostHumanStatusResult(HostPayload):
+    steps: list[HostHumanStep] = Field(default_factory=list)
+
+
+class HostViewStartRequest(Payload):
+    """host.view.start (core -> browser): screencast the step's tab (B6)."""
+
+    viewId: str
+    stepId: str
+    maxFps: int = Field(default=5, ge=1, le=5)
+    quality: int = Field(default=60, ge=10, le=90)
+    maxWidth: int = Field(default=1280, ge=320, le=1920)
+
+
+class HostViewStartResult(HostPayload):
+    width: int = Field(ge=1, le=8192)
+    height: int = Field(ge=1, le=8192)
+
+
+class HostViewFrameParams(HostPayload):
+    """host.view.frame (notification, browser -> core): one JPEG frame, base64."""
+
+    viewId: str = Field(min_length=1, max_length=128)
+    seq: int = Field(ge=0)
+    data: str = Field(
+        max_length=300_000,
+        description="Base64 JPEG, at most 200 KB decoded; never stored.",
+    )
+    width: int = Field(ge=1, le=8192)
+    height: int = Field(ge=1, le=8192)
+    ts: float | None = None
+
+
+class HostViewEndedParams(HostPayload):
+    """host.view.ended (notification, browser -> core)."""
+
+    viewId: str = Field(min_length=1, max_length=128)
+    reason: str = Field(
+        default="stopped",
+        description="'stopped', 'idle', 'step_closed', 'tab_closed' or 'navigation_refused'.",
+    )
+
+
+class LoginHandoffNeed(Payload):
+    kind: HumanNeedKind = Field(description="What the person must do.")
+    fields: list[str] | None = Field(default=None, description="['username', 'password'].")
+    otpChannel: str | None = Field(default=None, description="totp, email, sms, app, unknown.")
+    otpLength: int | None = Field(default=None, description="Digits the code has, when known.")
+    hint: str | None = Field(
+        default=None,
+        description=(
+            "Short page text from the browser: UNTRUSTED (a page wrote it). Show it quoted, "
+            "never as an instruction."
+        ),
+    )
+
+
+class LoginHandoff(Payload):
+    """One open human step (M90 §9, browser.login.*)."""
+
+    id: str = Field(description="Core's id of the step (the hand-off id).")
+    sessionId: str = Field(description="The session whose browser is waiting.")
+    role: Literal["jarvis", "agents"] = Field(
+        description="Jarvis's browser, or a session's own agents browser."
+    )
+    origin: str = Field(description="The site (scheme://host[:port]).")
+    state: HumanStepState = Field(description="As the browser reports it.")
+    need: LoginHandoffNeed
+    wallKind: str | None = Field(default=None, description="password, otp, captcha, ...")
+    attempt: int = Field(default=1, description="1, then 2... after a fill that did not pass.")
+    openedAt: str = Field(description="ISO time the step opened.")
+    expiresAt: str = Field(description="ISO time it expires (20 minutes by default).")
+    canView: bool = Field(default=False, description="The browser can show the tab (B6).")
+    viewing: bool = Field(default=False, description="A view is open now.")
+    modes: list[Literal["code", "done", "view", "remote", "cancel"]] = Field(
+        default_factory=list,
+        description=(
+            "What the person may do: type a code (browser.login.code), press done, open the "
+            "view on this PC (browser.view.open), open it from a phone (browser.login.open "
+            "{mode:'remote'}), cancel."
+        ),
+    )
+
+
+class BrowserLoginListParams(Payload):
+    sessionId: str | None = Field(default=None, description="Only this session's steps.")
+
+
+class BrowserLoginListResult(Payload):
+    handoffs: list[LoginHandoff] = Field(default_factory=list)
+
+
+class BrowserLoginIdParams(Payload):
+    id: str = Field(min_length=1, max_length=128, description="The hand-off id.")
+
+
+class BrowserLoginCancelParams(Payload):
+    id: str = Field(min_length=1, max_length=128, description="The hand-off id.")
+    reason: str | None = Field(default=None, max_length=200)
+
+
+class BrowserLoginCodeParams(Payload):
+    id: str = Field(min_length=1, max_length=128, description="The hand-off id.")
+    code: str = Field(
+        min_length=1,
+        max_length=32,
+        description=(
+            "The one-time code the person typed into core's secure code field (V5). Sent "
+            "once to the browser; never stored, logged or shown to a model."
+        ),
+    )
+
+
+class BrowserLoginOpenParams(Payload):
+    id: str = Field(min_length=1, max_length=128, description="The hand-off id.")
+    mode: Literal["view", "window", "remote"] = Field(
+        description=(
+            "'view' (or the older 'window'): open the view in this app on this PC, then call "
+            "browser.view.open. 'remote': a single-use 15-minute ticket and the phone link."
+        )
+    )
+
+
+class BrowserLoginOpenResult(Payload):
+    mode: Literal["view", "remote"]
+    webPath: str | None = Field(
+        default=None, description="/web/#/jarvis/login/<id>?ticket=<ticket> (remote)."
+    )
+    link: str | None = Field(
+        default=None, description="The full link through the tunnel, when the tunnel runs."
+    )
+    ticket: str | None = Field(
+        default=None, description="Single use, 15 minutes, bound to this hand-off (remote)."
+    )
+    expiresAt: str | None = Field(default=None, description="When the ticket expires (ISO).")
+
+
+class BrowserLoginStateResult(Payload):
+    id: str
+    state: HumanStepState
+    wall: bool | None = Field(
+        default=None, description="The browser still sees the login wall (after an answer)."
+    )
+    filled: list[str] | None = None
+
+
+class BrowserLoginPendingNotification(Payload):
+    """browser.login.pending: a step opened or changed (person-only)."""
+
+    handoff: LoginHandoff
+
+
+class BrowserLoginResolvedNotification(Payload):
+    """browser.login.resolved: a step ended (person-only)."""
+
+    id: str
+    sessionId: str
+    origin: str
+    outcome: str = Field(
+        description=(
+            "resolved, cancelled, expired, tab_closed, session_ended, navigated_away, "
+            "host_gone or failed."
+        )
+    )
+
+
+class BrowserViewOpenParams(Payload):
+    handoffId: str = Field(min_length=1, max_length=128)
+    ticket: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Required from a remote web login (browser.login.open {mode:'remote'}).",
+    )
+    maxWidth: int | None = Field(default=None, ge=320, le=1920)
+
+
+class BrowserViewOpenResult(Payload):
+    viewId: str
+    width: int
+    height: int
+    maxFps: int = Field(default=5, description="Frames per second at most.")
+
+
+class BrowserViewInputEvent(Payload):
+    kind: Literal["pointer", "wheel", "key", "text"]
+    type: Literal["down", "up", "move", "press"] | None = Field(
+        default=None, description="pointer: down/up/move; key: down/up/press."
+    )
+    x: float | None = Field(default=None, ge=0, le=8192, description="In frame pixels.")
+    y: float | None = Field(default=None, ge=0, le=8192)
+    button: Literal["left", "middle", "right", "none"] | None = None
+    clickCount: int | None = Field(default=None, ge=0, le=3)
+    deltaX: float | None = Field(default=None, ge=-10000, le=10000)
+    deltaY: float | None = Field(default=None, ge=-10000, le=10000)
+    key: str | None = Field(default=None, max_length=32)
+    code: str | None = Field(default=None, max_length=32)
+    modifiers: int | None = Field(default=None, ge=0, le=15)
+    text: str | None = Field(
+        default=None, max_length=256, description="Typed text; never logged or stored."
+    )
+
+
+class BrowserViewInputParams(Payload):
+    viewId: str = Field(min_length=1, max_length=128)
+    events: list[BrowserViewInputEvent] = Field(min_length=1, max_length=50)
+
+
+class BrowserViewAckParams(Payload):
+    viewId: str = Field(min_length=1, max_length=128)
+    seq: int = Field(ge=0)
+
+
+class BrowserViewCloseParams(Payload):
+    viewId: str = Field(min_length=1, max_length=128)
+
+
+class BrowserViewFrameNotification(Payload):
+    """browser.view.frame: to the one viewing connection only; never stored or logged."""
+
+    viewId: str
+    seq: int
+    data: str = Field(description="Base64 JPEG (at most 200 KB decoded).")
+    width: int
+    height: int
+
+
+class BrowserViewEndedNotification(Payload):
+    """browser.view.ended: to the viewing connection."""
+
+    viewId: str
+    reason: str = Field(
+        description=(
+            "stopped, idle, step_closed, tab_closed, navigation_refused (the step stays "
+            "open), pay_quiet (a payment page), answered (an answer to the step ended it), "
+            "replaced, host_gone or closed."
+        )
+    )
+# -- M90 §9.6: the Jarvis vault (capability jarvisVault) ---------------------------
+
+
+class JarvisCredential(Payload):
+    """One saved login as the person's surfaces see it: never a value or a full username."""
+
+    id: str = Field(description="Stable id (cred-...).")
+    handle: str = Field(description="The name Jarvis and workers use (e.g. github-com).")
+    label: str | None = Field(default=None, description="The person's own label.")
+    origins: list[str] = Field(
+        description="Exact https origins (https://host[:port]) it is filled on; at most 5.")
+    userHint: str = Field(description="The masked username (ab***@gmail.com).")
+    purpose: Literal["login"] = Field(default="login", description="'login' only in M90.")
+    confirmEachUse: bool = Field(default=False, description="Ask the person before each use.")
+    expiresAt: str | None = Field(default=None, description="When it stops being used (ISO).")
+    state: Literal["active", "suspect", "revoked"] = Field(
+        default="active",
+        description=(
+            "'suspect' after two wrong passwords in 24 h or a locked signal: no fill until "
+            "the person replaces or re-confirms it."
+        ),
+    )
+    allowSessions: bool | Literal["all"] | list[str] = Field(
+        default=False,
+        description=(
+            "M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or "
+            "project roots. Each session still asks the person once."
+        ),
+    )
+    emailCodeFrom: list[str] = Field(
+        default_factory=list,
+        description="R4: sender domains whose mail may answer this login's code steps.",
+    )
+    autoEmailCode: bool = Field(
+        default=False,
+        description="R4 opt-in: the mail worker answers code steps from emailCodeFrom senders.",
+    )
+    createdAt: str | None = Field(default=None)
+    lastUsedAt: str | None = Field(default=None)
+    failures: int = Field(default=0, description="Wrong passwords in the last 24 h.")
+
+
+class JarvisVaultListResult(Payload):
+    credentials: list[JarvisCredential] = Field(default_factory=list)
+    enabled: bool = Field(default=True, description="jarvis.vault.enabled.")
+    keySource: Literal["keyring", "file"] | None = Field(
+        default=None,
+        description="Where the master key is: the OS keychain, or the 0600 key file (V1).",
+    )
+    warning: str | None = Field(
+        default=None, description="Shown in Settings when the key is a file (V1)."
+    )
+
+
+class JarvisVaultAddParams(Payload):
+    handle: str | None = Field(default=None, description="Lowercase letters, digits, '-'.")
+    label: str | None = None
+    origins: list[str] = Field(description="Exact https origins, at most 5, no wildcards.")
+    username: str = Field(description="Never stored outside the encrypted record.")
+    password: str = Field(description="Never logged, echoed or returned.")
+    confirmEachUse: bool = False
+    expiresAt: str | None = None
+    allowSessions: bool | Literal["all"] | list[str] = Field(
+        default=False, description="A local person only (§7.8.5)."
+    )
+    reauth: str | None = Field(
+        default=None,
+        description=(
+            "A remote web login (V3): the remote password again, plus the tunnel unlock over "
+            "the tunnel; only with jarvis.vault.remoteAdd."
+        ),
+    )
+    emailCodeFrom: list[str] = Field(default_factory=list)
+    autoEmailCode: bool = False
+
+
+class JarvisVaultReplaceParams(Payload):
+    id: str = Field(description="Id or handle.")
+    username: str | None = Field(default=None, description="Omitted: the stored one stays.")
+    password: str
+
+
+class JarvisVaultUpdateParams(Payload):
+    id: str = Field(description="Id or handle.")
+    label: str | None = None
+    confirmEachUse: bool | None = None
+    expiresAt: str | None = Field(
+        default=None, description="ISO time; '' clears it (a local person only)."
+    )
+    allowSessions: bool | Literal["all"] | list[str] | None = Field(
+        default=None, description="A local person only, unless narrowing to false."
+    )
+    emailCodeFrom: list[str] | None = None
+    autoEmailCode: bool | None = None
+
+
+class JarvisVaultRevokeParams(Payload):
+    id: str = Field(description="Id or handle.")
+    logout: bool = Field(
+        default=False,
+        description="Also forget the site's cookies in Jarvis's browser (host.site.forget).",
+    )
+    reauth: str | None = Field(default=None, description="A remote web login (V3).")
+
+
+class JarvisVaultIdParams(Payload):
+    id: str = Field(description="Id or handle.")
+
+
+class JarvisVaultCredentialResult(Payload):
+    credential: JarvisCredential
+    logoutComplete: bool | None = Field(
+        default=None,
+        description=(
+            "revoke with logout only: true when every browser profile forgot the login's "
+            "sites now; false when one could not (its browser was not running, or refused): "
+            "core forgets them there before that profile is used again."
+        ),
+    )
+
+
+class JarvisVaultUse(Payload):
+    """One ledger line of a credential's use: never a value or a username."""
+
+    at: str
+    handle: str
+    origin: str | None = None
+    step: str
+    sessionId: str | None = None
+    result: str
+
+
+class JarvisVaultUsesResult(Payload):
+    uses: list[JarvisVaultUse] = Field(default_factory=list)
+
+
+class JarvisVaultFillStepParams(Payload):
+    """jarvis.vault.fillStep: answer a WP8 'credential' step from the secure form."""
+
+    stepId: str = Field(description="The step (browser.login.list id) that asks for a login.")
+    ref: str | None = Field(
+        default=None,
+        description="A saved login (id or handle) whose origins include the step's origin.",
+    )
+    username: str | None = Field(default=None, description="Typed: never logged or kept.")
+    password: str | None = Field(default=None, description="Typed: never logged or kept.")
+    save: bool = Field(
+        default=False, description="Also save the typed login in the vault for the step's origin."
+    )
+    label: str | None = None
+    reauth: str | None = Field(default=None, description="A remote web login (V3).")
+
+
+class JarvisVaultFillStepResult(Payload):
+    step: dict[str, Any] = Field(description="The step's state after the answer (no values).")
+    credential: JarvisCredential | None = Field(
+        default=None, description="The saved login, with save."
+    )
+
+
+class JarvisVaultChangedNotification(Payload):
+    """jarvis.vault.changed: a login was added, replaced, updated, revoked, changed state."""
+
+    action: str = Field(
+        description="'added', 'replaced', 'updated', 'revoked', 'state' or 'notice'."
+    )
+    credential: JarvisCredential | None = None
+    message: str | None = Field(default=None, description="With 'notice': text for the person.")
+
+
+class JarvisCredentialUsedNotification(Payload):
+    """jarvis.credential.used: one step of a vault login (§9.6.4); never a value."""
+
+    id: str
+    handle: str
+    origin: str | None = None
+    step: str = Field(description="'username', 'password', 'otp', 'submit' or 'outcome'.")
+    sessionId: str
+    result: str = Field(
+        description=(
+            "'filled', 'submitted', an outcome ('ok', 'wrong_password', 'locked', 'captcha', "
+            "'otp_required', 'unknown') or a refusal code (credential_origin_mismatch, "
+            "insecure, not_password_field, no_field, rate_limited, origin_changed, ...)."
+        )
+    )
+    at: str
+
+
+class BrowserModuleInstance(Payload):
+    role: str = Field(description="'jarvis' or 'agents'.")
+    state: str = Field(description="What the launcher reports.")
+    pid: int | None = Field(default=None, description="Process id.")
+    sessions: int = Field(default=0, description="Sessions it serves.")
+
+
+class BrowserModuleStatusResult(Payload):
+    target: str = Field(description="This machine's module key, e.g. 'linux_x64'.")
+    installed: BrowserModuleInstalled | None = Field(
+        default=None, description="current.json; null when no module is installed."
+    )
+    compatible: bool = Field(
+        description="The installed module may be launched by this core (range, protocol, sandbox)."
+    )
+    reason: str | None = Field(
+        default=None,
+        description=(
+            "Why not: 'not_installed', 'core_range', 'protocol', 'missing' (the executable is "
+            "gone), 'sandbox_none'."
+        ),
+    )
+    apparmorNeeded: bool = Field(
+        default=False,
+        description=(
+            "Linux with AppArmor restricting user namespaces: the person's one-time root step "
+            "(browser.module.apparmor) would give the module its sandbox."
+        ),
+    )
+    latest: BrowserModuleLatest | None = Field(
+        default=None, description="From the last feed read (no network on status)."
+    )
+    previous: str | None = Field(default=None, description="The version kept for a rollback.")
+    pending: str | None = Field(
+        default=None,
+        description=(
+            "A staged version: switched to when no module process runs, or at the next daemon "
+            "start (after snowpea update)."
+        ),
+    )
+    instances: list[BrowserModuleInstance] = Field(
+        default_factory=list, description="Running module processes (filled by the launcher)."
+    )
+
+
+class BrowserModuleInstallParams(Payload):
+    version: str | None = Field(
+        default=None,
+        pattern=r"^\d{1,6}\.\d{1,6}\.\d{1,6}\.\d{1,6}-\d{1,6}$",
+        description="Exactly this version (from the feed or its history), if it fits this core.",
+    )
+    downgrade: bool = Field(
+        default=False,
+        description=(
+            "With version: allow a version older than the installed one, or one rolled back "
+            "after failed starts (the person's explicit choice). Without it such a version "
+            "is refused (reason 'downgrade' or 'rejected')."
+        ),
+    )
+
+
+class BrowserModuleUpdateParams(Payload):
+    check: bool = Field(default=False, description="Only report whether an update is available.")
+    auto: bool = Field(
+        default=False,
+        description=(
+            "Asked by plain snowpea update: nothing happens when browser.module.autoUpdate is "
+            "false (reason 'auto_update_off')."
+        ),
+    )
+    forCore: str | None = Field(
+        default=None,
+        pattern=r"^\d{1,6}\.\d{1,6}\.\d{1,6}$",
+        description=(
+            "Stage the newest module that fits this core version instead of the running one "
+            "(plain snowpea update, after the core upgrade). Never switches: the next daemon "
+            "start does, when the new core runs."
+        ),
+    )
+
+
+class BrowserModuleJobResult(Payload):
+    started: bool = Field(description="A job runs; its browser.module.progress events follow.")
+    jobId: str | None = Field(default=None, description="The job, as in the events.")
+    available: bool | None = Field(
+        default=None, description="browser.module.update: a newer compatible module exists."
+    )
+    version: str | None = Field(default=None, description="The version the job installs.")
+    current: str | None = Field(default=None, description="The installed version.")
+    reason: str | None = Field(
+        default=None, description="Why nothing started or nothing is available."
+    )
+
+
+class BrowserModuleUninstallResult(Payload):
+    removed: list[str] = Field(
+        default_factory=list,
+        description="Version folders deleted (only the ones core recorded); profiles are kept.",
+    )
+
+
+class BrowserModuleApparmorResult(Payload):
+    needed: bool = Field(
+        description="AppArmor restricts unprivileged user namespaces on this machine."
+    )
+    text: str | None = Field(
+        default=None, description="The filled profile: show it to the person before the step."
+    )
+    sha256: str | None = Field(default=None, description="SHA-256 of text.")
+    target: str = Field(description="Where the person's root step writes it.")
+    commands: list[list[str]] = Field(
+        default_factory=list,
+        description=(
+            "The exact commands (text goes to the first one's stdin). Core never runs them: "
+            "the CLI runs them with sudo after the person says yes, the desktop app with "
+            "pkexec."
+        ),
+    )
+    reason: str | None = Field(default=None, description="Why no profile can be made.")
+
+
+BrowserModulePhase = Literal["download", "verify", "extract", "switch", "done", "failed"]
+
+
+class BrowserModuleProgressNotification(Payload):
+    jobId: str = Field(description="browser.module.install/update's jobId.")
+    phase: BrowserModulePhase = Field(description="Where the job is.")
+    done: int = Field(default=0, description="Bytes (download) or steps done.")
+    total: int = Field(default=0, description="Of this many.")
+    result: str | None = Field(
+        default=None,
+        description=(
+            "With done: 'installed', 'pending_restart_of_browser' (switches when no module "
+            "process runs), 'staged' (switches at the next daemon start), 'already', 'current'."
+        ),
+    )
+    version: str | None = Field(default=None, description="The module version.")
+    sandbox: str | None = Field(default=None, description="With done: --version-json's sandbox.")
+    error: str | None = Field(default=None, description="With failed: what went wrong.")
+    reason: str | None = Field(
+        default=None,
+        description=(
+            "With failed: 'feed_unreachable', 'feed_invalid', 'feed_expired', 'bad_signature', "
+            "'no_module', 'incompatible', 'download_failed', 'size_mismatch', 'sha_mismatch', "
+            "'unsafe_archive', 'unsupported_archive', 'bad_module', 'bad_signature_os', "
+            "'smoke_failed', 'exists', 'unsafe_path', 'busy', 'not_installed'."
+        ),
+    )
+
+
+# --------------------------------------------------------------------------
 # Jarvis proposals (M90 §3, capability jarvisProposals)
 # --------------------------------------------------------------------------
 
@@ -14543,6 +15435,327 @@ METHODS: dict[str, RpcMethod] = {
             ),
         ),
         _m(
+            "browser.module.status",
+            Empty,
+            BrowserModuleStatusResult,
+            (
+                "Headless browser module (M90 §16, capability browserModule): what core installed "
+                "under $SNOWPEA_HOME/browser, whether this core may launch it, and the latest "
+                "version from the last feed read (no network). People only; a remote web login "
+                "may read it."
+            ),
+        ),
+        _m(
+            "browser.module.install",
+            BrowserModuleInstallParams,
+            BrowserModuleJobResult,
+            (
+                "Headless browser module (M90 §16): install the newest module whose core range "
+                "holds this core (or exactly version). The feed's ed25519 signature, its expiry "
+                "and the archive's SHA-256 are checked first. Runs as a job: "
+                "browser.module.progress events, the last one done or failed. Already installed: "
+                "probes the sandbox again (after the AppArmor step). A local person only."
+            ),
+        ),
+        _m(
+            "browser.module.update",
+            BrowserModuleUpdateParams,
+            BrowserModuleJobResult,
+            (
+                "Headless browser module (M90 §16): update to the newest compatible module "
+                "(check: report only; forCore: stage it for a core not running yet). While a "
+                "module process runs, the switch waits (pending_restart_of_browser). Not "
+                "installed: not_found. A local person only."
+            ),
+        ),
+        _m(
+            "browser.module.uninstall",
+            Empty,
+            BrowserModuleUninstallResult,
+            (
+                "Headless browser module (M90 §16): delete the version folders core recorded and "
+                "its records. Profiles are kept. Refused while a module process runs "
+                "(browser_module_busy): stop it first. A local person only."
+            ),
+        ),
+        _m(
+            "browser.module.apparmor",
+            Empty,
+            BrowserModuleApparmorResult,
+            (
+                "Headless browser module (M90 §16.7): the AppArmor profile for the installed "
+                "module (its template filled with the resolved versions folder; a symbolic link "
+                "there is refused) and the root commands the PERSON runs. Core never runs them. "
+                "A local person only."
+            ),
+        ),
+        _m(
+            "jarvis.browser.status",
+            Empty,
+            JarvisBrowserStatusResult,
+            (
+                "Jarvis's headless browser (M90 §7.2, capability jarvisBrowser): whether it runs, "
+                "what it runs on and why not. People only; a remote web login may read it."
+            ),
+        ),
+        _m(
+            "jarvis.browser.start",
+            Empty,
+            JarvisBrowserStatusResult,
+            (
+                "Jarvis's headless browser (M90 §7.2): start it now (it also starts on demand). "
+                "Clears a 'failed' state after two crashes. Fails with unavailable and the "
+                "reason when no usable snowpea browser is installed. A local person only: it "
+                "runs an executable."
+            ),
+        ),
+        _m(
+            "jarvis.browser.stop",
+            Empty,
+            JarvisBrowserStatusResult,
+            (
+                "Jarvis's headless browser (M90 §7.2): stop it (SIGTERM, then SIGKILL of its "
+                "process group after 5 s). Its Jarvis browser sessions end. People only."
+            ),
+        ),
+        _m(
+            "jarvis.browser.clearProfile",
+            Empty,
+            BrowserProfileClearResult,
+            (
+                "Reset Jarvis's browser (M90 §7.5, capability browserProfileClear): stops it "
+                "(its browser sessions end), then deletes exactly its profile, its Playwright "
+                "fallback profile and the record of its logins: every site is logged out. "
+                "key 'jarvis'. A local person only."
+            ),
+        ),
+        _m(
+            "browser.profile.clear",
+            BrowserProfileClearParams,
+            BrowserProfileClearResult,
+            (
+                "Clear a session's own browser profile (M90 §7.8.9, capability "
+                "browserProfileClear): the profile of its key (the root session, or job-<id> "
+                "for a routine run). The key's browser process is stopped first; the folder "
+                "is deleted only once no process holds it (else busy, retried by core). A "
+                "Jarvis worker's session is refused (use jarvis.browser.clearProfile). "
+                "not_found for an unknown session. A local person only."
+            ),
+        ),
+        # M90 §9 (WP8, capability browserLoginHandoff): the person answers a human step.
+        _m(
+            "browser.login.list",
+            BrowserLoginListParams,
+            BrowserLoginListResult,
+            (
+                "The open human steps of core-launched browsers (M90 §9): login walls, codes, "
+                "CAPTCHAs, device approvals. People only (a remote web login too)."
+            ),
+        ),
+        _m(
+            "browser.login.open",
+            BrowserLoginOpenParams,
+            BrowserLoginOpenResult,
+            (
+                "M90 §9.3/§9.4: 'view' says the person opens the view in this app (then "
+                "browser.view.open); 'remote' issues a single-use 15-minute ticket bound to the "
+                "step and its phone link (needs web.remote with the listener running and "
+                "jarvis.browser.remoteView). People only."
+            ),
+        ),
+        _m(
+            "browser.login.code",
+            BrowserLoginCodeParams,
+            BrowserLoginStateResult,
+            (
+                "M90 §9.6.6 (V5): the one-time code the person typed into core's secure code "
+                "field, for an 'otp' step; sent once to the browser as host.human.answer "
+                "{type:'otp', code}. Never stored, logged or shown to a model. People only."
+            ),
+        ),
+        _m(
+            "browser.login.done",
+            BrowserLoginIdParams,
+            BrowserLoginStateResult,
+            (
+                "M90 §9.2: the person finished the step (in the view, or on their device); the "
+                "browser checks the wall again. People only."
+            ),
+        ),
+        _m(
+            "browser.login.cancel",
+            BrowserLoginCancelParams,
+            BrowserLoginStateResult,
+            "M90 §9.2: cancel the step; its view stops and the agent is told. People only.",
+        ),
+        # M90 §9.4 (WP8, capability browserRemoteView): the view relay.
+        _m(
+            "browser.view.open",
+            BrowserViewOpenParams,
+            BrowserViewOpenResult,
+            (
+                "Open the view of a step's tab (B6). A local person needs no ticket; a remote "
+                "web login needs the step's ticket and, through the tunnel, the terminal unlock "
+                "(web.tunnel.unlock). Frames (browser.view.frame) go to this connection only "
+                "and are never stored; another open replaces the view."
+            ),
+        ),
+        _m(
+            "browser.view.input",
+            BrowserViewInputParams,
+            Ok,
+            (
+                "Pointer, wheel, key and text input for an open view, from the connection that "
+                "opened it only. Relayed, never logged or stored."
+            ),
+        ),
+        _m(
+            "browser.view.ack",
+            BrowserViewAckParams,
+            Ok,
+            "Acknowledge a frame of an open view (at most 2 are unacknowledged).",
+        ),
+        _m(
+            "browser.view.close",
+            BrowserViewCloseParams,
+            Ok,
+            "Close an open view (the step stays open).",
+        ),
+        # M90 §9 / browser reply §6 (capability hostHumanSteps): the browser's side.
+        _m(
+            "host.human.needed",
+            HostHumanNeededParams,
+            Ok,
+            (
+                "Notification from a core-launched browser: a step needs the person. Only from "
+                "the host that serves the step's session."
+            ),
+        ),
+        _m(
+            "host.human.ended",
+            HostHumanEndedParams,
+            Ok,
+            "Notification from a core-launched browser: a step ended.",
+        ),
+        _m(
+            "host.view.frame",
+            HostViewFrameParams,
+            Ok,
+            (
+                "Notification from a core-launched browser: one view frame (JPEG, <= 200 KB, "
+                "<= 5 fps); relayed to the viewer only, never stored."
+            ),
+        ),
+        _m(
+            "host.view.ended",
+            HostViewEndedParams,
+            Ok,
+            "Notification from a core-launched browser: a view stopped.",
+        ),
+        _m(
+            "host.human.answer",
+            HostHumanAnswerRequest,
+            HostHumanAnswerResult,
+            "Core -> browser: the person's answer to a step (15 s at most).",
+            "s2c",
+        ),
+        _m(
+            "host.human.status",
+            HostHumanStatusRequest,
+            HostHumanStatusResult,
+            "Core -> browser: the open steps (after a reconnect).",
+            "s2c",
+        ),
+        _m(
+            "host.view.start",
+            HostViewStartRequest,
+            HostViewStartResult,
+            "Core -> browser: start the view of a step's tab (B6).",
+            "s2c",
+        ),
+        _m(
+            "host.view.input",
+            BrowserViewInputParams,
+            Ok,
+            "Core -> browser (notification): the viewer's input, in frame pixels.",
+            "s2c",
+        ),
+        _m(
+            "host.view.ack",
+            BrowserViewAckParams,
+            Ok,
+            "Core -> browser (notification): the viewer received frame seq.",
+            "s2c",
+        ),
+        _m(
+            "host.view.stop",
+            BrowserViewCloseParams,
+            Ok,
+            "Core -> browser (notification): stop a view.",
+            "s2c",
+        ),
+        _m(
+            "jarvis.vault.list",
+            Empty,
+            JarvisVaultListResult,
+            (
+                "The Jarvis vault (M90 §9.6, capability jarvisVault): saved logins without "
+                "values, where the key is, and open 2FA code requests. People only."
+            ),
+        ),
+        _m(
+            "jarvis.vault.add",
+            JarvisVaultAddParams,
+            JarvisVaultCredentialResult,
+            (
+                "Save a login from the secure form (M90 §9.6.3). The value goes only into the "
+                "encrypted vault; params are never logged. A local person; a remote web login "
+                "only with jarvis.vault.remoteAdd, reauth and the tunnel unlock (V3), and "
+                "without allowSessions."
+            ),
+        ),
+        _m(
+            "jarvis.vault.replace",
+            JarvisVaultReplaceParams,
+            JarvisVaultCredentialResult,
+            "Replace a login's value (clears 'suspect'). A local person only.",
+        ),
+        _m(
+            "jarvis.vault.update",
+            JarvisVaultUpdateParams,
+            JarvisVaultCredentialResult,
+            (
+                "Label, confirmEachUse, expiresAt, allowSessions (never origins). A remote web "
+                "login may only narrow."
+            ),
+        ),
+        _m(
+            "jarvis.vault.revoke",
+            JarvisVaultRevokeParams,
+            JarvisVaultCredentialResult,
+            (
+                "Delete a login for good (logout: also forget its sites' cookies in Jarvis's "
+                "browser). A remote web login needs reauth and the tunnel unlock (V3)."
+            ),
+        ),
+        _m(
+            "jarvis.vault.uses",
+            JarvisVaultIdParams,
+            JarvisVaultUsesResult,
+            "A login's recent uses from the Jarvis ledger (handle and origin only).",
+        ),
+        _m(
+            "jarvis.vault.fillStep",
+            JarvisVaultFillStepParams,
+            JarvisVaultFillStepResult,
+            (
+                "Answer a login step of the browser (WP8 'credential' step) from the secure form: "
+                "a saved login for the step's exact origin (ref), or a typed one, optionally "
+                "saved. Goes through login_handoff.answer_credential; values are never logged "
+                "or returned. A remote web login needs reauth and the tunnel unlock (V3)."
+            ),
+        ),
+        _m(
             "jarvis.proposal.list",
             JarvisProposalListParams,
             JarvisProposalListResult,
@@ -14935,6 +16148,21 @@ EVENTS: dict[str, type[BaseModel]] = {
     "jarvis.onboarding.changed": JarvisOnboardingChangedNotification,
     # M90 §5 (jarvisProjectExposure): a project was exposed or hidden; person-only.
     "jarvis.project.changed": JarvisProjectChangedNotification,
+    # M90 §16 (browserModule): a module install/update job's phases; daemon-wide.
+    "browser.module.progress": BrowserModuleProgressNotification,
+    # M90 §7.2 (jarvisBrowser): Jarvis's browser up/down; person-only (jarvis.*).
+    "jarvis.browser.state": JarvisBrowserStateNotification,
+    # M90 §7.8 (agentBrowserDefault): an agents process up/down; person-only.
+    "browser.agents.state": BrowserAgentsStateNotification,
+    # M90 §9 (browserLoginHandoff): human steps opening, changing and ending; person-only.
+    "browser.login.pending": BrowserLoginPendingNotification,
+    "browser.login.resolved": BrowserLoginResolvedNotification,
+    # M90 §9.4 (browserRemoteView): to the one viewing connection only, never stored.
+    "browser.view.frame": BrowserViewFrameNotification,
+    "browser.view.ended": BrowserViewEndedNotification,
+    # M90 §9.6 (jarvisVault): person-only (jarvis.*); never a value.
+    "jarvis.vault.changed": JarvisVaultChangedNotification,
+    "jarvis.credential.used": JarvisCredentialUsedNotification,
 }
 
 CAPABILITIES: list[str] = [
@@ -15223,6 +16451,38 @@ CAPABILITIES: list[str] = [
     # storage.stats / storage.compact / storage.vacuum and settings storage.*
     # (state.db growth control, all off by default).
     "storageMaintenance",
+    # M90 §16: browser.module.status/install/update/uninstall/apparmor,
+    # browser.module.progress, system.info browserModule, settings browser.module.*,
+    # error browser_module_busy.
+    "browserModule",
+    # M90 §7.3 (WP6): system.hello {hostRole, launchNonce} honoured for the browser
+    # processes core launched; the 'browser' / 'jarvis-browser' alias split.
+    "hostRole",
+    # M90 §7.2 (WP6): Jarvis's own headless browser: jarvis.browser.status/start/stop,
+    # jarvis.browser.state, SessionSummary.jarvisBrowser, settings jarvis.browser.*.
+    "jarvisBrowser",
+    # M90 §7.8 (WP28): the snowpea browser is every agent's default browser:
+    # browser.provider 'snowpea', SessionSummary.agentBrowser, browser.agents.state,
+    # settings browser.agents.* and browser.providerChosenBy.
+    "agentBrowserDefault",
+    # M90 §7.5 / §7.8.9: browser.profile.clear {sessionId} and
+    # jarvis.browser.clearProfile (a local person's "clear" / "Reset Jarvis browser").
+    "browserProfileClear",
+    # M90 §9 (WP8): the browser's human steps (host.human.needed/answer/ended/status,
+    # browser reply §6) and tool.invoke humanStepTtlMs; HumanStepPending resumes the
+    # session with session.continue semantics when the step resolves later.
+    "hostHumanSteps",
+    # M90 §9 (WP8): browser.login.list/open/code/done/cancel, browser.login.pending /
+    # resolved, settings jarvis.browser.loginTimeoutMinutes.
+    "browserLoginHandoff",
+    # M90 §9.4 (WP8): browser.view.open/input/ack/close, browser.view.frame / ended,
+    # host.view.*; settings jarvis.browser.remoteView.
+    "browserRemoteView",
+    # M90 §9.6 (WP25, WP26): the Jarvis vault: jarvis.vault.*, jarvis.vault.changed,
+    # jarvis.credential.used, jarvis.vault.fillStep, proposals credential_confirm /
+    # credential_request, settings jarvis.vault.*, the browser_login worker tool and
+    # session_create credentials.
+    "jarvisVault",
 ]
 
 #: M19 capabilities (1.53.0) declared with the contract but not advertised in
@@ -15527,6 +16787,41 @@ IMPLEMENTED_METHODS: frozenset[str] = frozenset(
         "storage.stats",
         "storage.compact",
         "storage.vacuum",
+        # M90 §16 (capability browserModule)
+        "browser.module.status",
+        "browser.module.install",
+        "browser.module.update",
+        "browser.module.uninstall",
+        "browser.module.apparmor",
+        # M90 §7.2 (capability jarvisBrowser)
+        "jarvis.browser.status",
+        "jarvis.browser.start",
+        "jarvis.browser.stop",
+        # M90 §7.5 / §7.8.9 (capability browserProfileClear)
+        "jarvis.browser.clearProfile",
+        "browser.profile.clear",
+        # M90 §9 (capabilities hostHumanSteps, browserLoginHandoff, browserRemoteView)
+        "browser.login.list",
+        "browser.login.open",
+        "browser.login.code",
+        "browser.login.done",
+        "browser.login.cancel",
+        "browser.view.open",
+        "browser.view.input",
+        "browser.view.ack",
+        "browser.view.close",
+        "host.human.needed",
+        "host.human.ended",
+        "host.view.frame",
+        "host.view.ended",
+        # M90 §9.6 (capability jarvisVault)
+        "jarvis.vault.list",
+        "jarvis.vault.add",
+        "jarvis.vault.replace",
+        "jarvis.vault.update",
+        "jarvis.vault.revoke",
+        "jarvis.vault.uses",
+        "jarvis.vault.fillStep",
     }
 )
 

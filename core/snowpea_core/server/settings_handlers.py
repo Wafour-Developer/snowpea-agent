@@ -397,6 +397,7 @@ def _mark_remote_servers(conn: Any, patch: dict[str, Any], current: dict[str, An
 
 def _guidelines_settings_guard(conn: Any, core: Any, before: Any, after: Any) -> None:
     """P1 review, H2: ``agent.globalGuidelines`` and ``agent.globalGuidelinesMaxChars``
+    (and, M90 WP14 review, ``browser.module.*``; ``config.person_settings``)
     are a local person's.  Judged on the merged document, not the patch, so a
     write that replaces or resets the whole ``agent`` section cannot change them
     either; a browser or remote web login still writes every other ``agent`` key."""

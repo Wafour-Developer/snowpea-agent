@@ -48,6 +48,8 @@ log = logging.getLogger(__name__)
 
 #: Host results whose content blocks ``session.toolContent`` can still return.
 CONTENT_CACHE_SIZE = 200
+#: Host calls whose surface is remembered (for a launched host's toolContent).
+CALL_OWNER_SIZE = 2000
 
 #: How long a closed host's tool names are remembered (or until that client
 #: registers again): a call to one in that window says the host is gone
@@ -71,6 +73,31 @@ HOST_GONE_MESSAGE = (
 
 #: Host tools whose whole result is an image (the browser host's screenshot).
 IMAGE_ONLY_TOOLS: frozenset[str] = frozenset({"browser_screenshot"})
+
+#: M90 §7.3: the roles of the browser processes core launched itself (granted
+#: in ``system.hello`` only with a valid launch nonce).  Such a host is never
+#: "the browser" (the person's), never reached by its clientId or surface id
+#: through ``hostToolsFrom``, and never a session's origin host.
+CORE_HOST_ROLES: frozenset[str] = frozenset({"jarvis", "agents"})
+#: The ``hostToolsFrom`` alias of Jarvis's own headless browser.  Only a
+#: session Jarvis created (``originSurface: "jarvis"``) resolves it.
+JARVIS_BROWSER_ALIAS = "jarvis-browser"
+
+
+#: The role of a core-launched host whose launch ended (review #3): it is
+#: neither a core host nor a person's browser, and its socket is closed.
+REVOKED_ROLE = "revoked"
+
+
+def core_role(conn: Any) -> str | None:
+    """``"jarvis"`` / ``"agents"`` for a core-launched browser host, else ``None``."""
+    role = getattr(conn, "host_role", None)
+    return role if role in CORE_HOST_ROLES else None
+
+
+def plain_client(conn: Any) -> bool:
+    """A person's browser or any other client: not core-launched, not revoked."""
+    return getattr(conn, "host_role", None) in (None, "person")
 
 
 def content_store(core: Any) -> ToolContentStore | None:
@@ -245,6 +272,19 @@ class HostTools:
         #: ``listener(conn)`` after a host's tools were dropped (its socket closed);
         #: the Jarvis service ends its browser session there (1.56.0).
         self.drop_listeners: list[Callable[[Any], None]] = []
+        #: M90 §7.8 (WP28): ``server(session) -> surface id`` of a core-launched
+        #: host that serves ``session``'s built-in ``browser_*`` calls (the
+        #: ``snowpea`` provider's sticky choice).  That host may ask approvals
+        #: in the session (:meth:`serves`), as the session's own host does.
+        self.servers: list[Callable[[Any], str | None]] = []
+        #: ``(session, callId) -> surface id`` that ran the call (P3 review):
+        #: what a launched host's ``session.toolContent`` may read.
+        self._call_owner: OrderedDict[tuple[str, str], str] = OrderedDict()
+        #: M90 review #3/#9: ``check(conn) -> True | False | None``: is this
+        #: core-launched host the one of a launch that still runs?  ``False``
+        #: from any check (an orphan of an earlier run, an ended generation)
+        #: keeps it unreachable; ``None`` is "not mine".
+        self.role_checks: list[Callable[[Any], bool | None]] = []
 
     # -- registration --------------------------------------------------
     def register(
@@ -407,12 +447,123 @@ class HostTools:
         return getattr(conn, "surface_id", None) in self._hosts
 
     def browser_hosts(self) -> list[Any]:
-        """The open ``browser``-kind connections that are hosts now (review 7, Low 6)."""
+        """The open ``browser``-kind connections that are hosts now (review 7, Low 6).
+
+        The PERSON's browsers only: the browser processes core launched
+        (``hostRole`` jarvis / agents, M90 §7.3) are not "a browser connected".
+        """
         return [
             host.conn for host in self._hosts.values()
             if not getattr(host.conn, "closed", False)
             and getattr(host.conn, "client_kind", None) == "browser"
+            and plain_client(host.conn)
         ]
+
+    def role_hosts(self, role: str, client_id: str | None = None) -> list[tuple[str, Any]]:
+        """``(surface id, conn)`` of the open core-launched hosts of ``role`` (newest first)."""
+        found: list[tuple[str, Any]] = []
+        for surface_id, host in reversed(self._hosts.items()):
+            conn = host.conn
+            if getattr(conn, "closed", False) or core_role(conn) != role:
+                continue
+            if client_id is not None and getattr(conn, "client_id", None) != client_id:
+                continue
+            found.append((surface_id, conn))
+        return found
+
+    def tool_on(self, surface_id: str | None, name: str) -> Tool | None:
+        """The tool ``name`` the live host ``surface_id`` registered, if any."""
+        host = self._hosts.get(surface_id) if surface_id else None
+        if host is None or getattr(host.conn, "closed", False):
+            return None
+        return host.tools.get(name)
+
+    def serves(self, session: Any, surface_id: str | None, tool: str | None = None) -> bool:
+        """``surface_id`` is the host of ``session``'s tools: its own host
+        (:meth:`owner_of`), or the core-launched host that serves its built-in
+        ``browser_*`` calls (M90 §7.8, :attr:`servers`).
+
+        Review #6: the second only WHILE a call of that session runs on that
+        host, and (with ``tool``) only for that call's tool or one of its
+        actions (``browser_click`` or ``browser_click.submit``).
+        """
+        if not surface_id or session is None:
+            return False
+        if self.owner_of(session) == surface_id:
+            return True
+        sid = getattr(session, "id", None)
+        calls = [c for c in self._inflight.values()
+                 if c.session_id == sid and c.owner == surface_id]
+        if tool is not None:
+            base = str(tool).split(".", 1)[0]
+            calls = [c for c in calls if c.name == base]
+        if not calls:
+            return False
+        for server in list(self.servers):
+            try:
+                if server(session) == surface_id:
+                    return True
+            except Exception:  # noqa: BLE001 - a broken hook grants nothing
+                log.debug("host server hook failed", exc_info=True)
+        return False
+
+    def current(self, conn: Any) -> bool:
+        """A core-launched host of a launch that still runs (review #3/#9)."""
+        verdicts = []
+        for check in list(self.role_checks):
+            try:
+                verdicts.append(check(conn))
+            except Exception:  # noqa: BLE001 - a broken check grants nothing
+                log.debug("host role check failed", exc_info=True)
+                verdicts.append(False)
+        if any(v is False for v in verdicts) and not any(v is True for v in verdicts):
+            return False
+        return True
+
+    def _reachable(self, session: Any, host: _Host, explicit: str) -> bool:
+        """Whether ``hostToolsFrom: explicit`` may reach ``host`` (M90 §7.3).
+
+        A person's browser or another client: as before.  Jarvis's browser:
+        only through the alias :data:`JARVIS_BROWSER_ALIAS`, and only from a
+        session Jarvis created (``originSurface`` is set by the server, never
+        by a caller).  An agents host: never (its sessions reach it through
+        the ``snowpea`` provider, by their own profile key).
+        """
+        role = core_role(host.conn)
+        if role is None:
+            return plain_client(host.conn) and explicit != JARVIS_BROWSER_ALIAS
+        return (role == "jarvis" and explicit == JARVIS_BROWSER_ALIAS
+                and getattr(session, "origin_surface", None) == "jarvis"
+                and self.current(host.conn))
+
+    def _browser_alias(self, session: Any) -> str | None:
+        """Review #5: the person's browser the legacy alias ``"browser"`` means
+        for ``session``, or ``None``.
+
+        Bound to the browser that opened the session (its recorded clientId)
+        or, for a routine a browser owns, to its owner; it never moves to
+        another browser that connects later.  A session a person pointed at
+        "whichever browser" (no browser recorded) resolves only while exactly
+        one browser is connected.
+        """
+        bound = None
+        if getattr(session, "origin_surface", None) == "browser":
+            bound = getattr(session, "origin_client_id", None)
+        bound = bound or getattr(session, "owned_by", None)
+        candidates = [
+            (surface_id, host) for surface_id, host in reversed(self._hosts.items())
+            if not getattr(host.conn, "closed", False) and host.tools
+            and getattr(host.conn, "client_kind", None) == "browser"
+            and plain_client(host.conn)
+        ]
+        if bound:
+            for surface_id, host in candidates:
+                if getattr(host.conn, "client_id", None) == bound:
+                    return surface_id
+            return None
+        ids = {getattr(host.conn, "client_id", None) or surface_id
+               for surface_id, host in candidates}
+        return candidates[0][0] if len(ids) == 1 else None
 
     def owner_of(self, session: Any) -> str | None:
         """The surface id whose host tools ``session`` sees, if any."""
@@ -421,15 +572,32 @@ class HostTools:
         explicit = getattr(session, "host_tools_from", None)
         if explicit:
             explicit = str(explicit)
-            if explicit in self._hosts:
+            named = self._hosts.get(explicit)
+            if named is not None:
+                return explicit if self._reachable(session, named, explicit) else None
+            if explicit == JARVIS_BROWSER_ALIAS:
+                for surface_id, host in reversed(self._hosts.items()):
+                    if getattr(host.conn, "closed", False) or not host.tools:
+                        continue
+                    if self._reachable(session, host, explicit):
+                        return surface_id
                 return explicit
             # A clientId: whichever live connection that client is on now; then
             # a clientKind ("browser"): such a host with tools. The newest
             # wins, since a reconnect's hello can land before the old socket's
-            # close has been handled.
+            # close has been handled.  Core-launched hosts are never "browser"
+            # and never reached by their clientId (M90 §7.3).
+            if explicit == "browser":
+                found = self._browser_alias(session)
+                if found is not None:
+                    return found
+                fallback = self._live_browser_origin(session)
+                return fallback if fallback is not None else explicit
             for field_name in ("client_id", "client_kind"):
                 for surface_id, host in reversed(self._hosts.items()):
                     if getattr(host.conn, "closed", False):
+                        continue
+                    if not plain_client(host.conn):
                         continue
                     if host.tools and getattr(host.conn, field_name, None) == explicit:
                         return surface_id
@@ -439,13 +607,16 @@ class HostTools:
             fallback = self._live_browser_origin(session)
             return fallback if fallback is not None else explicit
         conn = getattr(session, "origin_conn", None)
-        return getattr(conn, "surface_id", None) if conn is not None else None
+        if conn is None or not plain_client(conn):
+            # A core-launched browser is nobody's origin host.
+            return None
+        return getattr(conn, "surface_id", None)
 
     def _live_browser_origin(self, session: Any) -> str | None:
         conn = getattr(session, "origin_conn", None)
         if conn is None or getattr(conn, "closed", False):
             return None
-        if getattr(conn, "client_kind", None) != "browser":
+        if getattr(conn, "client_kind", None) != "browser" or not plain_client(conn):
             return None
         surface_id = getattr(conn, "surface_id", None)
         host = self._hosts.get(surface_id) if surface_id else None
@@ -457,7 +628,7 @@ class HostTools:
         for conn in pool:
             if conn is None or getattr(conn, "closed", False):
                 continue
-            if getattr(conn, "client_kind", None) != "browser":
+            if getattr(conn, "client_kind", None) != "browser" or not plain_client(conn):
                 continue
             if client_id in (getattr(conn, "client_id", None), getattr(conn, "surface_id", None)):
                 return conn
@@ -548,6 +719,9 @@ class HostTools:
             session.id, name, progress, asyncio.get_running_loop().time(),
             owner=surface_id,
         )
+        self._call_owner[(str(session.id), str(call_id))] = surface_id
+        while len(self._call_owner) > CALL_OWNER_SIZE:
+            self._call_owner.popitem(last=False)
         params = {
             "sessionId": session.id,
             "turnId": getattr(session, "current_turn", None) or "",
@@ -571,6 +745,10 @@ class HostTools:
             "guard": _guard_of(core, session),
             "model": model_facts(core, session),
         }
+        role = core_role(conn)
+        if role is not None:
+            # M90 §7.4 / B2 / B10: where a core-launched browser saves downloads.
+            params.update(role_invoke_fields(core, session, role, params))
         try:
             answer = await self._call_or_cancel(
                 conn, session, params, timeout, waiting=_waiting_on_person(core, session.id)
@@ -587,6 +765,14 @@ class HostTools:
             return ToolResult(ok=False, error=f"{name}: {exc}")
         finally:
             self._inflight.pop(call_id, None)
+        if role is not None:
+            # M90 §9 (WP8): HumanStepPending -> resume the session when the step ends.
+            try:
+                from snowpea_core.jarvis import login_handoff
+
+                login_handoff.note_call_result(core, surface_id, session.id, answer)
+            except Exception:  # noqa: BLE001 - a note never fails the call
+                log.debug("could not note a pending human step", exc_info=True)
         result = result_from_answer(name, answer)
         if not result.ok:
             host = self._hosts.get(surface_id)
@@ -713,6 +899,10 @@ class HostTools:
         self._writes.add(future)
         future.add_done_callback(self._writes.discard)
 
+    def call_owner(self, session_id: str, call_id: str) -> str | None:
+        """The surface id that ran ``call_id`` of ``session_id`` (recent calls only)."""
+        return self._call_owner.get((str(session_id), str(call_id)))
+
     def content(self, session_id: str, call_id: str) -> list[dict[str, Any]] | None:
         return self._content.get((session_id, call_id))
 
@@ -792,7 +982,13 @@ def _waiting_on_person(core: Any, session_id: str) -> Callable[[], bool]:
                         return True
                 except Exception:  # noqa: BLE001 - a broken queue never stalls a call
                     continue
-        return False
+        # M90 §9 (WP8): a browser's human step is the person's to finish.
+        try:
+            from snowpea_core.jarvis import login_handoff
+
+            return login_handoff.waiting(core, session_id)
+        except Exception:  # noqa: BLE001 - never stalls a call
+            return False
 
     return check
 
@@ -908,6 +1104,31 @@ def _session_folders(core: Any, session: Any) -> dict[str, Any]:
         for key in ("resultsDir", "downloadsDir", "scratchDir", "hasProject")
         if folders[key] is not None
     }
+
+
+def role_invoke_fields(core: Any, session: Any, role: str,
+                       params: dict[str, Any]) -> dict[str, Any]:
+    """``downloadDir`` / ``maxDownloadBytes`` for a core-launched browser (M90 §7.4, B2).
+
+    Jarvis's browser saves into ``<jarvis folder>/downloads`` (inside Jarvis's
+    write root), capped by ``jarvis.browser.maxDownloadMB``; an agents process
+    into the session's own downloads folder (``session/paths``).
+    """
+    out: dict[str, Any] = {}
+    try:
+        if role == "jarvis":
+            jarvis = core.settings.jarvis
+            folder = Path(jarvis.folder).expanduser().resolve()
+            out["downloadDir"] = str(folder / "downloads")
+            out["maxDownloadBytes"] = int(jarvis.browser.maxDownloadMB) * 1024 * 1024
+        elif params.get("downloadsDir"):
+            out["downloadDir"] = str(params["downloadsDir"])
+        # M90 §9 (WP8, hostHumanSteps): a human step's lifetime, for both roles.
+        minutes = float(core.settings.jarvis.browser.loginTimeoutMinutes)
+        out["humanStepTtlMs"] = int(minutes * 60_000)
+    except Exception:  # noqa: BLE001 - optional; the host then refuses downloads
+        log.debug("no download folder for %s", getattr(session, "id", "?"), exc_info=True)
+    return out
 
 
 def _guard_of(core: Any, session: Any) -> str | None:

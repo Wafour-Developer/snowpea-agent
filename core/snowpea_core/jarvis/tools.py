@@ -923,8 +923,8 @@ async def _prepare(core: Any, session: Any) -> None:
 
 #: Why there is no browser session to create.
 BROWSER_NOT_RUNNING = (
-    "the browser is not running (no snowpea browser is connected); ask the person to open "
-    "it, then try again"
+    "your browser (the headless snowpea browser) is not available: {reason}. Tell the person; "
+    "they can install it with `snowpea install browser` or in Settings › Browser"
 )
 
 
@@ -935,18 +935,63 @@ def _title_from(prompt: str, title: str | None) -> str | None:
     return (first[:59] + "…" if len(first) > 60 else first) or None
 
 
+#: Most logins one browser task may be given.
+MAX_TASK_CREDENTIALS = 5
+
+
+def credential_allowance(ctx: ToolContext, service: JarvisService,
+                         args: dict[str, Any]) -> frozenset[str]:
+    """M90 §9.6.4: the vault credential ids a new browser task may use.
+
+    Fixed here, once: only in Jarvis's answer to the person's own request
+    (``proposal_tools.person_request``: a person's connection or the bound
+    messenger person, no wake or worker report joined), and never in a turn
+    marked tainted (``Session.tainted_turns``, §18.11.3).  A worker (always
+    tainted: it reads web pages) can never add one."""
+    wanted = args.get("credentials")
+    if not wanted:
+        return frozenset()
+    if not isinstance(wanted, list) or not all(isinstance(h, str) and h for h in wanted) \
+            or len(wanted) > MAX_TASK_CREDENTIALS:
+        raise Refused(f"credentials is a list of at most {MAX_TASK_CREDENTIALS} login handles "
+                      "(credential_list)")
+    from snowpea_core.jarvis.proposal_tools import person_request
+    from snowpea_core.jarvis.vault import vault_of
+
+    turn = getattr(ctx.session, "current_turn", None)
+    if person_request(ctx) is None or (
+            turn and turn in (getattr(ctx.session, "tainted_turns", None) or ())):
+        raise Refused(
+            "a saved login can be given to a task only while you answer the person's own "
+            "request (not in a wake, a scheduled task or after reading web, mail or worker "
+            "output); ask the person to request it")
+    vault = vault_of(service.core)
+    ids: list[str] = []
+    for handle in wanted:
+        row = vault.find(handle)
+        if row is None:
+            raise Refused(f"no saved login {handle!r}; see credential_list")
+        why = vault.usable(row)
+        if why:
+            raise Refused(why)
+        ids.append(str(row["id"]))
+    return frozenset(ids)
+
+
 async def _create_browser_session(
     service: JarvisService, ctx: ToolContext, args: dict[str, Any]
 ) -> ToolResult:
     """``session_create {browser: true}`` (1.56.0): a session on the browser's
-    host tools, exactly as a browser routine runs (``hostToolsFrom: "browser"``,
-    no origin connection, unattended).  Jarvis's work: its switch starts on.
-    Every approval in it is the person's (``JarvisService.jarvis_browser_session``),
-    and it ends when its browser host disconnects."""
-    from types import SimpleNamespace
+    host tools, exactly as a browser routine runs (no origin connection,
+    unattended).  Jarvis's work: its switch starts on.  Every approval in it is
+    the person's (``JarvisService.jarvis_browser_session``), and it ends when
+    its browser host disconnects.
 
-    from snowpea_core.server.settings_gate import BROWSER_ALIAS
-    from snowpea_core.tools.host_tools import HOST_TOOLS
+    M90 §7.1-§7.3 (WP6): the browser is JARVIS'S OWN headless snowpea browser
+    (``hostToolsFrom: "jarvis-browser"``, its own profile), started on demand by
+    ``browser_agents``; never the person's browser."""
+    from snowpea_core import browser_agents
+    from snowpea_core.tools.host_tools import JARVIS_BROWSER_ALIAS
 
     if args.get("cli") or args.get("model") or args.get("mode") or args.get("nativeMode"):
         raise Refused("cli, model and mode are for an external CLI session, not a browser one")
@@ -956,9 +1001,6 @@ async def _create_browser_session(
         # Jarvis, Jarvis does not run one of its own either.
         raise Refused("jarvis.exposeBrowser is off: browser sessions are hidden from you, so "
                       "you do not start one either; tell the person")
-    if not HOST_TOOLS.for_session(SimpleNamespace(host_tools_from=BROWSER_ALIAS,
-                                                  origin_conn=None)):
-        raise Refused(BROWSER_NOT_RUNNING)
     busy = [s for s in service.jarvis_browser_sessions() if s.turn_live]
     if busy:
         raise Refused(
@@ -976,15 +1018,39 @@ async def _create_browser_session(
     _authorized(service, ctx, None, str(workdir))
     prompt = _plain(_text(args, "prompt", limit=PROMPT_MAX_CHARS))
     title = _title_from(prompt, _text(args, "title", required=False, limit=120) or None)
+    allowance = credential_allowance(ctx, service, args)
+    browsers = browser_agents.service_of(core)
+    browsers.attach()
+    try:
+        await browsers.ensure("jarvis")
+    except browser_agents.BrowserUnavailable as exc:
+        raise Refused(BROWSER_NOT_RUNNING.format(reason=str(exc))) from exc
     who = _cause_for(ctx, service, core.sessions.default_mode(workdir), "starting a session")
     session = await core.sessions.create(workdir=workdir, origin_surface="jarvis",
                                          origin_conn=None)
     session.unattended = True
-    session.host_tools_from = BROWSER_ALIAS
+    session.host_tools_from = JARVIS_BROWSER_ALIAS
     session.title = title
+    if allowance:
+        # M90 §9.6.4: the logins this task may use, fixed now and bound to this
+        # task and to the person's request that asked for them; browser_login.
+        from snowpea_core.jarvis import vault_login
+        from snowpea_core.jarvis.proposal_tools import person_request
+
+        person_turn = person_request(ctx)
+        user_turn = getattr(ctx.session, "user_turn", None) or {}
+        message_id = str(user_turn.get("messageId") or "") or None
+        vault_login.bind_grant(session, allowance, person_turn=person_turn,
+                               message_id=message_id)
+        vault_login.install(session)
+        with contextlib.suppress(Exception):
+            service.engine.ledger.append({
+                "type": "vault", "action": "granted", "sessionId": session.id,
+                "credentialIds": sorted(allowance), "personTurn": person_turn,
+                "messageId": message_id})
     if core.store is not None:
         with contextlib.suppress(Exception):
-            await core.store.update_host_tools_from(session.id, BROWSER_ALIAS)
+            await core.store.update_host_tools_from(session.id, JARVIS_BROWSER_ALIAS)
         if title:
             with contextlib.suppress(Exception):
                 await core.store.update_title(session.id, title)
@@ -993,7 +1059,7 @@ async def _create_browser_session(
     await _prepare(core, session)
     await core.sessions.announce_sessions_changed("created", session.id)
     root = canonical(str(workdir))
-    target = Target(session.id, session, root, True, title, BROWSER_ALIAS)
+    target = Target(session.id, session, root, True, title, JARVIS_BROWSER_ALIAS)
     turn = _start(service, session, prompt, None, who)
     service.record_decision(
         kind="prompt",
@@ -1005,8 +1071,8 @@ async def _create_browser_session(
     )
     await _access(service, target, "create", (prompt or title or "browser session")[:160])
     return _result(
-        f"created browser session {session.id} (on the snowpea browser's tools; every approval "
-        f"in it is the person's); turn {turn} started",
+        f"created browser session {session.id} (on your own headless snowpea browser; every "
+        f"approval in it is the person's); turn {turn} started",
         sessionId=session.id,
     )
 
@@ -1015,6 +1081,8 @@ async def session_create(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     service = _service(ctx)
     if args.get("browser"):
         return await _create_browser_session(service, ctx, args)
+    if args.get("credentials"):
+        raise Refused("credentials are for a browser task (browser: true) only")
     name = _text(args, "project")
     root = service.projects.resolve(name)
     if root is None or not service.projects.exposed(root):
@@ -1633,6 +1701,14 @@ def build_tools(service: JarvisService) -> list[Tool]:
                 },
                 "prompt": {"type": "string", "description": "First message (plain text)."},
                 "title": {"type": "string"},
+                "credentials": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "With browser: saved login handles (credential_list) the task may "
+                        "log in with (browser_login); only when the person asked for it now."
+                    ),
+                },
                 "cli": {
                     "type": "string",
                     "enum": ["claude", "codex", "agy", "cursor"],

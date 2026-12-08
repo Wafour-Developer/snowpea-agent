@@ -10,6 +10,7 @@ itself is :mod:`snowpea_core.tools.host_tools`.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -83,7 +84,13 @@ from snowpea_core.session.notices import (
     persist_session_notices,
 )
 from snowpea_core.session.workspace import MAX_ARTIFACTS, ensure_workspace, list_artifacts
-from snowpea_core.tools.host_tools import HOST_TOOLS, HostToolError, content_store, runs_on_host
+from snowpea_core.tools.host_tools import (
+    HOST_TOOLS,
+    HostToolError,
+    content_store,
+    core_role,
+    runs_on_host,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from snowpea_core.server.app_server import Core
@@ -133,6 +140,58 @@ def apply_hold(core: Core, params: Any) -> None:
                  params.clientKind)
 
 
+def _launch_live(core: Core, pid: int, role: str, me: Any) -> bool:
+    """A connection other than ``me`` holds ``role`` for the launch ``pid`` now."""
+    conns: list[Any] = [c for _s, c in HOST_TOOLS.role_hosts(role)]
+    clients = getattr(getattr(core, "hub", None), "clients", None)
+    with contextlib.suppress(Exception):
+        conns += list(clients()) if callable(clients) else []
+    return any(c is not me and not getattr(c, "closed", False)
+               and getattr(c, "launch_pid", None) == pid
+               and getattr(c, "host_role", None) == role for c in conns)
+
+
+def role_grant(core: Core, conn: Any, params: Any) -> Any:
+    """The launch record a browser hello's ``hostRole`` + ``launchNonce`` (+ clientId)
+    is granted, after every check, or ``None`` (M90 §7.3, review #3, P3 review).
+
+    Valid nonce of a live launch, for this clientId and exactly the claimed
+    role; the socket held by that process (where the OS shows it); and a
+    rotated-away launch nonce only while that launch has no live connection.
+    """
+    if getattr(params, "clientKind", None) != "browser":
+        return None
+    claimed = getattr(params, "hostRole", None) or "person"
+    nonce = getattr(params, "launchNonce", None)
+    if claimed == "person" or not nonce:
+        return None
+    from snowpea_core import browser_nonce
+
+    try:
+        granted = browser_nonce.verify(core.paths.home, nonce, client_id=params.clientId)
+    except Exception:  # noqa: BLE001 - a broken record grants nothing
+        log.warning("could not check a browser launch nonce", exc_info=True)
+        return None
+    if granted is None or granted.role != claimed:
+        return None
+    # Review #3: the socket must belong to that process (or a child of it)
+    # where the OS lets core see it (Linux); a nonce read by another process
+    # of the same user grants nothing there.
+    peer = browser_nonce.peer_in_tree(
+        granted.pid, getattr(conn, "peer_addr", None), getattr(conn, "sock_addr", None))
+    if peer is False:
+        log.warning("browser host %s: the launch nonce came from a process core did not "
+                    "launch", params.clientId)
+        return None
+    if granted.superseded and _launch_live(core, granted.pid, granted.role, conn):
+        # P3 review (Medium): the launch nonce was rotated away and that
+        # launch's host is connected: a replay, not a host restart.
+        log.warning("browser host %s: a rotated launch nonce was used again while its host "
+                    "is connected", params.clientId)
+        return None
+    return granted
+
+
 def adopt_hello(core: Core, conn: RpcConnection, params: Any) -> None:
     """Record a hello's client identity; re-bind that client's sessions; keep alive.
 
@@ -145,6 +204,48 @@ def adopt_hello(core: Core, conn: RpcConnection, params: Any) -> None:
     conn.client_version = getattr(params, "clientVersion", None)
     conn.client_id = params.clientId
     conn.instance_id = params.instanceId
+    # M90 §7.3 (P3): a browser host's claimed role is granted only with the
+    # launch nonce of a process core started and that still runs (pid + start
+    # time; ``browser_nonce``), and only the role recorded for it.  Anything
+    # else is a plain person browser.  The nonce is valid for that process's
+    # whole life: every reconnect, host restart and core restart.
+    conn.browser_profile_key = None
+    conn.launch_pid = None
+    conn.launch_nonce_next = None
+    if params.clientKind == "browser":
+        claimed = getattr(params, "hostRole", None) or "person"
+        nonce = getattr(params, "launchNonce", None)
+        conn.host_role_requested = claimed
+        conn.launch_nonce = nonce
+        conn.host_role = "person"
+        if claimed != "person" and nonce:
+            from snowpea_core import browser_nonce
+
+            # The scoped-token hello already checked it (exactly once).
+            pre = conn.__dict__.pop("pre_grant", None)
+            granted = pre if pre is not None else role_grant(core, conn, params)
+            if granted is not None and granted.role == claimed:
+                conn.host_role = granted.role
+                conn.browser_profile_key = granted.profile_key
+                conn.launch_pid = granted.pid
+                # P3 review (Medium): rotate the reconnect credential; the
+                # used nonce stops working once its successor is used.
+                try:
+                    following = browser_nonce.new_nonce()
+                    browser_nonce.record(
+                        core.paths.home, following, role=granted.role, pid=granted.pid,
+                        client_id=params.clientId, profile_key=granted.profile_key,
+                        previous=nonce)
+                    conn.launch_nonce_next = following
+                except Exception:  # noqa: BLE001 - the old nonce keeps working
+                    log.warning("could not rotate a browser launch nonce", exc_info=True)
+            else:
+                log.info("browser host %s claimed role %s without a valid launch nonce",
+                         params.clientId, claimed)
+    else:
+        conn.host_role_requested = None
+        conn.launch_nonce = None
+        conn.host_role = None
     if params.clientId:
         rebound = 0
         for session in core.sessions.all():
@@ -232,6 +333,11 @@ async def approval_evaluate_handler(
         raise RpcError(
             errors.UNAUTHORIZED, "only a host that registered tools may evaluate approvals"
         )
+    if core_role(conn) is not None and (
+        (params.risk or "").strip().lower() == PAYMENT_RISK or _MONEY_ASK.search(params.tool)
+    ):
+        # Review #6: payments are denied to a core-launched browser on both APIs.
+        return ApprovalEvaluateResult(decision="deny", by="mode")
     matrix = MODE_MATRIX.get(params.mode, {}).get(params.permission, "ask")
     if matrix == "deny":
         return ApprovalEvaluateResult(decision="deny", by="mode")
@@ -267,10 +373,18 @@ async def approval_ask_handler(
     the answer carries the scope the person picked, for the host to keep.
     """
     session = _session(core, params.sessionId)
-    if HOST_TOOLS.owner_of(session) != conn.surface_id:
+    if not HOST_TOOLS.serves(session, conn.surface_id, params.tool):
+        # M90 §7.8: the session's own host, or the core-launched browser that
+        # serves its built-in browser_* calls.
         raise RpcError(
             errors.UNAUTHORIZED, "only the host whose tools this session uses may ask"
         )
+    if core_role(conn) is not None and (
+        (params.risk or "").strip().lower() == PAYMENT_RISK or _MONEY_ASK.search(params.tool)
+    ):
+        # M90 §7.4: purchases and payments are denied in a core-launched
+        # browser (the host denies them too); nobody is asked.
+        return ApprovalAskResult(decision="deny", by="mode")
     # A dotted action ("repl.upload") belongs to its tool ("repl"); the
     # allowlist is keyed by the full action, anchored to exactly that name.
     base = core.tools.get(params.tool, session) or core.tools.get(
@@ -377,6 +491,10 @@ async def approval_ask_handler(
 
 #: ``approval.ask {risk}`` value whose answers are never remembered.
 PAYMENT_RISK = "payment"
+#: Money actions a core-launched browser never gets to ask for (M90 §7.4).
+_MONEY_ASK = re.compile(
+    r"(^|[._\-])(payments?|subscriptions?|subscribe|purchases?|recurring\w*|checkout)([._\-]|$)"
+)
 _SCOPES = ("once", "session", "project", "always", "site")
 
 #: Host asks that are the person's whatever was delegated (1.56.0, owner's
@@ -821,6 +939,11 @@ async def session_tool_content_handler(
     Recent results come from memory; older ones, and every one after a daemon
     restart, from the copy kept on disk. A saved thread need not be open.
     """
+    if getattr(_conn, "host_role", None) not in (None, "person"):
+        # P3 review (High): a browser core launched reads only the output of
+        # calls it served itself (never another session's, nor older content).
+        if HOST_TOOLS.call_owner(params.sessionId, params.callId) != _conn.surface_id:
+            raise RpcError(errors.NOT_FOUND, f"no content kept for {params.callId}")
     if core.sessions.get(params.sessionId) is None and not await _stored(core, params.sessionId):
         raise RpcError(errors.NOT_FOUND, f"no such session: {params.sessionId}")
     blocks = await HOST_TOOLS.content_or_disk(
@@ -874,6 +997,12 @@ async def session_steer_handler(
         if removed:
             text = f"{text}\n\n{secret_scrub.model_note(removed)}"
             secret_scrub.record(core, removed)
+        # M90 §9.6.3 (b): a login steered into Jarvis's (or a Jarvis task's)
+        # running turn is captured exactly as a prompt's is (review: the steer
+        # path skipped it, so the pair reached the model and the event).
+        from snowpea_core.agent.prompt_refs import capture_logins
+
+        _clean, text = capture_logins(core, session, text, text)
         session.rpc_steers.append(text)
         session.user_waiting.set()
         return SessionSteerResult(ok=True, started=False)

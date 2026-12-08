@@ -433,7 +433,24 @@ async def info_handler(conn: RpcConnection, _params: Empty, core: Core) -> InfoR
         platform=sys.platform,
         clients=clients,
         settingsDegraded=getattr(core.settings, "degraded_sections", list)(),
+        browserModule=_browser_module_info(core),
     )
+
+
+def _browser_module_info(core: Core) -> Any:
+    """``system.info.browserModule`` (M90 §16.4): never fails system.info."""
+    from snowpea_core import browser_module
+    from snowpea_core.server.protocol import BrowserModuleInfo
+
+    try:
+        found = browser_module.status(browser_module.service_of(core).context())
+    except Exception:  # noqa: BLE001 - a broken record must not break system.info
+        log.debug("browser module status failed", exc_info=True)
+        return None
+    installed = found.get("installed")
+    if not installed:
+        return None
+    return BrowserModuleInfo(version=installed["version"], compatible=bool(found.get("compatible")))
 
 
 async def health_handler(_conn: RpcConnection, _params: Empty, _core: Core) -> HealthResult:
@@ -1044,6 +1061,18 @@ def build_dispatcher(core: Core) -> RpcDispatcher:
     )
 
     register_jarvis_onboarding_handlers(dispatcher)
+    from snowpea_core.server.browser_module_handlers import register_browser_module_handlers
+
+    register_browser_module_handlers(dispatcher)
+    from snowpea_core.server.jarvis_browser_handlers import register_jarvis_browser_handlers
+
+    register_jarvis_browser_handlers(dispatcher)
+    from snowpea_core.server.login_handoff_handlers import register_login_handoff_handlers
+
+    register_login_handoff_handlers(dispatcher)
+    from snowpea_core.server.jarvis_vault_handlers import register_jarvis_vault_handlers
+
+    register_jarvis_vault_handlers(dispatcher)
     dispatcher.register("provider.configure", provider_configure_handler)
     dispatcher.register("provider.remove", provider_remove_handler)
     dispatcher.register("provider.loginWeb", provider_login_web_handler)
@@ -1305,6 +1334,32 @@ class Daemon:
         # is restarted often still asks the network at most once a day.
         if update_mod.check_enabled(settings):
             core.update_check_task = asyncio.ensure_future(update_mod.background_check(core))
+        # M90 §16: a module staged by snowpea update switches now, before any
+        # module process can launch; then the installed one is checked against
+        # this core (an incompatible module is never launched).
+        try:
+            from snowpea_core import browser_module
+
+            browser_module.service_of(core).at_start()
+            from snowpea_core import browser_nonce
+
+            browser_nonce.prune(core.paths.home)  # records of processes that are gone
+            from snowpea_core import browser_agents
+
+            # M90 §7.2 / §7.8: the launcher of the jarvis and agents processes.
+            browser_agents.service_of(core).attach()
+            from snowpea_core.jarvis import login_handoff
+
+            # M90 §9 (WP8): human steps end with their host, session or deadline.
+            login_handoff.store_of(core).attach()
+            # M90 §9.6: browser_login for projects a vault login allows; vault events.
+            from snowpea_core.jarvis import vault_login
+            from snowpea_core.server import jarvis_vault_handlers
+
+            vault_login.attach(core)
+            jarvis_vault_handlers.hook_events(core)
+        except Exception:  # noqa: BLE001 - the module never keeps the daemon from starting
+            log.warning("browser module start check failed", exc_info=True)
         # 1.75.0: ask the vendors about stored keys nobody has checked, in the
         # background; answers reach clients as provider.verified.
         from snowpea_core.server.key_checks import start_key_checks
@@ -1557,6 +1612,15 @@ class Daemon:
             if self.core.keep_awake is not None:
                 await self.core.keep_awake.stop()
             await stop_scheduler(self.core)
+            # M90 §7.2: the browser processes this daemon launched (by their handles).
+            agents = getattr(self.core, "browser_agents", None)
+            if agents is not None:
+                with contextlib.suppress(Exception):
+                    await agents.shutdown()
+            handoffs = getattr(self.core, "login_handoffs", None)
+            if handoffs is not None:
+                with contextlib.suppress(Exception):
+                    handoffs.detach()
             if self.core.extensions is not None:
                 # Their on_dispose hooks close what they opened (M16 Phase 3).
                 with contextlib.suppress(Exception):

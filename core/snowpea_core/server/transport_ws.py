@@ -142,6 +142,8 @@ def _advertised_capabilities() -> list[str]:
 
 async def hello_handler(conn: RpcConnection, params: HelloParams, core: Core) -> HelloResult:
     """``system.hello``: authenticate the socket and agree on the protocol."""
+    # A grant is only ever for the hello that checked it.
+    conn.__dict__.pop("pre_grant", None)
     if protocol_major(params.protocolVersion) != protocol_major(PROTOCOL_VERSION):
         raise RpcError(
             errors.PROTOCOL_INCOMPATIBLE,
@@ -154,7 +156,20 @@ async def hello_handler(conn: RpcConnection, params: HelloParams, core: Core) ->
         if capability is None or not capability(params.token):
             raise RpcError(errors.UNAUTHORIZED, "invalid token")
     elif not token_matches(core.token, params.token):
-        raise RpcError(errors.UNAUTHORIZED, "invalid token")
+        # P3 (browser team): a launched browser's own scoped token
+        # (SNOWPEA_HOST_TOKEN) authenticates ONLY the role hello of that launch:
+        # hostRole + clientId + launchNonce, every check of role_grant passed.
+        # Anything else with it (a person, a plain browser, another launch, a
+        # refused role) is unauthorized, before anything is set.
+        from snowpea_core.server.host_handlers import role_grant
+
+        granted = None
+        if not conn.authenticated and getattr(params, "hostRole", None) in ("jarvis", "agents"):
+            granted = role_grant(core, conn, params)
+        if granted is None or not granted.token_matches(params.token):
+            raise RpcError(errors.UNAUTHORIZED, "invalid token")
+        conn.pre_grant = granted
+        conn.scoped_token = True
     if params.clientId is not None:
         # m27 fix, M-2: "browser" is the alias for "whichever browser is
         # connected" in hostToolsFrom; a client named that matched every
@@ -181,6 +196,14 @@ async def hello_handler(conn: RpcConnection, params: HelloParams, core: Core) ->
             errors.INVALID_PARAMS,
             f"clientKind is fixed for this connection ({conn.client_kind or 'none'}); "
             "open a new connection to be another client",
+        )
+    if conn.authenticated and getattr(conn, "host_role", None) not in (None, "person"):
+        # P3 review (High): a browser core launched (or one whose launch ended)
+        # keeps the role, client id, profile and launch it was granted; a later
+        # hello on its socket would reset it to a plain browser's wider methods.
+        raise RpcError(
+            errors.UNAUTHORIZED,
+            "this connection's identity is fixed; open a new connection to say hello again",
         )
     conn.authenticated = True
     conn.client_version = params.clientVersion
@@ -216,6 +239,9 @@ async def hello_handler(conn: RpcConnection, params: HelloParams, core: Core) ->
         modelCategories=list(MODEL_CATEGORIES),
         machine=machine_of(core),
         settingsDegraded=degraded,
+        # P3 review: the next launch nonce of a granted browser host (to this
+        # connection only; never logged).
+        launchNonceNext=getattr(conn, "launch_nonce_next", None),
     )
 
 
@@ -267,6 +293,10 @@ async def websocket_handler(
             await ws.send_json(obj)
 
     conn = RpcConnection(send, peer=str(request.remote or "local"))
+    if request.transport is not None:
+        # Review #3: which local process this socket is (browser_nonce.peer_in_tree).
+        conn.peer_addr = request.transport.get_extra_info("peername")
+        conn.sock_addr = request.transport.get_extra_info("sockname")
     conn.remote_login = track is not None  # only the remote listener passes ``track``
     conn.remote_capability = capability if conn.remote_login else None
     # 1.56.0: the remote password checked again for this login (jarvis/remote_grant.py).

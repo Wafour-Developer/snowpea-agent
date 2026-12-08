@@ -1814,6 +1814,10 @@ async def daemon_status(home: Path | str | None = None, *, as_json: bool = False
     for name in ("sessions", "jobs", "gateway_bindings", "named_agents"):
         print(f"{name:<12} {counters.get(name, 0)}")
     print(f"{'messengers':<12} {_messenger_line(bindings)}")
+    module = result.get("browserModule")
+    if isinstance(module, dict):  # M90 §16.4
+        print(f"{'browser':<12} module {module.get('version')}"
+              + ("" if module.get("compatible") else " (not usable with this core)"))
     degraded = list(result.get("settingsDegraded") or [])
     if degraded:  # security review 9, F3
         print(f"{'settings':<12} "
@@ -2718,6 +2722,8 @@ async def update_cli(
         else:
             print(format_update_line(answer))
         if check_only or not answer.get("available"):
+            # Q10: the installed browser module follows (or reports) as well.
+            await _module_after_core(client, new_core=None, check=check_only, as_json=as_json)
             return EXIT_OK
 
         try:
@@ -2735,12 +2741,32 @@ async def update_cli(
         if phase != "done":
             return _fail(message or "the update failed", EXIT_AGENT_FAILED)
         print(message or "update finished")
+        # Q10 (M90 §16.4): stage the module for the NEW core; it switches when
+        # that core starts, before any module process launches.
+        latest = str(answer.get("latest") or "")
+        await _module_after_core(
+            client, new_core=latest if re.fullmatch(r"\d+\.\d+\.\d+", latest) else None,
+            check=False, as_json=as_json,
+        )
     finally:
         await client.close()
 
     await daemon_stop(home)
     print("restart snowpea to run the new version")
     return EXIT_OK
+
+
+async def _module_after_core(
+    client: DaemonClient, *, new_core: str | None, check: bool, as_json: bool
+) -> None:
+    from snowpea_core.cli import browser_cmd
+
+    try:
+        await browser_cmd.after_core_update(
+            client, new_core=new_core, check=check, as_json=as_json
+        )
+    except Exception as exc:  # noqa: BLE001 - never fails the core update
+        print(f"browser module: not checked ({exc})")
 
 
 async def _await_update(
@@ -2964,6 +2990,9 @@ def add_subparsers(parser: argparse.ArgumentParser) -> argparse._SubParsersActio
     from snowpea_core.cli import storage_cmd
 
     storage_cmd.add_parser(sub)
+    from snowpea_core.cli import browser_cmd
+
+    browser_cmd.add_parsers(sub)
 
     commands = sub.add_parser("commands", help="inspect the slash-command registry")
     commands_sub = commands.add_subparsers(dest="action", metavar="<action>")
@@ -3600,6 +3629,10 @@ def add_subparsers(parser: argparse.ArgumentParser) -> argparse._SubParsersActio
 
     update_parser = sub.add_parser("update", help="check for a newer snowpea and install it")
     update_parser.add_argument(
+        "component", nargs="?", choices=["browser"], default=None,
+        help="browser: only the headless browser module (snowpea install browser)",
+    )
+    update_parser.add_argument(
         "--check", dest="check_only", action="store_true", help="report only, install nothing"
     )
     update_parser.add_argument("--json", dest="sub_json", action="store_true", help="emit JSON")
@@ -3924,9 +3957,25 @@ async def dispatch(args: argparse.Namespace, home: Path | str | None = None) -> 
             EXIT_USAGE,
         )
     if subcommand == "update":
+        if getattr(args, "component", None) == "browser":
+            from snowpea_core.cli import browser_cmd
+
+            return await browser_cmd.update(
+                home, check=bool(getattr(args, "check_only", False)), as_json=as_json
+            )
         return await update_cli(
             home, check_only=bool(getattr(args, "check_only", False)), as_json=as_json
         )
+    if subcommand in ("install", "uninstall"):
+        from snowpea_core.cli import browser_cmd
+
+        if subcommand == "install":
+            return await browser_cmd.install(
+                home, version=getattr(args, "module_version", None),
+                yes=bool(getattr(args, "yes", False)), as_json=as_json,
+                downgrade=bool(getattr(args, "downgrade", False)),
+            )
+        return await browser_cmd.uninstall(home, yes=bool(getattr(args, "yes", False)))
     if subcommand == "desktop":
         return desktop_app.run_cli(
             install_only=bool(getattr(args, "install_only", False)),

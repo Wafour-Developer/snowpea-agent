@@ -260,6 +260,44 @@ PERSON_METHODS: dict[str, bool] = {
     # them (a remote web login too); only a local person replaces them.
     "guidelines.get": False,
     "guidelines.set": True,
+    # M90 §16: the headless browser module downloads and later runs an
+    # executable; people read its status (a remote web login too), only a local
+    # person installs, updates, removes it or asks for the AppArmor root step.
+    "browser.module.status": False,
+    "browser.module.install": True,
+    "browser.module.update": True,
+    "browser.module.uninstall": True,
+    "browser.module.apparmor": True,
+    # M90 §7.2: Jarvis's headless browser.  People read its status and stop it
+    # (a remote web login too); only a local person starts it: it runs an executable.
+    "jarvis.browser.status": False,
+    "jarvis.browser.start": True,
+    "jarvis.browser.stop": False,
+    # M90 §7.5 / §7.8.9: deleting a browser profile logs every site out: a local
+    # person only (never a remote web login, a browser or a connector).
+    "jarvis.browser.clearProfile": True,
+    "browser.profile.clear": True,
+    # M90 §9 (WP8): a browser's human steps and their view are the person's (a
+    # remote web login too: the view also needs the ticket and the tunnel unlock).
+    "browser.login.list": False,
+    "browser.login.open": False,
+    "browser.login.code": False,
+    "browser.login.done": False,
+    "browser.login.cancel": False,
+    "browser.view.open": False,
+    "browser.view.input": False,
+    "browser.view.ack": False,
+    "browser.view.close": False,
+    # M90 §9.6.8 (WP25): the vault.  People only; replacing a value is a local
+    # person's; add/revoke from a remote web login need reauth and the tunnel
+    # unlock, update from there only narrows (V3, the handlers check).
+    "jarvis.vault.list": False,
+    "jarvis.vault.add": False,
+    "jarvis.vault.replace": True,
+    "jarvis.vault.update": False,
+    "jarvis.vault.revoke": False,
+    "jarvis.vault.uses": False,
+    "jarvis.vault.fillStep": False,
     # M90 §3: people read Jarvis's proposal history (a remote web login too).
     "jarvis.proposal.list": False,
     # M90 §2: Jarvis's setup steps are the person's (a remote web login too).

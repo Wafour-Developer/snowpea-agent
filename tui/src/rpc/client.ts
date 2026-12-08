@@ -153,6 +153,12 @@ export interface TuiClientListeners {
   onProjectTrustChanged?: (params: unknown) => void;
   /** `$SNOWPEA_HOME/AGENTS.md` changed (capability `globalGuidelines`, M90 §17). */
   onGuidelinesChanged?: (params: unknown) => void;
+  /** The browser module's install job moved on (capability `browserModule`, M90 §16). */
+  onBrowserModuleProgress?: (params: unknown) => void;
+  /** A browser waits on the person (capability `browserLoginHandoff`, M90 §9). */
+  onBrowserLoginPending?: (params: unknown) => void;
+  /** The login vault says something (capability `jarvisVault`, M90 §9.6). */
+  onJarvisVaultChanged?: (params: unknown) => void;
 }
 
 export class TuiClient {
@@ -240,6 +246,9 @@ export class TuiClient {
     untypedOn("security.blocked", (params) => this.listeners.onSecurityBlocked?.(params));
     untypedOn("project.trust.changed", (params) => this.listeners.onProjectTrustChanged?.(params));
     untypedOn("guidelines.changed", (params) => this.listeners.onGuidelinesChanged?.(params));
+    untypedOn("browser.module.progress", (params) => this.listeners.onBrowserModuleProgress?.(params));
+    untypedOn("browser.login.pending", (params) => this.listeners.onBrowserLoginPending?.(params));
+    untypedOn("jarvis.vault.changed", (params) => this.listeners.onJarvisVaultChanged?.(params));
     untypedOn("sessions.changed", (params) => this.listeners.onSessionsChanged?.(params));
     untypedOn("settings.changed", (params: any) => {
       void this.loadUiLanguage();

@@ -147,6 +147,16 @@ class Session:
     #: Tools only this session sees, laid over the daemon's registry
     #: (Jarvis's tools, M19 WP4); ``name -> Tool``.
     session_tools: dict[str, Any] = field(default_factory=dict)
+    #: M90 §9.6.4 (WP26): the Jarvis vault credential ids this session's
+    #: ``browser_login`` may use, fixed when the task was created
+    #: (``session_create {browser: true, credentials}``); never widened later.
+    credential_allowance: frozenset[str] = frozenset()
+    #: ``credential id -> {"task", "personTurn", "messageId"}``: each allowance
+    #: entry bound to this task and the person's request that gave it
+    #: (``vault_login.bind_grant``); an allowance without its grant is not used.
+    credential_grant: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: M90 §7.8.5: credential ids the person confirmed for this project session.
+    credentials_confirmed: set[str] = field(default_factory=set)
     #: The agent definition's prompt shape (``identity``, ``deferredTools``,
     #: ``skillsIndex``) and the plugin it came from; see
     #: :func:`snowpea_core.agent.session_agent.apply_prompt_shape`.
@@ -175,6 +185,10 @@ class Session:
     #: else's words joined (security review of 1.68.0, L3): only these run with
     #: the job's grants and its mode (``scheduler.grants.scheduler_turn``).
     scheduler_turns: set[str] = field(default_factory=set)
+    #: M90 review #4: ``turn id -> job id`` of the scheduler turns running now,
+    #: so a routine run inside a named agent's session browses on the routine's
+    #: own profile (``job-<id>``), never the agent's interactive one.
+    scheduler_job_ids: dict[str, str] = field(default_factory=dict)
     #: The browser clientId whose owned job this run serves, set when the run's
     #: session is made and inherited by its children: such a session takes no
     #: outside input, and only that browser answers its approvals (1.23.0).
@@ -357,6 +371,10 @@ class Session:
     #: ``None``/``"host"`` means only the Snowpea browser, never core's own;
     #: ``"local"`` is the user's explicit opt-in (``session.setBrowserProvider``).
     browser_provider: str | None = None
+    #: M90 §7.8: the ``snowpea`` provider's sticky choice for this session's
+    #: built-in ``browser_*`` calls: ``"module"`` (the headless snowpea browser)
+    #: or ``"chromium"`` (Playwright, after one notice); ``None`` before the first.
+    agent_browser: str | None = None
     #: True once :mod:`agent.session_agent` applied ``agent``'s definition
     #: (prompt, tools, rounds) to this human session (addendum 17).
     agent_applied: bool = False
@@ -452,6 +470,8 @@ class Session:
             turnStartedAt=self.turn_started_at,
             hostToolsFrom=self.host_tools_from,
             browserProvider=browser_provider_of(self),  # type: ignore[arg-type]
+            agentBrowser=_agent_browser_of(self),  # type: ignore[arg-type]
+            jarvisBrowser=_jarvis_browser_of(self),
             origin=origin_of(self),
         )
 
@@ -613,6 +633,18 @@ def browser_provider_of(session: Session) -> str | None:
     from snowpea_core.tools.browser_providers import browser_provider_of as lookup
 
     return lookup(session)
+
+
+def _agent_browser_of(session: Session) -> str | None:
+    from snowpea_core.tools.browser_providers import agent_browser_of
+
+    return agent_browser_of(session)
+
+
+def _jarvis_browser_of(session: Session) -> bool:
+    from snowpea_core.tools.browser_providers import jarvis_browser_of
+
+    return jarvis_browser_of(session)
 
 
 __all__ = ["Session", "inherited_override"]

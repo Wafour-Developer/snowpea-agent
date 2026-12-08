@@ -343,6 +343,11 @@ async def job_delete_handler(
         )
         for session_id in doomed:
             await core.sessions.announce_sessions_changed("deleted", session_id)
+    # M90 §7.8.9: the routine's own browser profile (job-<id>) goes with it.
+    from snowpea_core import browser_agents
+    from snowpea_core.server.session_handlers import clear_browser_profiles
+
+    await clear_browser_profiles(core, [browser_agents.key_of(f"job-{params.jobId}")])
     return JobDeleteResult(jobId=params.jobId, deletedSessions=deleted)
 
 

@@ -71,9 +71,10 @@ def test_search_catalog_rejects_a_bad_order() -> None:
         catalog.assert_free_first([paid, free])
 
 
-def test_browser_catalog_defaults_to_local_chromium() -> None:
+def test_browser_catalog_defaults_to_snowpea() -> None:
+    # M90 §7.8: the snowpea browser (module, else Chromium with a notice).
     items = catalog.browser_catalog()
-    assert items[0].id == "local_chromium"
+    assert items[0].id == "snowpea"
     assert items[0].default is True
     assert items[0].active is True
     ranks = [item.rank() for item in items]
@@ -741,7 +742,8 @@ def test_full_with_every_screen_skipped_writes_the_free_defaults(home: Path) -> 
 
     settings = _settings(home)
     assert settings.search.provider == "ddgs"
-    assert settings.browser.provider == "local_chromium"
+    assert settings.browser.provider == "snowpea"
+    assert settings.browser.providerChosenBy == "setup"
     # Voice stays unset, which means off: skipping every screen installs
     # nothing, and unset is the honest description of a machine with nothing.
     assert settings.audio.stt.provider is None

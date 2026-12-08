@@ -100,6 +100,21 @@ class RpcConnection:
         self.client_id: str | None = None
         self.instance_id: str | None = None
         self.keep_alive: bool = False
+        #: M90 §7.3 (P3): a browser host's ``system.hello {hostRole, launchNonce}``
+        #: as claimed, and the role core grants it (the role recorded for a
+        #: valid launch nonce, else ``"person"``; ``None`` for non-browser clients).  The
+        #: nonce is a secret: never logged or returned.
+        self.host_role_requested: str | None = None
+        self.launch_nonce: str | None = None
+        self.host_role: str | None = None
+        #: The profile key a verified ``agents`` host serves (``browser_nonce``).
+        self.browser_profile_key: str | None = None
+        #: The pid of the launch a verified host belongs to (its generation).
+        self.launch_pid: int | None = None
+        #: The socket's two ends (``(host, port)``), for the peer check of a
+        #: core-launched browser's hello (review #3); ``None`` in-process.
+        self.peer_addr: Any = None
+        self.sock_addr: Any = None
         #: The person's language from ``system.hello {locale}`` (1.65.0), normalised
         #: (``ko-KR``); ``None`` means English.  See :mod:`snowpea_core.util.i18n`.
         self.locale: str | None = None
@@ -236,6 +251,14 @@ class RpcDispatcher:
 
     async def handle_message(self, conn: RpcConnection, raw: str | bytes) -> None:
         """Parse one frame and route it (request, notification or response)."""
+        if (getattr(conn, "host_role", None) not in (None, "person")
+                and len(raw) > CORE_HOST_FRAME_MAX
+                and "host.view.frame" in (raw[:512] if isinstance(raw, str)
+                                          else raw[:512].decode("utf-8", "replace"))):
+            # P3 review (Medium): an oversized view frame from a launched browser
+            # is dropped before it is parsed or dispatched.
+            log.debug("dropped an oversized host.view.frame (%d bytes)", len(raw))
+            return
         try:
             message = json.loads(raw)
         except (TypeError, ValueError):
@@ -271,6 +294,16 @@ class RpcDispatcher:
         if "method" not in message:
             conn.handle_response(message)
             return
+        if getattr(conn, "host_role", None) not in (None, "person") and len(
+                conn._tasks) >= CORE_HOST_MAX_INFLIGHT:
+            # P3 review (Medium): a launched browser that floods core waits for
+            # its own work to finish; a notification is dropped, a request busy.
+            if message.get("id") is not None:
+                await conn.send_json({"jsonrpc": "2.0", "id": message.get("id"), "error": {
+                    "code": errors.jsonrpc_code(errors.UNAVAILABLE),
+                    "message": "too many calls in flight",
+                    "data": {"code": errors.UNAVAILABLE}}})
+            return
         conn.spawn(self._dispatch(conn, message))
 
     async def _dispatch(self, conn: RpcConnection, message: dict[str, Any]) -> None:
@@ -289,7 +322,13 @@ class RpcDispatcher:
         except Exception as exc:  # noqa: BLE001 - handlers must not kill the loop
             from snowpea_core.server.person_gate import connection_kind
 
-            if getattr(self.core, "stopping", False):
+            if method in NO_LOG_METHODS:
+                error_id = errors.new_error_id()
+                log.error("handler for %s failed: %s (error id %s)", method,
+                          type(exc).__name__, error_id)
+                err = RpcError(errors.INTERNAL, errors.internal_text(error_id),
+                               {"errorId": error_id})
+            elif getattr(self.core, "stopping", False):
                 # Field fix 2026-12-08: a request caught by the stop (job.list
                 # on a closed store during an update) is a retryable refusal,
                 # not an internal error.
@@ -412,11 +451,27 @@ class RpcDispatcher:
             )
 
 
+#: P3 review: a launched browser's ``host.view.frame`` above this many bytes
+#: (a 200 KB JPEG in base64 plus its envelope) is dropped before dispatch, and
+#: at most this many of its messages are handled at a time.
+CORE_HOST_FRAME_MAX = 320_000
+CORE_HOST_MAX_INFLIGHT = 64
+
 #: Params that carry a secret (1.56.0: the remote password again): a validation
 #: error of a call that holds one never echoes any input back.
 SECRET_PARAMS: frozenset[str] = frozenset(
-    {"reauth", "token", "password", "pastedKey", "secret"}
+    {"reauth", "token", "password", "pastedKey", "secret", "launchNonce",
+     # M90 §9 (WP8): a one-time code, a view ticket, the view's typed input;
+     # M90 §9.6 (WP25): the vault's username.
+     "code", "ticket", "events", "username"}
 )
+
+#: M90 §9.6.2: methods whose failure is logged by type only (no exception text,
+#: which could hold a param) and answered without it.
+NO_LOG_METHODS: frozenset[str] = frozenset({
+    "jarvis.vault.add", "jarvis.vault.replace", "jarvis.vault.update",
+    "jarvis.vault.revoke", "jarvis.vault.fillStep",
+})
 
 
 def _without_secrets(exc: ValidationError, raw: dict[str, Any]) -> list[Any]:

@@ -144,4 +144,62 @@ def refusal(url: str, session: Any, core: Any) -> str | None:
     )
 
 
-__all__ = ["URL_BLOCKED", "refusal", "restricted", "user_named"]
+#: M90 §7.4 / B2: names that are internal whatever they resolve to.
+INTERNAL_SUFFIXES = (".local", ".localhost", ".internal", ".intranet", ".lan", ".home",
+                     ".home.arpa", ".corp")
+#: The only schemes the agent browser opens (review #1: never file://, data:, ...).
+AGENT_SCHEMES = ("http", "https")
+
+
+def _private_host(host: str) -> bool:
+    if host in ("localhost", "localhost.localdomain") or host.endswith(INTERNAL_SUFFIXES):
+        return True
+    if "." not in host and ":" not in host:
+        return True  # a single-label name (http://nas/)
+    return any(url_safety._is_blocked_ip(ip) for ip in _host_ips(host))  # noqa: SLF001
+
+
+def agent_refusal(url: str, session: Any, core: Any, role: str) -> str | None:
+    """Why the snowpea browser's role policy refuses ``url`` (M90 §7.4, §7.8.4),
+    applied by core where core does the browsing or the routing (review #1, #11).
+
+    * only http and https (and ``about:blank``): never ``file://``, ``data:``,
+      ``chrome://``, ``javascript:``, ...;
+    * cloud-metadata addresses never;
+    * ``jarvis``: private, loopback, link-local and internal names never (the
+      person's per-host allowance is WP jarvisBrowserPrivateHosts);
+    * ``agents``: those only when the user typed that exact address in the
+      conversation (the browser sessions' rule; the module asks instead).
+
+    Hostnames are resolved once for the check; a guard on every request of the
+    context catches redirects and subresources.  DNS rebinding between this
+    check and Chromium's own lookup stays out of reach here (documented).
+    """
+    text = (url or "").strip()
+    if text.lower() == "about:blank":
+        return None
+    parts = urlsplit(text)
+    scheme = parts.scheme.lower()
+    if scheme not in AGENT_SCHEMES:
+        return (f"{URL_BLOCKED}: {scheme or 'this'}: addresses are never opened by the agent "
+                "browser; only http and https pages")
+    host = (parts.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return f"{URL_BLOCKED}: the address has no host"
+    if url_safety.is_always_blocked_url(text):
+        return f"{URL_BLOCKED}: {host} is a cloud-metadata address; the browser never opens it"
+    if not _private_host(host):
+        return None
+    if role != "jarvis" and user_named(text, session, core):
+        return None
+    if role == "jarvis":
+        return (f"{URL_BLOCKED}: {host} is a private or internal address; Jarvis's browser "
+                "does not open it")
+    return (
+        f"{URL_BLOCKED}: {host} is a private, loopback or internal address, which the agent "
+        "browser opens only when the user names that exact address (for example "
+        f"`{parts.netloc}`) in the conversation. Ask the user if this is intended."
+    )
+
+
+__all__ = ["URL_BLOCKED", "agent_refusal", "refusal", "restricted", "user_named"]

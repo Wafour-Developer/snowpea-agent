@@ -105,6 +105,13 @@ CONTROL: tuple[ControlEntry, ...] = (
     ControlEntry("daemon.lock", "write", "the lock that keeps one daemon per home"),
     ControlEntry("setup-state.json", "write", "what the setup remembers as tested"),
     ControlEntry("trust", "write", "the trusted-projects record"),
+    # M90 §7.5 / §7.8.9: the browser profiles core launches browsers on hold
+    # cookies and logins (Jarvis's, and each session's own): no agent reads them.
+    ControlEntry("jarvis/browser", "all", "Jarvis's browser profile (cookies, logins)"),
+    # M90 §9.6.2 (WP25): the vault (encrypted logins, their index and the key file).
+    ControlEntry("jarvis/vault", "all", "Jarvis's saved logins (the vault)"),
+    ControlEntry("browser/sessions", "all", "the sessions' browser profiles (cookies, logins)"),
+    ControlEntry("browser-install.json", "write", "where the snowpea browser is installed"),
     ControlEntry("jarvis", "write", "Jarvis mode's delegation rules and ledger"),
     ControlEntry("security", "write", "the security check's own records"),
     ControlEntry("state.db*", "write", "the session store",
@@ -114,6 +121,12 @@ CONTROL: tuple[ControlEntry, ...] = (
     ControlEntry("update-helper.ps1", "write", "the update helper script"),
     ControlEntry("gateway-chats.json", "write", "who may talk to snowpea from a messenger"),
     ControlEntry("external", "write", "external CLI sessions' state"),
+    # M90 §7.3: which running browser process may act as the Jarvis or agents
+    # browser.  It holds only SHA-256 digests of the launch nonces (reading it
+    # gives no nonce), but a call that wrote it could hand a process a role.
+    ControlEntry("browser/launch-nonces.json", "write", "the browser launch records"),
+    ControlEntry("browser/.launch-nonces.json*", "write", "the browser launch records "
+                 "(being written)", names=(".launch-nonces.json",)),
     ControlEntry("logs/approvals.jsonl", "write", "the approval log"),
     ControlEntry("logs/security.jsonl", "write", "the security log"),
     # M37: the terminals' holder sockets and meta files carry the tokens that

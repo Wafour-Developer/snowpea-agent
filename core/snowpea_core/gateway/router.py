@@ -1319,6 +1319,11 @@ class GatewayRouter:
             return
         if not message.text.strip():
             return
+        # M90 §9.6: a login typed here is taken out before anything reads the
+        # text (commands, question answers, prompts); a 2FA code reply is taken
+        # out and never routed (codes go into the secure field only).
+        if await self._vault_inbound(binding, message, bound):
+            return
         # The chat commands come before the registry so ``/new`` and ``/help``
         # mean "this conversation" rather than a command inside whatever
         # session it happens to be attached to.
@@ -2073,6 +2078,94 @@ class GatewayRouter:
         except Exception as exc:  # noqa: BLE001 - already answered or gone
             log.info("question %s from %s was not applied: %s", request_id, by, exc)
 
+    async def _vault_inbound(self, binding: Binding, message: InboundMessage,
+                             bound: bool) -> bool:
+        """M90 §9.6.3 (b) for one messenger message.
+
+        A labelled login is
+        replaced by ``vault_capture.MARK`` in ``message.text`` (what every later
+        step reads), the model's note rides in ``metadata["vault_note"]``, the
+        message is deleted where the platform lets a bot (Telegram) and the
+        person is told; Discord and Slack get the warning instead.
+
+        A reply that looks like a one-time code while a login step asks for
+        one is consumed here (``True``) before any routing: codes are never
+        taken from a chat (WP8: ``browser.login.code`` only), and the review
+        found such a reply went on to the model as an ordinary prompt.
+        """
+        if self.core is None:
+            return False
+        from snowpea_core.jarvis import vault_capture
+
+        del bound
+        if await self._code_reply(binding, message):
+            return True
+        if not vault_capture.enabled(self.core) or not vault_capture.scan(message.text):
+            return False
+        try:
+            caught = vault_capture.capture(self.core, message.text, surface=binding.platform)
+            text, note, saved = caught.text, caught.model_note, bool(caught.slots)
+        except Exception:  # noqa: BLE001 - fail closed: the values are removed anyway
+            log.warning("vault capture failed on a %s message", binding.platform)
+            text = vault_capture.redact(message.text, vault_capture.scan(message.text))
+            note, saved = "[login details were removed from this message and not saved]", False
+        message.text = text
+        message.metadata["vault_note"] = note
+        deleted = await self._delete_inbound(binding, message)
+        lines = ["🔐 I took the login out of this chat before Jarvis read it"
+                 + (" and deleted your message." if deleted else ".")]
+        if not deleted:
+            lines.append(f"{binding.platform.capitalize()} keeps your message: please delete "
+                         "it above.")
+        lines.append("The messenger's servers may keep a copy; consider changing this "
+                     "password.")
+        lines.append("A card asks you to confirm before it is saved." if saved else
+                     "It was not saved.")
+        lines.append("Next time use the secure form: Settings › Jarvis › Logins.")
+        await self.send(binding, message.channel_id, "\n".join(lines))
+        return False
+
+    async def _code_reply(self, binding: Binding, message: InboundMessage) -> bool:
+        """A short reply carrying a 4-10 digit code while a login step waits for a
+        code: taken out of the chat (deleted where the bot may), never routed,
+        never answered to the step; the person is pointed to the secure field."""
+        import re
+
+        from snowpea_core.jarvis import login_handoff
+
+        store = getattr(self.core, "login_handoffs", None)
+        if not isinstance(store, login_handoff.HandoffStore):
+            return False
+        waiting = [s for s in store.list() if s.need.get("kind") == "otp"]
+        text = message.text.strip()
+        if not waiting or len(text) > 40 or len(text.split()) > 4:
+            return False
+        if not re.search(r"(?<![0-9A-Za-z])\d(?:[\s-]?\d){3,9}(?![0-9A-Za-z])", text):
+            return False
+        message.text = ""
+        deleted = await self._delete_inbound(binding, message)
+        link = login_handoff.remote_link(self.core, waiting[0].id, None)
+        lines = ["🔐 That looks like a login code. Jarvis did not read it and it was not "
+                 "used: codes go only into the secure code field"
+                 + (f" ({link})." if link else " in the snowpea app.")]
+        if not deleted:
+            lines.append(f"{binding.platform.capitalize()} keeps your message: please delete "
+                         "it above.")
+        await self.send(binding, message.channel_id, "\n".join(lines))
+        return True
+
+    async def _delete_inbound(self, binding: Binding, message: InboundMessage) -> bool:
+        """Delete the person's message where the platform lets a bot (Telegram)."""
+        adapter = self._adapters.get(binding.id)
+        delete = getattr(adapter, "delete_message", None)
+        if not callable(delete) or not message.message_id:
+            return False
+        try:
+            return bool(await delete(message.channel_id, str(message.message_id)))
+        except Exception:  # noqa: BLE001 - fall back to the warning
+            log.info("could not delete a %s message", binding.platform)
+            return False
+
     async def _handle_prompt(self, binding: Binding, message: InboundMessage) -> None:
         if self.core is None:
             return
@@ -2131,6 +2224,12 @@ class GatewayRouter:
         prepared = prepare_prompt(
             self.core, session, text, None, accept_wire=_accept_attachments, scope="workdir"
         )
+        vault_note = message.metadata.get("vault_note")
+        if vault_note:
+            # M90 §9.6.3 (b): what the model reads in place of a captured login.
+            from dataclasses import replace as _replace
+
+            prepared = _replace(prepared, model_text=f"{prepared.model_text}\n\n{vault_note}")
         turn_id = agent_loop.start_turn(
             self.core,
             session,

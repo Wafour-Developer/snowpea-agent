@@ -62,6 +62,15 @@ PERSON_LOCAL_ONLY: tuple[Pattern, ...] = (
     # state.db growth control: it rewrites and drops stored history.
     ("storage",),
 )
+#: Keys under a section other connections may write that stay a local person's
+#: when the patch sets or deletes them or anything under them (``matches``):
+#: deleting the whole section only takes away (back to the defaults) and stays
+#: allowed.  M90 §16: where the headless browser module comes from, whether it
+#: updates itself and whether it runs without a sandbox — an executable the
+#: daemon downloads and starts.
+PERSON_LOCAL_ONLY_LEAVES: tuple[Pattern, ...] = (
+    ("browser", "module"),
+)
 #: The same for the project scope (every other project key is refused to
 #: non-local callers too: no client but a local one writes the project scope).
 PROJECT_PERSON_LOCAL_ONLY: tuple[Pattern, ...] = (("jarvis",), ("allowlist",))
@@ -485,7 +494,14 @@ def owns_session(conn: Any, host: Any, surface: Any, creator: Any) -> bool:
     connected; with two connected, the one that created the session.  It used
     to be any browser's: the alias and ``originSurface: "browser"`` (which the
     caller supplied) matched every browser.
+
+    A browser process core launched (``hostRole`` jarvis / agents, M90 §7.3)
+    owns no session: it serves sessions core routes to it, nothing more.
     """
+    from snowpea_core.tools.host_tools import core_role
+
+    if core_role(conn) is not None:
+        return False
     mine = getattr(conn, "client_id", None)
     if host and host in (mine, getattr(conn, "surface_id", None)):
         return True
@@ -621,7 +637,9 @@ def judge_patch(
         local_only = (
             (*PERSON_LOCAL_ONLY, *PROJECT_PERSON_LOCAL_ONLY) if project else PERSON_LOCAL_ONLY
         )
-        if any(touches(path, pattern) for pattern in local_only):
+        if any(touches(path, pattern) for pattern in local_only) or any(
+            matches(path, pattern) for pattern in PERSON_LOCAL_ONLY_LEAVES
+        ):
             refused.append(dotted)
             continue
         if project:
@@ -938,6 +956,20 @@ REMOTE_LOGIN_ALLOWED: frozenset[str] = REMOTE_LOGIN_METHODS | frozenset({
     "jarvis.proposal.list",
     # M90 §2: Jarvis's setup steps (none applies a setting; the proposals do).
     "jarvis.onboarding.get", "jarvis.onboarding.restart", "jarvis.onboarding.set",
+    # M90 §16: the browser module's status (install/update/remove stay local: they
+    # download and run an executable; "install it from the app on your PC").
+    "browser.module.status",
+    # M90 §7.2: Jarvis's browser's status, and stopping it (starting it is local).
+    "jarvis.browser.status", "jarvis.browser.stop",
+    # M90 §9 (WP8): answering a browser's human step; the view needs the step's
+    # ticket and, through the tunnel, the terminal unlock (judged by the handlers).
+    "browser.login.list", "browser.login.open", "browser.login.code", "browser.login.done",
+    "browser.login.cancel", "browser.view.open", "browser.view.input", "browser.view.ack",
+    "browser.view.close",
+    # M90 §9.6.7 (V3): the vault from a remote web login: read, add and revoke with
+    # reauth and the tunnel unlock, narrowing updates, 2FA codes (never replace).
+    "jarvis.vault.list", "jarvis.vault.add", "jarvis.vault.update", "jarvis.vault.revoke",
+    "jarvis.vault.uses", "jarvis.vault.fillStep",
     # external CLIs (the external manager's own trust and ownership rules apply)
     "external.clis", "external.list", "external.get", "external.read", "external.open",
     "external.send", "external.setMode", "external.interrupt", "external.create",
@@ -1022,6 +1054,21 @@ BROWSER_OPEN_METHODS: frozenset[str] = frozenset({
 })
 
 
+#: What a browser process core launched (``hostRole`` jarvis / agents) may call
+#: (review #6): its hello, its tools, asks about the call it runs, the fast model
+#: and its site memory.  Plus the ``host.*`` notifications of the browser protocol.
+CORE_HOST_ALLOWED: frozenset[str] = frozenset({
+    "system.hello", "system.info", "system.health",
+    "tool.register", "tool.unregister", "tool.progress", "tool.list",
+    "approval.ask", "approval.evaluate", "llm.sample", "web.search",
+    "site.get", "site.list", "site.stats", "site.put", "site.mark", "site.markPart",
+    "site.playbook.get", "site.playbook.put", "site.playbook.edit", "site.playbook.mark",
+    "session.toolContent", "turn.outcome",
+    # The browser protocol's host -> core calls, listed (P3 review: no wildcard).
+    "host.human.needed", "host.human.ended", "host.view.frame", "host.view.ended",
+})
+
+
 def browser_allowed(method: str) -> bool:
     """``method`` is in one of the browser tables (else a browser may not call it)."""
     return (
@@ -1065,7 +1112,14 @@ def kind_method_refusal(method: str, params: dict[str, Any], conn: Any, core: An
             refuse_local_only(conn, core, f"call {method}", method=method, detail=method)
         allowed = method in REMOTE_LOGIN_ALLOWED
     elif kind == "browser":
-        allowed = browser_allowed(method)
+        from snowpea_core.tools.host_tools import plain_client
+
+        if plain_client(conn):
+            allowed = browser_allowed(method)
+        else:
+            # Review #6: a core-launched browser (or a revoked one) is a tool
+            # host, nothing more: no session, settings, job or file calls.
+            allowed = method in CORE_HOST_ALLOWED
     elif kind == "closed":
         allowed = False  # nobody: never an in-process caller (security review 7, H-1)
     else:
@@ -1543,6 +1597,7 @@ __all__ = [
     "BROWSER_PERSON_KEYS",
     "CONNECTOR_KEYS",
     "PERSON_LOCAL_ONLY",
+    "PERSON_LOCAL_ONLY_LEAVES",
     "PROJECT_PERSON_LOCAL_ONLY",
     "REMOTE_LOGIN_KEYS",
     "jarvis_authority",

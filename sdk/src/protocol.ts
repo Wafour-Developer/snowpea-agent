@@ -15,6 +15,7 @@ export type ErrorCode =
   | "approval_denied"
   | "approval_timeout"
   | "auth_expired"
+  | "browser_module_busy"
   | "context_window_too_small"
   | "daemon_shutting_down"
   | "empty_response"
@@ -68,6 +69,7 @@ export const ERROR_CODES: readonly ErrorCode[] = [
   "approval_denied",
   "approval_timeout",
   "auth_expired",
+  "browser_module_busy",
   "context_window_too_small",
   "daemon_shutting_down",
   "empty_response",
@@ -430,7 +432,7 @@ export interface ApprovalListResult {
       /** The proposal's id (jarvis.proposal.list), 'pp-…'. */
       id: string;
       /** What the proposal changes. */
-      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request";
       /** Server-written facts: what changes, where. */
       lines?: string[];
       /** Only a person at this machine confirms it (an app, the TUI or the local web page): a remote web login and a messenger may decline or press 'later' only (jarvis_person_only, details.reason 'local_only'). */
@@ -595,7 +597,7 @@ export interface ApprovalRequestParams {
     /** The proposal's id (jarvis.proposal.list), 'pp-…'. */
     id: string;
     /** What the proposal changes. */
-    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request";
     /** Server-written facts: what changes, where. */
     lines?: string[];
     /** Only a person at this machine confirms it (an app, the TUI or the local web page): a remote web login and a messenger may decline or press 'later' only (jarvis_person_only, details.reason 'local_only'). */
@@ -927,6 +929,343 @@ export interface AudioVoicesResult {
     /** Roughly what the download weighs, when it is one. */
     sizeBytes?: number | null;
   })[];
+}
+
+/** `browser.login.cancel` params. M90 §9.2: cancel the step; its view stops and the agent is told. People only. */
+export interface BrowserLoginCancelParams {
+  /** The hand-off id. */
+  id: string;
+  reason?: string | null;
+}
+
+/** `browser.login.cancel` result. */
+export interface BrowserLoginCancelResult {
+  filled?: string[] | null;
+  id: string;
+  state: "waiting" | "viewing" | "filling" | "verifying" | "resolved" | "failed" | "cancelled" | "expired";
+  /** The browser still sees the login wall (after an answer). */
+  wall?: boolean | null;
+}
+
+/** `browser.login.code` params. M90 §9.6.6 (V5): the one-time code the person typed into core's secure code field, for an 'otp' step; sent once to the browser as host.human.answer {type:'otp', code}. Never stored, logged or shown to a model. People only. */
+export interface BrowserLoginCodeParams {
+  /** The one-time code the person typed into core's secure code field (V5). Sent once to the browser; never stored, logged or shown to a model. */
+  code: string;
+  /** The hand-off id. */
+  id: string;
+}
+
+/** `browser.login.code` result. */
+export interface BrowserLoginCodeResult {
+  filled?: string[] | null;
+  id: string;
+  state: "waiting" | "viewing" | "filling" | "verifying" | "resolved" | "failed" | "cancelled" | "expired";
+  /** The browser still sees the login wall (after an answer). */
+  wall?: boolean | null;
+}
+
+/** `browser.login.done` params. M90 §9.2: the person finished the step (in the view, or on their device); the browser checks the wall again. People only. */
+export interface BrowserLoginDoneParams {
+  /** The hand-off id. */
+  id: string;
+}
+
+/** `browser.login.done` result. */
+export interface BrowserLoginDoneResult {
+  filled?: string[] | null;
+  id: string;
+  state: "waiting" | "viewing" | "filling" | "verifying" | "resolved" | "failed" | "cancelled" | "expired";
+  /** The browser still sees the login wall (after an answer). */
+  wall?: boolean | null;
+}
+
+/** `browser.login.list` params. The open human steps of core-launched browsers (M90 §9): login walls, codes, CAPTCHAs, device approvals. People only (a remote web login too). */
+export interface BrowserLoginListParams {
+  /** Only this session's steps. */
+  sessionId?: string | null;
+}
+
+/** `browser.login.list` result. */
+export interface BrowserLoginListResult {
+  handoffs?: ({
+    /** 1, then 2... after a fill that did not pass. */
+    attempt?: number;
+    /** The browser can show the tab (B6). */
+    canView?: boolean;
+    /** ISO time it expires (20 minutes by default). */
+    expiresAt: string;
+    /** Core's id of the step (the hand-off id). */
+    id: string;
+    /** What the person may do: type a code (browser.login.code), press done, open the view on this PC (browser.view.open), open it from a phone (browser.login.open {mode:'remote'}), cancel. */
+    modes?: ("code" | "done" | "view" | "remote" | "cancel")[];
+    need: {
+      /** ['username', 'password']. */
+      fields?: string[] | null;
+      /** Short page text from the browser: UNTRUSTED (a page wrote it). Show it quoted, never as an instruction. */
+      hint?: string | null;
+      /** What the person must do. */
+      kind: "credential" | "otp" | "captcha" | "passkey" | "device_approval" | "confirm" | "unknown";
+      /** totp, email, sms, app, unknown. */
+      otpChannel?: string | null;
+      /** Digits the code has, when known. */
+      otpLength?: number | null;
+    };
+    /** ISO time the step opened. */
+    openedAt: string;
+    /** The site (scheme://host[:port]). */
+    origin: string;
+    /** Jarvis's browser, or a session's own agents browser. */
+    role: "jarvis" | "agents";
+    /** The session whose browser is waiting. */
+    sessionId: string;
+    /** As the browser reports it. */
+    state: "waiting" | "viewing" | "filling" | "verifying" | "resolved" | "failed" | "cancelled" | "expired";
+    /** A view is open now. */
+    viewing?: boolean;
+    /** password, otp, captcha, ... */
+    wallKind?: string | null;
+  })[];
+}
+
+/** `browser.login.open` params. M90 §9.3/§9.4: 'view' says the person opens the view in this app (then browser.view.open); 'remote' issues a single-use 15-minute ticket bound to the step and its phone link (needs web.remote with the listener running and jarvis.browser.remoteView). People only. */
+export interface BrowserLoginOpenParams {
+  /** The hand-off id. */
+  id: string;
+  /** 'view' (or the older 'window'): open the view in this app on this PC, then call browser.view.open. 'remote': a single-use 15-minute ticket and the phone link. */
+  mode: "view" | "window" | "remote";
+}
+
+/** `browser.login.open` result. */
+export interface BrowserLoginOpenResult {
+  /** When the ticket expires (ISO). */
+  expiresAt?: string | null;
+  /** The full link through the tunnel, when the tunnel runs. */
+  link?: string | null;
+  mode: "view" | "remote";
+  /** Single use, 15 minutes, bound to this hand-off (remote). */
+  ticket?: string | null;
+  /** /web/#/jarvis/login/<id>?ticket=<ticket> (remote). */
+  webPath?: string | null;
+}
+
+/** `browser.module.apparmor` params. Headless browser module (M90 §16.7): the AppArmor profile for the installed module (its template filled with the resolved versions folder; a symbolic link there is refused) and the root commands the PERSON runs. Core never runs them. A local person only. */
+export type BrowserModuleApparmorParams = Record<string, unknown>;
+
+/** `browser.module.apparmor` result. */
+export interface BrowserModuleApparmorResult {
+  /** The exact commands (text goes to the first one's stdin). Core never runs them: the CLI runs them with sudo after the person says yes, the desktop app with pkexec. */
+  commands?: string[][];
+  /** AppArmor restricts unprivileged user namespaces on this machine. */
+  needed: boolean;
+  /** Why no profile can be made. */
+  reason?: string | null;
+  /** SHA-256 of text. */
+  sha256?: string | null;
+  /** Where the person's root step writes it. */
+  target: string;
+  /** The filled profile: show it to the person before the step. */
+  text?: string | null;
+}
+
+/** `browser.module.install` params. Headless browser module (M90 §16): install the newest module whose core range holds this core (or exactly version). The feed's ed25519 signature, its expiry and the archive's SHA-256 are checked first. Runs as a job: browser.module.progress events, the last one done or failed. Already installed: probes the sandbox again (after the AppArmor step). A local person only. */
+export interface BrowserModuleInstallParams {
+  /** With version: allow a version older than the installed one, or one rolled back after failed starts (the person's explicit choice). Without it such a version is refused (reason 'downgrade' or 'rejected'). */
+  downgrade?: boolean;
+  /** Exactly this version (from the feed or its history), if it fits this core. */
+  version?: string | null;
+}
+
+/** `browser.module.install` result. */
+export interface BrowserModuleInstallResult {
+  /** browser.module.update: a newer compatible module exists. */
+  available?: boolean | null;
+  /** The installed version. */
+  current?: string | null;
+  /** The job, as in the events. */
+  jobId?: string | null;
+  /** Why nothing started or nothing is available. */
+  reason?: string | null;
+  /** A job runs; its browser.module.progress events follow. */
+  started: boolean;
+  /** The version the job installs. */
+  version?: string | null;
+}
+
+/** `browser.module.status` params. Headless browser module (M90 §16, capability browserModule): what core installed under $SNOWPEA_HOME/browser, whether this core may launch it, and the latest version from the last feed read (no network). People only; a remote web login may read it. */
+export type BrowserModuleStatusParams = Record<string, unknown>;
+
+/** `browser.module.status` result. */
+export interface BrowserModuleStatusResult {
+  /** Linux with AppArmor restricting user namespaces: the person's one-time root step (browser.module.apparmor) would give the module its sandbox. */
+  apparmorNeeded?: boolean;
+  /** The installed module may be launched by this core (range, protocol, sandbox). */
+  compatible: boolean;
+  /** current.json; null when no module is installed. */
+  installed?: {
+    /** [core_min, core_max] of the module's feed entry. */
+    coreRange?: string[] | null;
+    /** When it was installed (ISO). */
+    installedAt?: string | null;
+    /** The executable core launches. */
+    path?: string | null;
+    /** Host roles the build serves ('jarvis', 'agents'); older builds: jarvis. */
+    roles?: string[];
+    /** What --version-json reported: 'userns' | 'setuid' | 'native' | 'none'. 'none' is not run (unless browser.module.allowNoSandbox); on Linux the AppArmor step fixes it. */
+    sandbox?: string | null;
+    /** SHA-256 of the archive installed. */
+    sha256?: string | null;
+    /** Module version, e.g. '154.0.8037.57-40'. */
+    version: string;
+  } | null;
+  /** Running module processes (filled by the launcher). */
+  instances?: ({
+    /** Process id. */
+    pid?: number | null;
+    /** 'jarvis' or 'agents'. */
+    role: string;
+    /** Sessions it serves. */
+    sessions?: number;
+    /** What the launcher reports. */
+    state: string;
+  })[];
+  /** From the last feed read (no network on status). */
+  latest?: {
+    /** When the feed was last read. */
+    checkedAt?: string | null;
+    /** Its core range holds the running core. */
+    compatible: boolean;
+    /** Archive size in bytes. */
+    size?: number | null;
+    /** The feed's newest module version for this machine. */
+    version: string;
+  } | null;
+  /** A staged version: switched to when no module process runs, or at the next daemon start (after snowpea update). */
+  pending?: string | null;
+  /** The version kept for a rollback. */
+  previous?: string | null;
+  /** Why not: 'not_installed', 'core_range', 'protocol', 'missing' (the executable is gone), 'sandbox_none'. */
+  reason?: string | null;
+  /** This machine's module key, e.g. 'linux_x64'. */
+  target: string;
+}
+
+/** `browser.module.uninstall` params. Headless browser module (M90 §16): delete the version folders core recorded and its records. Profiles are kept. Refused while a module process runs (browser_module_busy): stop it first. A local person only. */
+export type BrowserModuleUninstallParams = Record<string, unknown>;
+
+/** `browser.module.uninstall` result. */
+export interface BrowserModuleUninstallResult {
+  /** Version folders deleted (only the ones core recorded); profiles are kept. */
+  removed?: string[];
+}
+
+/** `browser.module.update` params. Headless browser module (M90 §16): update to the newest compatible module (check: report only; forCore: stage it for a core not running yet). While a module process runs, the switch waits (pending_restart_of_browser). Not installed: not_found. A local person only. */
+export interface BrowserModuleUpdateParams {
+  /** Asked by plain snowpea update: nothing happens when browser.module.autoUpdate is false (reason 'auto_update_off'). */
+  auto?: boolean;
+  /** Only report whether an update is available. */
+  check?: boolean;
+  /** Stage the newest module that fits this core version instead of the running one (plain snowpea update, after the core upgrade). Never switches: the next daemon start does, when the new core runs. */
+  forCore?: string | null;
+}
+
+/** `browser.module.update` result. */
+export interface BrowserModuleUpdateResult {
+  /** browser.module.update: a newer compatible module exists. */
+  available?: boolean | null;
+  /** The installed version. */
+  current?: string | null;
+  /** The job, as in the events. */
+  jobId?: string | null;
+  /** Why nothing started or nothing is available. */
+  reason?: string | null;
+  /** A job runs; its browser.module.progress events follow. */
+  started: boolean;
+  /** The version the job installs. */
+  version?: string | null;
+}
+
+/** `browser.profile.clear` params. Clear a session's own browser profile (M90 §7.8.9, capability browserProfileClear): the profile of its key (the root session, or job-<id> for a routine run). The key's browser process is stopped first; the folder is deleted only once no process holds it (else busy, retried by core). A Jarvis worker's session is refused (use jarvis.browser.clearProfile). not_found for an unknown session. A local person only. */
+export interface BrowserProfileClearParams {
+  /** A session whose browser profile to clear (its root's; a routine's job). */
+  sessionId: string;
+}
+
+/** `browser.profile.clear` result. */
+export interface BrowserProfileClearResult {
+  /** The profile key: a root session id, job-<id>, or 'jarvis'. */
+  key: string;
+  /** Why busy or pending. */
+  reason?: string | null;
+  /** 'cleared': the profile folder is gone (or there was none). 'busy': a browser still holds it (its process did not stop, or another process holds the profile lock); 'pending': the delete failed. Both are kept and retried by core until the folder goes. */
+  state: "cleared" | "busy" | "pending";
+}
+
+/** `browser.view.ack` params. Acknowledge a frame of an open view (at most 2 are unacknowledged). */
+export interface BrowserViewAckParams {
+  seq: number;
+  viewId: string;
+}
+
+/** `browser.view.ack` result. */
+export interface BrowserViewAckResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
+}
+
+/** `browser.view.close` params. Close an open view (the step stays open). */
+export interface BrowserViewCloseParams {
+  viewId: string;
+}
+
+/** `browser.view.close` result. */
+export interface BrowserViewCloseResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
+}
+
+/** `browser.view.input` params. Pointer, wheel, key and text input for an open view, from the connection that opened it only. Relayed, never logged or stored. */
+export interface BrowserViewInputParams {
+  events: ({
+    button?: "left" | "middle" | "right" | "none" | null;
+    clickCount?: number | null;
+    code?: string | null;
+    deltaX?: number | null;
+    deltaY?: number | null;
+    key?: string | null;
+    kind: "pointer" | "wheel" | "key" | "text";
+    modifiers?: number | null;
+    /** Typed text; never logged or stored. */
+    text?: string | null;
+    /** pointer: down/up/move; key: down/up/press. */
+    type?: "down" | "up" | "move" | "press" | null;
+    /** In frame pixels. */
+    x?: number | null;
+    y?: number | null;
+  })[];
+  viewId: string;
+}
+
+/** `browser.view.input` result. */
+export interface BrowserViewInputResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
+}
+
+/** `browser.view.open` params. Open the view of a step's tab (B6). A local person needs no ticket; a remote web login needs the step's ticket and, through the tunnel, the terminal unlock (web.tunnel.unlock). Frames (browser.view.frame) go to this connection only and are never stored; another open replaces the view. */
+export interface BrowserViewOpenParams {
+  handoffId: string;
+  maxWidth?: number | null;
+  /** Required from a remote web login (browser.login.open {mode:'remote'}). */
+  ticket?: string | null;
+}
+
+/** `browser.view.open` result. */
+export interface BrowserViewOpenResult {
+  height: number;
+  /** Frames per second at most. */
+  maxFps?: number;
+  viewId: string;
+  width: number;
 }
 
 /** `checkpoint.delete` params. Delete one checkpoint, or all checkpoints for a session. */
@@ -2755,6 +3094,108 @@ export interface GuidelinesSetResult {
   sha256: string;
 }
 
+/** `host.human.answer` params. Core -> browser: the person's answer to a step (15 s at most). */
+export interface HostHumanAnswerParams {
+  /** {type:'otp', code} | {type:'done'} | {type:'cancel', reason?} | {type:'credential', ref?, values:{username?, password?}} (only from core's secure forms). Never logged. */
+  answer: Record<string, unknown>;
+  stepId: string;
+}
+
+/** `host.human.answer` result. */
+export interface HostHumanAnswerResult {
+  filled?: string[] | null;
+  state?: string;
+  wall?: {
+    kind?: string | null;
+    present?: boolean;
+  } | null;
+}
+
+/** `host.human.ended` params. Notification from a core-launched browser: a step ended. */
+export interface HostHumanEndedParams {
+  /** 'resolved', 'cancelled', 'expired', 'tab_closed', 'session_ended' or 'navigated_away' (anything else is read as 'failed'). */
+  outcome: string;
+  stepId: string;
+  wall?: {
+    kind?: string | null;
+    present?: boolean;
+  } | boolean | null;
+}
+
+/** `host.human.ended` result. */
+export interface HostHumanEndedResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
+}
+
+/** `host.human.needed` params. Notification from a core-launched browser: a step needs the person. Only from the host that serves the step's session. */
+export interface HostHumanNeededParams {
+  /** The browser's step object (browser reply §6). */
+  step: {
+    attempt?: number;
+    canView?: boolean;
+    expiresAt?: string | number | null;
+    need?: {
+      /** ['username', 'password']. */
+      fields?: string[] | null;
+      /** Short page text; untrusted, never a field value. */
+      hint?: string | null;
+      /** What the person must do. */
+      kind?: "credential" | "otp" | "captcha" | "passkey" | "device_approval" | "confirm" | "unknown";
+      otpChannel?: "totp" | "email" | "sms" | "app" | "unknown" | null;
+      otpLength?: number | null;
+    };
+    openedAt?: string | number | null;
+    origin?: string;
+    sessionId: string;
+    state?: "waiting" | "viewing" | "filling" | "verifying" | "resolved" | "failed" | "cancelled" | "expired";
+    stepId: string;
+    targetId?: string;
+    url?: string | null;
+    viewId?: string | null;
+    wallKind?: string | null;
+  };
+}
+
+/** `host.human.needed` result. */
+export interface HostHumanNeededResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
+}
+
+/** `host.human.status` params. Core -> browser: the open steps (after a reconnect). */
+export interface HostHumanStatusParams {
+  sessionId?: string | null;
+}
+
+/** `host.human.status` result. */
+export interface HostHumanStatusResult {
+  steps?: ({
+    attempt?: number;
+    canView?: boolean;
+    expiresAt?: string | number | null;
+    need?: {
+      /** ['username', 'password']. */
+      fields?: string[] | null;
+      /** Short page text; untrusted, never a field value. */
+      hint?: string | null;
+      /** What the person must do. */
+      kind?: "credential" | "otp" | "captcha" | "passkey" | "device_approval" | "confirm" | "unknown";
+      otpChannel?: "totp" | "email" | "sms" | "app" | "unknown" | null;
+      otpLength?: number | null;
+    };
+    openedAt?: string | number | null;
+    origin?: string;
+    sessionId: string;
+    state?: "waiting" | "viewing" | "filling" | "verifying" | "resolved" | "failed" | "cancelled" | "expired";
+    stepId: string;
+    targetId?: string;
+    url?: string | null;
+    viewId?: string | null;
+    wallKind?: string | null;
+  })[];
+}
+
 /** `host.turnContext` params. At turn start, ask the session's host-tools connection for a note for the turn's first model call (1.31.0). Only on a browser connection that sent tool.register {capabilities: ['turnContext']}; 300 ms deadline, fail-open. */
 export interface HostTurnContextParams {
   /** The turn's user text, at most 4000 characters. Use it to pick sites; keep none of it. */
@@ -2777,6 +3218,102 @@ export interface HostTurnContextResult {
   coversSkills?: string[] | null;
   /** Site memory for the first call, or '' for nothing. Core keeps at most 4000 characters (cut at a line boundary), drops control characters but newlines, and adds it to the turn's user message as an untrusted <host-context> block. After a compaction (reason 'compaction') it is kept with the summary instead and the summariser never reads it. */
   text?: string;
+}
+
+/** `host.view.ack` params. Core -> browser (notification): the viewer received frame seq. */
+export interface HostViewAckParams {
+  seq: number;
+  viewId: string;
+}
+
+/** `host.view.ack` result. */
+export interface HostViewAckResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
+}
+
+/** `host.view.ended` params. Notification from a core-launched browser: a view stopped. */
+export interface HostViewEndedParams {
+  /** 'stopped', 'idle', 'step_closed', 'tab_closed' or 'navigation_refused'. */
+  reason?: string;
+  viewId: string;
+}
+
+/** `host.view.ended` result. */
+export interface HostViewEndedResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
+}
+
+/** `host.view.frame` params. Notification from a core-launched browser: one view frame (JPEG, <= 200 KB, <= 5 fps); relayed to the viewer only, never stored. */
+export interface HostViewFrameParams {
+  /** Base64 JPEG, at most 200 KB decoded; never stored. */
+  data: string;
+  height: number;
+  seq: number;
+  ts?: number | null;
+  viewId: string;
+  width: number;
+}
+
+/** `host.view.frame` result. */
+export interface HostViewFrameResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
+}
+
+/** `host.view.input` params. Core -> browser (notification): the viewer's input, in frame pixels. */
+export interface HostViewInputParams {
+  events: ({
+    button?: "left" | "middle" | "right" | "none" | null;
+    clickCount?: number | null;
+    code?: string | null;
+    deltaX?: number | null;
+    deltaY?: number | null;
+    key?: string | null;
+    kind: "pointer" | "wheel" | "key" | "text";
+    modifiers?: number | null;
+    /** Typed text; never logged or stored. */
+    text?: string | null;
+    /** pointer: down/up/move; key: down/up/press. */
+    type?: "down" | "up" | "move" | "press" | null;
+    /** In frame pixels. */
+    x?: number | null;
+    y?: number | null;
+  })[];
+  viewId: string;
+}
+
+/** `host.view.input` result. */
+export interface HostViewInputResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
+}
+
+/** `host.view.start` params. Core -> browser: start the view of a step's tab (B6). */
+export interface HostViewStartParams {
+  maxFps?: number;
+  maxWidth?: number;
+  quality?: number;
+  stepId: string;
+  viewId: string;
+}
+
+/** `host.view.start` result. */
+export interface HostViewStartResult {
+  height: number;
+  width: number;
+}
+
+/** `host.view.stop` params. Core -> browser (notification): stop a view. */
+export interface HostViewStopParams {
+  viewId: string;
+}
+
+/** `host.view.stop` result. */
+export interface HostViewStopResult {
+  /** True when the call succeeded. */
+  ok?: boolean;
 }
 
 /** `integration.install` params. Install the hook entries into a CLI's config; human connection only (1.73.0). */
@@ -2958,6 +3495,118 @@ export interface JarvisBriefingSetResult {
   sections?: ("sessions" | "waiting" | "todos" | "mail" | "calendar")[];
   /** IANA zone the schedule is read in; null = the daemon's. */
   timezone?: string | null;
+}
+
+/** `jarvis.browser.clearProfile` params. Reset Jarvis's browser (M90 §7.5, capability browserProfileClear): stops it (its browser sessions end), then deletes exactly its profile, its Playwright fallback profile and the record of its logins: every site is logged out. key 'jarvis'. A local person only. */
+export type JarvisBrowserClearProfileParams = Record<string, unknown>;
+
+/** `jarvis.browser.clearProfile` result. */
+export interface JarvisBrowserClearProfileResult {
+  /** The profile key: a root session id, job-<id>, or 'jarvis'. */
+  key: string;
+  /** Why busy or pending. */
+  reason?: string | null;
+  /** 'cleared': the profile folder is gone (or there was none). 'busy': a browser still holds it (its process did not stop, or another process holds the profile lock); 'pending': the delete failed. Both are kept and retried by core until the folder goes. */
+  state: "cleared" | "busy" | "pending";
+}
+
+/** `jarvis.browser.start` params. Jarvis's headless browser (M90 §7.2): start it now (it also starts on demand). Clears a 'failed' state after two crashes. Fails with unavailable and the reason when no usable snowpea browser is installed. A local person only: it runs an executable. */
+export type JarvisBrowserStartParams = Record<string, unknown>;
+
+/** `jarvis.browser.start` result. */
+export interface JarvisBrowserStartResult {
+  /** Sites with a login (filled by the hand-off, WP8). */
+  logins?: ({
+    /** When it was last handed over (ISO). */
+    at?: string | null;
+    /** A site Jarvis's browser has a login for. */
+    origin: string;
+  })[];
+  /** Process id while it runs. */
+  pid?: number | null;
+  /** Jarvis's browser profile. */
+  profile: {
+    /** Jarvis's browser profile folder (never read by agents). */
+    path: string;
+    /** Its size on disk. */
+    sizeMB?: number;
+  };
+  /** What the Jarvis browser runs on: the snowpea browser, or none usable. */
+  provider: "snowpea" | "chromium" | "none";
+  /** Why it is not running or usable: 'not_installed', 'incompatible', 'off', 'chromium', 'profile_busy', 'not_ready', 'launch_failed', 'bad_path', 'idle', or a crash text. */
+  reason?: string | null;
+  /** Where the executable came from: the module core installed, the full browser's locator file, or jarvis.browser.path. */
+  source?: "module" | "locator" | "path" | null;
+  /** 'ready' (running), 'starting', 'stopping', 'stopped' (can start on demand), 'crashed' (exited; restarts once on demand), 'failed' (crashed twice in 10 minutes: only jarvis.browser.start or a daemon restart retries), 'unavailable' (reason says why). */
+  state: "starting" | "ready" | "stopping" | "stopped" | "crashed" | "failed" | "unavailable";
+  /** The browser's version, when known. */
+  version?: string | null;
+}
+
+/** `jarvis.browser.status` params. Jarvis's headless browser (M90 §7.2, capability jarvisBrowser): whether it runs, what it runs on and why not. People only; a remote web login may read it. */
+export type JarvisBrowserStatusParams = Record<string, unknown>;
+
+/** `jarvis.browser.status` result. */
+export interface JarvisBrowserStatusResult {
+  /** Sites with a login (filled by the hand-off, WP8). */
+  logins?: ({
+    /** When it was last handed over (ISO). */
+    at?: string | null;
+    /** A site Jarvis's browser has a login for. */
+    origin: string;
+  })[];
+  /** Process id while it runs. */
+  pid?: number | null;
+  /** Jarvis's browser profile. */
+  profile: {
+    /** Jarvis's browser profile folder (never read by agents). */
+    path: string;
+    /** Its size on disk. */
+    sizeMB?: number;
+  };
+  /** What the Jarvis browser runs on: the snowpea browser, or none usable. */
+  provider: "snowpea" | "chromium" | "none";
+  /** Why it is not running or usable: 'not_installed', 'incompatible', 'off', 'chromium', 'profile_busy', 'not_ready', 'launch_failed', 'bad_path', 'idle', or a crash text. */
+  reason?: string | null;
+  /** Where the executable came from: the module core installed, the full browser's locator file, or jarvis.browser.path. */
+  source?: "module" | "locator" | "path" | null;
+  /** 'ready' (running), 'starting', 'stopping', 'stopped' (can start on demand), 'crashed' (exited; restarts once on demand), 'failed' (crashed twice in 10 minutes: only jarvis.browser.start or a daemon restart retries), 'unavailable' (reason says why). */
+  state: "starting" | "ready" | "stopping" | "stopped" | "crashed" | "failed" | "unavailable";
+  /** The browser's version, when known. */
+  version?: string | null;
+}
+
+/** `jarvis.browser.stop` params. Jarvis's headless browser (M90 §7.2): stop it (SIGTERM, then SIGKILL of its process group after 5 s). Its Jarvis browser sessions end. People only. */
+export type JarvisBrowserStopParams = Record<string, unknown>;
+
+/** `jarvis.browser.stop` result. */
+export interface JarvisBrowserStopResult {
+  /** Sites with a login (filled by the hand-off, WP8). */
+  logins?: ({
+    /** When it was last handed over (ISO). */
+    at?: string | null;
+    /** A site Jarvis's browser has a login for. */
+    origin: string;
+  })[];
+  /** Process id while it runs. */
+  pid?: number | null;
+  /** Jarvis's browser profile. */
+  profile: {
+    /** Jarvis's browser profile folder (never read by agents). */
+    path: string;
+    /** Its size on disk. */
+    sizeMB?: number;
+  };
+  /** What the Jarvis browser runs on: the snowpea browser, or none usable. */
+  provider: "snowpea" | "chromium" | "none";
+  /** Why it is not running or usable: 'not_installed', 'incompatible', 'off', 'chromium', 'profile_busy', 'not_ready', 'launch_failed', 'bad_path', 'idle', or a crash text. */
+  reason?: string | null;
+  /** Where the executable came from: the module core installed, the full browser's locator file, or jarvis.browser.path. */
+  source?: "module" | "locator" | "path" | null;
+  /** 'ready' (running), 'starting', 'stopping', 'stopped' (can start on demand), 'crashed' (exited; restarts once on demand), 'failed' (crashed twice in 10 minutes: only jarvis.browser.start or a daemon restart retries), 'unavailable' (reason says why). */
+  state: "starting" | "ready" | "stopping" | "stopped" | "crashed" | "failed" | "unavailable";
+  /** The browser's version, when known. */
+  version?: string | null;
 }
 
 /** `jarvis.delegation.list` params. Jarvis mode (1.53.0, WP2): delegation grants in force. */
@@ -3704,7 +4353,7 @@ export interface JarvisProposalListResult {
     /** 'pp-…'; ApprovalProposal.id. */
     id: string;
     /** What it changes. */
-    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request";
     /** Made outside the person's own turn (a wake): the proactive rate limits apply. */
     proactive?: boolean;
     /** The approval request carrying the card while it is open. */
@@ -3750,6 +4399,8 @@ export interface JarvisSessionSetResult {
   session?: {
     /** Named agent the session belongs to, when it has one. */
     agent?: string | null;
+    /** M90 §7.8 (capability agentBrowserDefault): which browser the session's browser_* tools drive, sticky for the session: 'own' (its own browser host), 'module' (the headless snowpea browser, a process for its profile key), 'chromium' (Playwright, after one notice); null before its first browser call. 'visible' is reserved (dropped by the owner, A1). */
+    agentBrowser?: "own" | "module" | "visible" | "chromium" | null;
     /** Archived; hidden by default (1.47.0). */
     archived?: boolean;
     /** PLAN mode with every approval answered yes, switching to auto once the plan is done (1.32.0); false outside plan mode. */
@@ -3793,6 +4444,8 @@ export interface JarvisSessionSetResult {
       /** True after jarvis.takeover without a limit, until jarvis.handback. */
       takenOver?: boolean;
     } | null;
+    /** M90 §11 (capability jarvisBrowser): a Jarvis worker on Jarvis's own headless browser (hostToolsFrom 'jarvis-browser'). */
+    jarvisBrowser?: boolean;
     /** Why the switch cannot be changed (1.56.0): project_hidden (its project has jarvis.expose off: hidden whatever the switch says), jarvis_session (Jarvis's own session, its children or task workers: always on), browser_hidden (a browser-host session while jarvis.exposeBrowser is off). Null when it can. */
     jarvisLocked?: "project_hidden" | "jarvis_session" | "browser_hidden" | null;
     /** The session's Jarvis switch (1.56.0, capability jarvisSessionSwitch): true when Jarvis may see, read, steer and decide for it (within its grants); false (the default for a new session, jarvis.sessions.default) when, for Jarvis, it does not exist. Changed with jarvis.session.set. Kept while Jarvis mode is off. Null for a sub-agent row and from a daemon without the capability. */
@@ -3956,6 +4609,323 @@ export interface JarvisTakeoverResult {
     /** True after jarvis.takeover without a limit, until jarvis.handback. */
     takenOver?: boolean;
   };
+}
+
+/** `jarvis.vault.add` params. Save a login from the secure form (M90 §9.6.3). The value goes only into the encrypted vault; params are never logged. A local person; a remote web login only with jarvis.vault.remoteAdd, reauth and the tunnel unlock (V3), and without allowSessions. */
+export interface JarvisVaultAddParams {
+  /** A local person only (§7.8.5). */
+  allowSessions?: boolean | "all" | string[];
+  autoEmailCode?: boolean;
+  confirmEachUse?: boolean;
+  emailCodeFrom?: string[];
+  expiresAt?: string | null;
+  /** Lowercase letters, digits, '-'. */
+  handle?: string | null;
+  label?: string | null;
+  /** Exact https origins, at most 5, no wildcards. */
+  origins: string[];
+  /** Never logged, echoed or returned. */
+  password: string;
+  /** A remote web login (V3): the remote password again, plus the tunnel unlock over the tunnel; only with jarvis.vault.remoteAdd. */
+  reauth?: string | null;
+  /** Never stored outside the encrypted record. */
+  username: string;
+}
+
+/** `jarvis.vault.add` result. */
+export interface JarvisVaultAddResult {
+  /** One saved login as the person's surfaces see it: never a value or a full username. */
+  credential: {
+    /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
+    allowSessions?: boolean | "all" | string[];
+    /** R4 opt-in: the mail worker answers code steps from emailCodeFrom senders. */
+    autoEmailCode?: boolean;
+    /** Ask the person before each use. */
+    confirmEachUse?: boolean;
+    createdAt?: string | null;
+    /** R4: sender domains whose mail may answer this login's code steps. */
+    emailCodeFrom?: string[];
+    /** When it stops being used (ISO). */
+    expiresAt?: string | null;
+    /** Wrong passwords in the last 24 h. */
+    failures?: number;
+    /** The name Jarvis and workers use (e.g. github-com). */
+    handle: string;
+    /** Stable id (cred-...). */
+    id: string;
+    /** The person's own label. */
+    label?: string | null;
+    lastUsedAt?: string | null;
+    /** Exact https origins (https://host[:port]) it is filled on; at most 5. */
+    origins: string[];
+    /** 'login' only in M90. */
+    purpose?: "login";
+    /** 'suspect' after two wrong passwords in 24 h or a locked signal: no fill until the person replaces or re-confirms it. */
+    state?: "active" | "suspect" | "revoked";
+    /** The masked username (ab***@gmail.com). */
+    userHint: string;
+  };
+  /** revoke with logout only: true when every browser profile forgot the login's sites now; false when one could not (its browser was not running, or refused): core forgets them there before that profile is used again. */
+  logoutComplete?: boolean | null;
+}
+
+/** `jarvis.vault.fillStep` params. Answer a login step of the browser (WP8 'credential' step) from the secure form: a saved login for the step's exact origin (ref), or a typed one, optionally saved. Goes through login_handoff.answer_credential; values are never logged or returned. A remote web login needs reauth and the tunnel unlock (V3). */
+export interface JarvisVaultFillStepParams {
+  label?: string | null;
+  /** Typed: never logged or kept. */
+  password?: string | null;
+  /** A remote web login (V3). */
+  reauth?: string | null;
+  /** A saved login (id or handle) whose origins include the step's origin. */
+  ref?: string | null;
+  /** Also save the typed login in the vault for the step's origin. */
+  save?: boolean;
+  /** The step (browser.login.list id) that asks for a login. */
+  stepId: string;
+  /** Typed: never logged or kept. */
+  username?: string | null;
+}
+
+/** `jarvis.vault.fillStep` result. */
+export interface JarvisVaultFillStepResult {
+  /** The saved login, with save. */
+  credential?: {
+    /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
+    allowSessions?: boolean | "all" | string[];
+    /** R4 opt-in: the mail worker answers code steps from emailCodeFrom senders. */
+    autoEmailCode?: boolean;
+    /** Ask the person before each use. */
+    confirmEachUse?: boolean;
+    createdAt?: string | null;
+    /** R4: sender domains whose mail may answer this login's code steps. */
+    emailCodeFrom?: string[];
+    /** When it stops being used (ISO). */
+    expiresAt?: string | null;
+    /** Wrong passwords in the last 24 h. */
+    failures?: number;
+    /** The name Jarvis and workers use (e.g. github-com). */
+    handle: string;
+    /** Stable id (cred-...). */
+    id: string;
+    /** The person's own label. */
+    label?: string | null;
+    lastUsedAt?: string | null;
+    /** Exact https origins (https://host[:port]) it is filled on; at most 5. */
+    origins: string[];
+    /** 'login' only in M90. */
+    purpose?: "login";
+    /** 'suspect' after two wrong passwords in 24 h or a locked signal: no fill until the person replaces or re-confirms it. */
+    state?: "active" | "suspect" | "revoked";
+    /** The masked username (ab***@gmail.com). */
+    userHint: string;
+  } | null;
+  /** The step's state after the answer (no values). */
+  step: Record<string, unknown>;
+}
+
+/** `jarvis.vault.list` params. The Jarvis vault (M90 §9.6, capability jarvisVault): saved logins without values, where the key is, and open 2FA code requests. People only. */
+export type JarvisVaultListParams = Record<string, unknown>;
+
+/** `jarvis.vault.list` result. */
+export interface JarvisVaultListResult {
+  credentials?: ({
+    /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
+    allowSessions?: boolean | "all" | string[];
+    /** R4 opt-in: the mail worker answers code steps from emailCodeFrom senders. */
+    autoEmailCode?: boolean;
+    /** Ask the person before each use. */
+    confirmEachUse?: boolean;
+    createdAt?: string | null;
+    /** R4: sender domains whose mail may answer this login's code steps. */
+    emailCodeFrom?: string[];
+    /** When it stops being used (ISO). */
+    expiresAt?: string | null;
+    /** Wrong passwords in the last 24 h. */
+    failures?: number;
+    /** The name Jarvis and workers use (e.g. github-com). */
+    handle: string;
+    /** Stable id (cred-...). */
+    id: string;
+    /** The person's own label. */
+    label?: string | null;
+    lastUsedAt?: string | null;
+    /** Exact https origins (https://host[:port]) it is filled on; at most 5. */
+    origins: string[];
+    /** 'login' only in M90. */
+    purpose?: "login";
+    /** 'suspect' after two wrong passwords in 24 h or a locked signal: no fill until the person replaces or re-confirms it. */
+    state?: "active" | "suspect" | "revoked";
+    /** The masked username (ab***@gmail.com). */
+    userHint: string;
+  })[];
+  /** jarvis.vault.enabled. */
+  enabled?: boolean;
+  /** Where the master key is: the OS keychain, or the 0600 key file (V1). */
+  keySource?: "keyring" | "file" | null;
+  /** Shown in Settings when the key is a file (V1). */
+  warning?: string | null;
+}
+
+/** `jarvis.vault.replace` params. Replace a login's value (clears 'suspect'). A local person only. */
+export interface JarvisVaultReplaceParams {
+  /** Id or handle. */
+  id: string;
+  password: string;
+  /** Omitted: the stored one stays. */
+  username?: string | null;
+}
+
+/** `jarvis.vault.replace` result. */
+export interface JarvisVaultReplaceResult {
+  /** One saved login as the person's surfaces see it: never a value or a full username. */
+  credential: {
+    /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
+    allowSessions?: boolean | "all" | string[];
+    /** R4 opt-in: the mail worker answers code steps from emailCodeFrom senders. */
+    autoEmailCode?: boolean;
+    /** Ask the person before each use. */
+    confirmEachUse?: boolean;
+    createdAt?: string | null;
+    /** R4: sender domains whose mail may answer this login's code steps. */
+    emailCodeFrom?: string[];
+    /** When it stops being used (ISO). */
+    expiresAt?: string | null;
+    /** Wrong passwords in the last 24 h. */
+    failures?: number;
+    /** The name Jarvis and workers use (e.g. github-com). */
+    handle: string;
+    /** Stable id (cred-...). */
+    id: string;
+    /** The person's own label. */
+    label?: string | null;
+    lastUsedAt?: string | null;
+    /** Exact https origins (https://host[:port]) it is filled on; at most 5. */
+    origins: string[];
+    /** 'login' only in M90. */
+    purpose?: "login";
+    /** 'suspect' after two wrong passwords in 24 h or a locked signal: no fill until the person replaces or re-confirms it. */
+    state?: "active" | "suspect" | "revoked";
+    /** The masked username (ab***@gmail.com). */
+    userHint: string;
+  };
+  /** revoke with logout only: true when every browser profile forgot the login's sites now; false when one could not (its browser was not running, or refused): core forgets them there before that profile is used again. */
+  logoutComplete?: boolean | null;
+}
+
+/** `jarvis.vault.revoke` params. Delete a login for good (logout: also forget its sites' cookies in Jarvis's browser). A remote web login needs reauth and the tunnel unlock (V3). */
+export interface JarvisVaultRevokeParams {
+  /** Id or handle. */
+  id: string;
+  /** Also forget the site's cookies in Jarvis's browser (host.site.forget). */
+  logout?: boolean;
+  /** A remote web login (V3). */
+  reauth?: string | null;
+}
+
+/** `jarvis.vault.revoke` result. */
+export interface JarvisVaultRevokeResult {
+  /** One saved login as the person's surfaces see it: never a value or a full username. */
+  credential: {
+    /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
+    allowSessions?: boolean | "all" | string[];
+    /** R4 opt-in: the mail worker answers code steps from emailCodeFrom senders. */
+    autoEmailCode?: boolean;
+    /** Ask the person before each use. */
+    confirmEachUse?: boolean;
+    createdAt?: string | null;
+    /** R4: sender domains whose mail may answer this login's code steps. */
+    emailCodeFrom?: string[];
+    /** When it stops being used (ISO). */
+    expiresAt?: string | null;
+    /** Wrong passwords in the last 24 h. */
+    failures?: number;
+    /** The name Jarvis and workers use (e.g. github-com). */
+    handle: string;
+    /** Stable id (cred-...). */
+    id: string;
+    /** The person's own label. */
+    label?: string | null;
+    lastUsedAt?: string | null;
+    /** Exact https origins (https://host[:port]) it is filled on; at most 5. */
+    origins: string[];
+    /** 'login' only in M90. */
+    purpose?: "login";
+    /** 'suspect' after two wrong passwords in 24 h or a locked signal: no fill until the person replaces or re-confirms it. */
+    state?: "active" | "suspect" | "revoked";
+    /** The masked username (ab***@gmail.com). */
+    userHint: string;
+  };
+  /** revoke with logout only: true when every browser profile forgot the login's sites now; false when one could not (its browser was not running, or refused): core forgets them there before that profile is used again. */
+  logoutComplete?: boolean | null;
+}
+
+/** `jarvis.vault.update` params. Label, confirmEachUse, expiresAt, allowSessions (never origins). A remote web login may only narrow. */
+export interface JarvisVaultUpdateParams {
+  /** A local person only, unless narrowing to false. */
+  allowSessions?: boolean | "all" | string[] | null;
+  autoEmailCode?: boolean | null;
+  confirmEachUse?: boolean | null;
+  emailCodeFrom?: string[] | null;
+  /** ISO time; '' clears it (a local person only). */
+  expiresAt?: string | null;
+  /** Id or handle. */
+  id: string;
+  label?: string | null;
+}
+
+/** `jarvis.vault.update` result. */
+export interface JarvisVaultUpdateResult {
+  /** One saved login as the person's surfaces see it: never a value or a full username. */
+  credential: {
+    /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
+    allowSessions?: boolean | "all" | string[];
+    /** R4 opt-in: the mail worker answers code steps from emailCodeFrom senders. */
+    autoEmailCode?: boolean;
+    /** Ask the person before each use. */
+    confirmEachUse?: boolean;
+    createdAt?: string | null;
+    /** R4: sender domains whose mail may answer this login's code steps. */
+    emailCodeFrom?: string[];
+    /** When it stops being used (ISO). */
+    expiresAt?: string | null;
+    /** Wrong passwords in the last 24 h. */
+    failures?: number;
+    /** The name Jarvis and workers use (e.g. github-com). */
+    handle: string;
+    /** Stable id (cred-...). */
+    id: string;
+    /** The person's own label. */
+    label?: string | null;
+    lastUsedAt?: string | null;
+    /** Exact https origins (https://host[:port]) it is filled on; at most 5. */
+    origins: string[];
+    /** 'login' only in M90. */
+    purpose?: "login";
+    /** 'suspect' after two wrong passwords in 24 h or a locked signal: no fill until the person replaces or re-confirms it. */
+    state?: "active" | "suspect" | "revoked";
+    /** The masked username (ab***@gmail.com). */
+    userHint: string;
+  };
+  /** revoke with logout only: true when every browser profile forgot the login's sites now; false when one could not (its browser was not running, or refused): core forgets them there before that profile is used again. */
+  logoutComplete?: boolean | null;
+}
+
+/** `jarvis.vault.uses` params. A login's recent uses from the Jarvis ledger (handle and origin only). */
+export interface JarvisVaultUsesParams {
+  /** Id or handle. */
+  id: string;
+}
+
+/** `jarvis.vault.uses` result. */
+export interface JarvisVaultUsesResult {
+  uses?: ({
+    at: string;
+    handle: string;
+    origin?: string | null;
+    result: string;
+    sessionId?: string | null;
+    step: string;
+  })[];
 }
 
 /** `job.cancel` params. Cancel a scheduled job. */
@@ -7299,6 +8269,8 @@ export interface SessionListResult {
   sessions?: ({
     /** Named agent the session belongs to, when it has one. */
     agent?: string | null;
+    /** M90 §7.8 (capability agentBrowserDefault): which browser the session's browser_* tools drive, sticky for the session: 'own' (its own browser host), 'module' (the headless snowpea browser, a process for its profile key), 'chromium' (Playwright, after one notice); null before its first browser call. 'visible' is reserved (dropped by the owner, A1). */
+    agentBrowser?: "own" | "module" | "visible" | "chromium" | null;
     /** Archived; hidden by default (1.47.0). */
     archived?: boolean;
     /** PLAN mode with every approval answered yes, switching to auto once the plan is done (1.32.0); false outside plan mode. */
@@ -7342,6 +8314,8 @@ export interface SessionListResult {
       /** True after jarvis.takeover without a limit, until jarvis.handback. */
       takenOver?: boolean;
     } | null;
+    /** M90 §11 (capability jarvisBrowser): a Jarvis worker on Jarvis's own headless browser (hostToolsFrom 'jarvis-browser'). */
+    jarvisBrowser?: boolean;
     /** Why the switch cannot be changed (1.56.0): project_hidden (its project has jarvis.expose off: hidden whatever the switch says), jarvis_session (Jarvis's own session, its children or task workers: always on), browser_hidden (a browser-host session while jarvis.exposeBrowser is off). Null when it can. */
     jarvisLocked?: "project_hidden" | "jarvis_session" | "browser_hidden" | null;
     /** The session's Jarvis switch (1.56.0, capability jarvisSessionSwitch): true when Jarvis may see, read, steer and decide for it (within its grants); false (the default for a new session, jarvis.sessions.default) when, for Jarvis, it does not exist. Changed with jarvis.session.set. Kept while Jarvis mode is off. Null for a sub-agent row and from a daemon without the capability. */
@@ -9979,10 +10953,14 @@ export interface SystemHelloParams {
   clientVersion: string;
   /** A connector-held client (1.40.0, capability 'holdSec'): once nothing but loaded, idle sessions is left, the daemon exits this many seconds after the last connection goes instead of after daemon.idleTimeoutSec. A running turn, job, gateway binding, named agent or keep-alive client still keeps it up. Clamped to 30..3600; a later hello from a tui/desktop/ide client without it restores the ordinary timeout. */
   holdSec?: number | null;
+  /** M90 (P3): which browser instance a browser host is (§7.3). 'person' (the default when absent) is the person's own browser; 'jarvis' the headless instance core launched for Jarvis; 'agents' a per-session-key instance core launched for agents. A 'jarvis' or 'agents' claim is granted only with the launchNonce of a browser process core launched that still runs (and its client id), and only the role core recorded for it; otherwise the connection stays a person browser. Ignored for clients other than clientKind 'browser'. */
+  hostRole?: "person" | "jarvis" | "agents" | null;
   /** Id of this run of the client (1.6.0). */
   instanceId?: string | null;
   /** Keep the daemon from its idle shutdown while this client is connected (1.6.0). */
   keepAlive?: boolean;
+  /** M90 (P3): the nonce core put in SNOWPEA_LAUNCH_NONCE when it launched this browser process, echoed back with hostRole on every connect. Valid for that process's whole life (reconnects, host restarts, core restarts) and revoked when it stops. Never logged or returned. */
+  launchNonce?: string | null;
   /** 1.65.0 (capability 'clientLocale'): the person's language as a BCP 47 tag, e.g. 'ko', 'ko-KR', 'ja', 'es-ES', 'zh-CN'. Clients should send it: validation problems and refusals (RPC error messages, details.problems, security.get problems) then come back in that language: 'en', 'ko', 'ja', 'es' or 'zh-CN', a regional tag falling back to its language, anything else to English. A method's own locale param still wins for that call. At most 35 characters of letters, digits, '-' and '_'; normalised ('ko_kr' -> 'ko-KR'). A value that is not a language tag is ignored, never refused. Machine codes (details.reason, problemItems[].reason/code) are never translated. */
   locale?: string | null;
   /** Protocol semver the client speaks; major must match. */
@@ -9995,6 +10973,8 @@ export interface SystemHelloParams {
 export interface SystemHelloResult {
   /** Feature flags this daemon supports. */
   capabilities?: string[];
+  /** M90 (P3 review): to a browser host granted its role with launchNonce only: the nonce to send on its NEXT connect. Once that one is used, the previous one grants nothing (a nonce read by another process stops working). A host that ignores it keeps using its old nonce. Never logged. */
+  launchNonceNext?: string | null;
   /** The machine this daemon runs on (1.40.0); absent from an older daemon. */
   machine?: {
     /** True when the daemon runs inside Docker (or another Linux container). */
@@ -10021,6 +11001,13 @@ export type SystemInfoParams = Record<string, unknown>;
 
 /** `system.info` result. */
 export interface SystemInfoResult {
+  /** M90 §16 (capability browserModule): the headless browser module core installed (snowpea install browser); null when none is. */
+  browserModule?: {
+    /** This core may launch it. */
+    compatible: boolean;
+    /** The installed module version. */
+    version: string;
+  } | null;
   /** Every authenticated connection, the caller included (1.26.0): an app that would restart a shared daemon checks that no other client is using it. */
   clients?: ({
     /** The caller's own stable id; null for the other clients. */
@@ -10892,6 +11879,8 @@ export interface ToolInvokeParams {
   guard?: string | null;
   /** 1.72.0: false when session.create had noProject true. */
   hasProject?: boolean | null;
+  /** M90 §9 (capability hostHumanSteps): to a core-launched browser only, the lifetime of a human step this call opens (jarvis.browser.loginTimeoutMinutes, default 20 minutes). */
+  humanStepTtlMs?: number | null;
   /** The scheduled run behind the root's running turn (1.23.0); set only when origin is 'schedule'. A delegated child reports its root's. */
   job?: {
     /** 'tool' when an agent's schedule_create or a /schedule command made it; 'rpc' when a client holding the daemon token called job.schedule. Not proof that a person made it: anchor trust in the host's own record of the job. */
@@ -11790,7 +12779,7 @@ export interface ApprovalPendingPayload {
       /** The proposal's id (jarvis.proposal.list), 'pp-…'. */
       id: string;
       /** What the proposal changes. */
-      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+      kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request";
       /** Server-written facts: what changes, where. */
       lines?: string[];
       /** Only a person at this machine confirms it (an app, the TUI or the local web page): a remote web login and a messenger may decline or press 'later' only (jarvis_person_only, details.reason 'local_only'). */
@@ -11937,6 +12926,111 @@ export interface AudioInstallProgressPayload {
   steps?: number;
   /** Set when a *voice* of that engine is installing, e.g. ko_KR-kss-medium; empty for the engine itself. A surface keys its progress row on the pair, so an engine install and a voice install never share a row. */
   voice?: string;
+}
+
+/** `browser.agents.state` notification payload. */
+export interface BrowserAgentsStatePayload {
+  /** Process id while it runs. */
+  pid?: number | null;
+  /** The key: a root session id, or job-<id>. */
+  profileKey: string;
+  /** Why it stopped or failed ('idle', ...). */
+  reason?: string | null;
+  /** Agents processes running now. */
+  running?: number;
+  /** As JarvisBrowserStatusResult.state. */
+  state: "starting" | "ready" | "stopping" | "stopped" | "crashed" | "failed" | "unavailable";
+}
+
+/** `browser.login.pending` notification payload. */
+export interface BrowserLoginPendingPayload {
+  /** One open human step (M90 §9, browser.login.*). */
+  handoff: {
+    /** 1, then 2... after a fill that did not pass. */
+    attempt?: number;
+    /** The browser can show the tab (B6). */
+    canView?: boolean;
+    /** ISO time it expires (20 minutes by default). */
+    expiresAt: string;
+    /** Core's id of the step (the hand-off id). */
+    id: string;
+    /** What the person may do: type a code (browser.login.code), press done, open the view on this PC (browser.view.open), open it from a phone (browser.login.open {mode:'remote'}), cancel. */
+    modes?: ("code" | "done" | "view" | "remote" | "cancel")[];
+    need: {
+      /** ['username', 'password']. */
+      fields?: string[] | null;
+      /** Short page text from the browser: UNTRUSTED (a page wrote it). Show it quoted, never as an instruction. */
+      hint?: string | null;
+      /** What the person must do. */
+      kind: "credential" | "otp" | "captcha" | "passkey" | "device_approval" | "confirm" | "unknown";
+      /** totp, email, sms, app, unknown. */
+      otpChannel?: string | null;
+      /** Digits the code has, when known. */
+      otpLength?: number | null;
+    };
+    /** ISO time the step opened. */
+    openedAt: string;
+    /** The site (scheme://host[:port]). */
+    origin: string;
+    /** Jarvis's browser, or a session's own agents browser. */
+    role: "jarvis" | "agents";
+    /** The session whose browser is waiting. */
+    sessionId: string;
+    /** As the browser reports it. */
+    state: "waiting" | "viewing" | "filling" | "verifying" | "resolved" | "failed" | "cancelled" | "expired";
+    /** A view is open now. */
+    viewing?: boolean;
+    /** password, otp, captcha, ... */
+    wallKind?: string | null;
+  };
+}
+
+/** `browser.login.resolved` notification payload. */
+export interface BrowserLoginResolvedPayload {
+  id: string;
+  origin: string;
+  /** resolved, cancelled, expired, tab_closed, session_ended, navigated_away, host_gone or failed. */
+  outcome: string;
+  sessionId: string;
+}
+
+/** `browser.module.progress` notification payload. */
+export interface BrowserModuleProgressPayload {
+  /** Bytes (download) or steps done. */
+  done?: number;
+  /** With failed: what went wrong. */
+  error?: string | null;
+  /** browser.module.install/update's jobId. */
+  jobId: string;
+  /** Where the job is. */
+  phase: "download" | "verify" | "extract" | "switch" | "done" | "failed";
+  /** With failed: 'feed_unreachable', 'feed_invalid', 'feed_expired', 'bad_signature', 'no_module', 'incompatible', 'download_failed', 'size_mismatch', 'sha_mismatch', 'unsafe_archive', 'unsupported_archive', 'bad_module', 'bad_signature_os', 'smoke_failed', 'exists', 'unsafe_path', 'busy', 'not_installed'. */
+  reason?: string | null;
+  /** With done: 'installed', 'pending_restart_of_browser' (switches when no module process runs), 'staged' (switches at the next daemon start), 'already', 'current'. */
+  result?: string | null;
+  /** With done: --version-json's sandbox. */
+  sandbox?: string | null;
+  /** Of this many. */
+  total?: number;
+  /** The module version. */
+  version?: string | null;
+}
+
+/** `browser.view.ended` notification payload. */
+export interface BrowserViewEndedPayload {
+  /** stopped, idle, step_closed, tab_closed, navigation_refused (the step stays open), pay_quiet (a payment page), answered (an answer to the step ended it), replaced, host_gone or closed. */
+  reason: string;
+  viewId: string;
+}
+
+/** `browser.view.frame` notification payload. */
+export interface BrowserViewFramePayload {
+  /** Base64 JPEG (at most 200 KB decoded). */
+  data: string;
+  height: number;
+  seq: number;
+  viewId: string;
+  width: number;
 }
 
 /** `commands.changed` notification payload. */
@@ -12195,6 +13289,30 @@ export interface JarvisAccessPayload {
   ts: string;
 }
 
+/** `jarvis.browser.state` notification payload. */
+export interface JarvisBrowserStatePayload {
+  /** Process id while it runs. */
+  pid?: number | null;
+  provider?: "snowpea" | "chromium" | "none";
+  /** Why it stopped or failed. */
+  reason?: string | null;
+  /** As JarvisBrowserStatusResult.state. */
+  state: "starting" | "ready" | "stopping" | "stopped" | "crashed" | "failed" | "unavailable";
+}
+
+/** `jarvis.credential.used` notification payload. */
+export interface JarvisCredentialUsedPayload {
+  at: string;
+  handle: string;
+  id: string;
+  origin?: string | null;
+  /** 'filled', 'submitted', an outcome ('ok', 'wrong_password', 'locked', 'captcha', 'otp_required', 'unknown') or a refusal code (credential_origin_mismatch, insecure, not_password_field, no_field, rate_limited, origin_changed, ...). */
+  result: string;
+  sessionId: string;
+  /** 'username', 'password', 'otp', 'submit' or 'outcome'. */
+  step: string;
+}
+
 /** `jarvis.decision` notification payload. */
 export interface JarvisDecisionPayload {
   /** The decision. */
@@ -12387,7 +13505,7 @@ export interface JarvisProposalChangedPayload {
     /** 'pp-…'; ApprovalProposal.id. */
     id: string;
     /** What it changes. */
-    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host";
+    kind: "preset_connect" | "project_expose" | "briefing" | "browser_login" | "onboarding_notify" | "browser_private_host" | "credential_confirm" | "credential_request";
     /** Made outside the person's own turn (a wake): the proactive rate limits apply. */
     proactive?: boolean;
     /** The approval request carrying the card while it is open. */
@@ -12472,6 +13590,44 @@ export interface JarvisStatePayload {
     /** The Jarvis session (SessionSummary.role 'jarvis'); null before it was first created. */
     sessionId?: string | null;
   };
+}
+
+/** `jarvis.vault.changed` notification payload. */
+export interface JarvisVaultChangedPayload {
+  /** 'added', 'replaced', 'updated', 'revoked', 'state' or 'notice'. */
+  action: string;
+  credential?: {
+    /** M90 §7.8.5: project sessions that may use it: false (Jarvis's only), 'all', or project roots. Each session still asks the person once. */
+    allowSessions?: boolean | "all" | string[];
+    /** R4 opt-in: the mail worker answers code steps from emailCodeFrom senders. */
+    autoEmailCode?: boolean;
+    /** Ask the person before each use. */
+    confirmEachUse?: boolean;
+    createdAt?: string | null;
+    /** R4: sender domains whose mail may answer this login's code steps. */
+    emailCodeFrom?: string[];
+    /** When it stops being used (ISO). */
+    expiresAt?: string | null;
+    /** Wrong passwords in the last 24 h. */
+    failures?: number;
+    /** The name Jarvis and workers use (e.g. github-com). */
+    handle: string;
+    /** Stable id (cred-...). */
+    id: string;
+    /** The person's own label. */
+    label?: string | null;
+    lastUsedAt?: string | null;
+    /** Exact https origins (https://host[:port]) it is filled on; at most 5. */
+    origins: string[];
+    /** 'login' only in M90. */
+    purpose?: "login";
+    /** 'suspect' after two wrong passwords in 24 h or a locked signal: no fill until the person replaces or re-confirms it. */
+    state?: "active" | "suspect" | "revoked";
+    /** The masked username (ab***@gmail.com). */
+    userHint: string;
+  } | null;
+  /** With 'notice': text for the person. */
+  message?: string | null;
 }
 
 /** `job.event` notification payload. */
@@ -12755,6 +13911,8 @@ export interface SessionEventPayload {
 
 /** `sessions.changed` notification payload. */
 export interface SessionsChangedPayload {
+  /** M90 §7.8 (capability agentBrowserDefault): which browser the session's browser_* tools drive, sticky for the session: 'own' (its own browser host), 'module' (the headless snowpea browser, a process for its profile key), 'chromium' (Playwright, after one notice); null before its first browser call. 'visible' is reserved (dropped by the owner, A1). */
+  agentBrowser?: "own" | "module" | "visible" | "chromium" | null;
   /** A browser session's browser: 'host' (Snowpea browser only) or 'local' (the user opted in to core's own browser); null for non-browser sessions. */
   browserProvider?: "host" | "local" | null;
   /** The session's owning client (addendum 8); null for unhosted sessions. */
@@ -12774,6 +13932,8 @@ export interface SessionsChangedPayload {
     /** True after jarvis.takeover without a limit, until jarvis.handback. */
     takenOver?: boolean;
   } | null;
+  /** M90 §11 (capability jarvisBrowser): a Jarvis worker on Jarvis's own headless browser (hostToolsFrom 'jarvis-browser'). */
+  jarvisBrowser?: boolean;
   /** As SessionSummary.jarvisLocked (1.56.0, capability jarvisSessionSwitch). */
   jarvisLocked?: "project_hidden" | "jarvis_session" | "browser_hidden" | null;
   /** As SessionSummary.jarvisOn (1.56.0, capability jarvisSessionSwitch). */
@@ -13983,6 +15143,21 @@ export interface MethodMap {
   "audio.speak": { params: AudioSpeakParams; result: AudioSpeakResult };
   "audio.transcribe": { params: AudioTranscribeParams; result: AudioTranscribeResult };
   "audio.voices": { params: AudioVoicesParams; result: AudioVoicesResult };
+  "browser.login.cancel": { params: BrowserLoginCancelParams; result: BrowserLoginCancelResult };
+  "browser.login.code": { params: BrowserLoginCodeParams; result: BrowserLoginCodeResult };
+  "browser.login.done": { params: BrowserLoginDoneParams; result: BrowserLoginDoneResult };
+  "browser.login.list": { params: BrowserLoginListParams; result: BrowserLoginListResult };
+  "browser.login.open": { params: BrowserLoginOpenParams; result: BrowserLoginOpenResult };
+  "browser.module.apparmor": { params: BrowserModuleApparmorParams; result: BrowserModuleApparmorResult };
+  "browser.module.install": { params: BrowserModuleInstallParams; result: BrowserModuleInstallResult };
+  "browser.module.status": { params: BrowserModuleStatusParams; result: BrowserModuleStatusResult };
+  "browser.module.uninstall": { params: BrowserModuleUninstallParams; result: BrowserModuleUninstallResult };
+  "browser.module.update": { params: BrowserModuleUpdateParams; result: BrowserModuleUpdateResult };
+  "browser.profile.clear": { params: BrowserProfileClearParams; result: BrowserProfileClearResult };
+  "browser.view.ack": { params: BrowserViewAckParams; result: BrowserViewAckResult };
+  "browser.view.close": { params: BrowserViewCloseParams; result: BrowserViewCloseResult };
+  "browser.view.input": { params: BrowserViewInputParams; result: BrowserViewInputResult };
+  "browser.view.open": { params: BrowserViewOpenParams; result: BrowserViewOpenResult };
   "checkpoint.delete": { params: CheckpointDeleteParams; result: CheckpointDeleteResult };
   "checkpoint.diff": { params: CheckpointDiffParams; result: CheckpointDiffResult };
   "checkpoint.list": { params: CheckpointListParams; result: CheckpointListResult };
@@ -14028,12 +15203,26 @@ export interface MethodMap {
   "goal.set": { params: GoalSetParams; result: GoalSetResult };
   "guidelines.get": { params: GuidelinesGetParams; result: GuidelinesGetResult };
   "guidelines.set": { params: GuidelinesSetParams; result: GuidelinesSetResult };
+  "host.human.answer": { params: HostHumanAnswerParams; result: HostHumanAnswerResult };
+  "host.human.ended": { params: HostHumanEndedParams; result: HostHumanEndedResult };
+  "host.human.needed": { params: HostHumanNeededParams; result: HostHumanNeededResult };
+  "host.human.status": { params: HostHumanStatusParams; result: HostHumanStatusResult };
   "host.turnContext": { params: HostTurnContextParams; result: HostTurnContextResult };
+  "host.view.ack": { params: HostViewAckParams; result: HostViewAckResult };
+  "host.view.ended": { params: HostViewEndedParams; result: HostViewEndedResult };
+  "host.view.frame": { params: HostViewFrameParams; result: HostViewFrameResult };
+  "host.view.input": { params: HostViewInputParams; result: HostViewInputResult };
+  "host.view.start": { params: HostViewStartParams; result: HostViewStartResult };
+  "host.view.stop": { params: HostViewStopParams; result: HostViewStopResult };
   "integration.install": { params: IntegrationInstallParams; result: IntegrationInstallResult };
   "integration.list": { params: IntegrationListParams; result: IntegrationListResult };
   "integration.uninstall": { params: IntegrationUninstallParams; result: IntegrationUninstallResult };
   "jarvis.briefing.get": { params: JarvisBriefingGetParams; result: JarvisBriefingGetResult };
   "jarvis.briefing.set": { params: JarvisBriefingSetParams; result: JarvisBriefingSetResult };
+  "jarvis.browser.clearProfile": { params: JarvisBrowserClearProfileParams; result: JarvisBrowserClearProfileResult };
+  "jarvis.browser.start": { params: JarvisBrowserStartParams; result: JarvisBrowserStartResult };
+  "jarvis.browser.status": { params: JarvisBrowserStatusParams; result: JarvisBrowserStatusResult };
+  "jarvis.browser.stop": { params: JarvisBrowserStopParams; result: JarvisBrowserStopResult };
   "jarvis.delegation.list": { params: JarvisDelegationListParams; result: JarvisDelegationListResult };
   "jarvis.delegation.revoke": { params: JarvisDelegationRevokeParams; result: JarvisDelegationRevokeResult };
   "jarvis.delegation.set": { params: JarvisDelegationSetParams; result: JarvisDelegationSetResult };
@@ -14055,6 +15244,13 @@ export interface MethodMap {
   "jarvis.session.set": { params: JarvisSessionSetParams; result: JarvisSessionSetResult };
   "jarvis.status": { params: JarvisStatusParams; result: JarvisStatusResult };
   "jarvis.takeover": { params: JarvisTakeoverParams; result: JarvisTakeoverResult };
+  "jarvis.vault.add": { params: JarvisVaultAddParams; result: JarvisVaultAddResult };
+  "jarvis.vault.fillStep": { params: JarvisVaultFillStepParams; result: JarvisVaultFillStepResult };
+  "jarvis.vault.list": { params: JarvisVaultListParams; result: JarvisVaultListResult };
+  "jarvis.vault.replace": { params: JarvisVaultReplaceParams; result: JarvisVaultReplaceResult };
+  "jarvis.vault.revoke": { params: JarvisVaultRevokeParams; result: JarvisVaultRevokeResult };
+  "jarvis.vault.update": { params: JarvisVaultUpdateParams; result: JarvisVaultUpdateResult };
+  "jarvis.vault.uses": { params: JarvisVaultUsesParams; result: JarvisVaultUsesResult };
   "job.cancel": { params: JobCancelParams; result: JobCancelResult };
   "job.delete": { params: JobDeleteParams; result: JobDeleteResult };
   "job.list": { params: JobListParams; result: JobListResult };
@@ -14266,6 +15462,21 @@ export type ClientMethod =
   | "audio.speak"
   | "audio.transcribe"
   | "audio.voices"
+  | "browser.login.cancel"
+  | "browser.login.code"
+  | "browser.login.done"
+  | "browser.login.list"
+  | "browser.login.open"
+  | "browser.module.apparmor"
+  | "browser.module.install"
+  | "browser.module.status"
+  | "browser.module.uninstall"
+  | "browser.module.update"
+  | "browser.profile.clear"
+  | "browser.view.ack"
+  | "browser.view.close"
+  | "browser.view.input"
+  | "browser.view.open"
   | "checkpoint.delete"
   | "checkpoint.diff"
   | "checkpoint.list"
@@ -14311,11 +15522,19 @@ export type ClientMethod =
   | "goal.set"
   | "guidelines.get"
   | "guidelines.set"
+  | "host.human.ended"
+  | "host.human.needed"
+  | "host.view.ended"
+  | "host.view.frame"
   | "integration.install"
   | "integration.list"
   | "integration.uninstall"
   | "jarvis.briefing.get"
   | "jarvis.briefing.set"
+  | "jarvis.browser.clearProfile"
+  | "jarvis.browser.start"
+  | "jarvis.browser.status"
+  | "jarvis.browser.stop"
   | "jarvis.delegation.list"
   | "jarvis.delegation.revoke"
   | "jarvis.delegation.set"
@@ -14337,6 +15556,13 @@ export type ClientMethod =
   | "jarvis.session.set"
   | "jarvis.status"
   | "jarvis.takeover"
+  | "jarvis.vault.add"
+  | "jarvis.vault.fillStep"
+  | "jarvis.vault.list"
+  | "jarvis.vault.replace"
+  | "jarvis.vault.revoke"
+  | "jarvis.vault.update"
+  | "jarvis.vault.uses"
   | "job.cancel"
   | "job.delete"
   | "job.list"
@@ -14525,7 +15751,13 @@ export type ClientMethod =
 /** Methods the server calls on the client (bidirectional JSON-RPC). */
 export type ServerMethod =
   | "approval.request"
+  | "host.human.answer"
+  | "host.human.status"
   | "host.turnContext"
+  | "host.view.ack"
+  | "host.view.input"
+  | "host.view.start"
+  | "host.view.stop"
   | "question.request"
   | "tool.invoke";
 
@@ -14535,6 +15767,12 @@ export interface EventMap {
   "approval.resolved": ApprovalResolvedPayload;
   "approval.route.changed": ApprovalRouteChangedPayload;
   "audio.install.progress": AudioInstallProgressPayload;
+  "browser.agents.state": BrowserAgentsStatePayload;
+  "browser.login.pending": BrowserLoginPendingPayload;
+  "browser.login.resolved": BrowserLoginResolvedPayload;
+  "browser.module.progress": BrowserModuleProgressPayload;
+  "browser.view.ended": BrowserViewEndedPayload;
+  "browser.view.frame": BrowserViewFramePayload;
   "commands.changed": CommandsChangedPayload;
   "external.clis.changed": ExternalClisChangedPayload;
   "external.event": ExternalEventPayload;
@@ -14543,6 +15781,8 @@ export interface EventMap {
   "guidelines.changed": GuidelinesChangedPayload;
   "integration.changed": IntegrationChangedPayload;
   "jarvis.access": JarvisAccessPayload;
+  "jarvis.browser.state": JarvisBrowserStatePayload;
+  "jarvis.credential.used": JarvisCredentialUsedPayload;
   "jarvis.decision": JarvisDecisionPayload;
   "jarvis.delegation.changed": JarvisDelegationChangedPayload;
   "jarvis.escalation": JarvisEscalationPayload;
@@ -14552,6 +15792,7 @@ export interface EventMap {
   "jarvis.proposal.changed": JarvisProposalChangedPayload;
   "jarvis.session.changed": JarvisSessionChangedPayload;
   "jarvis.state": JarvisStatePayload;
+  "jarvis.vault.changed": JarvisVaultChangedPayload;
   "job.event": JobEventPayload;
   "lsp.changed": LspChangedPayload;
   "lsp.install.progress": LspInstallProgressPayload;
@@ -14586,6 +15827,12 @@ export const EVENT_NAMES: readonly EventName[] = [
   "approval.resolved",
   "approval.route.changed",
   "audio.install.progress",
+  "browser.agents.state",
+  "browser.login.pending",
+  "browser.login.resolved",
+  "browser.module.progress",
+  "browser.view.ended",
+  "browser.view.frame",
   "commands.changed",
   "external.clis.changed",
   "external.event",
@@ -14594,6 +15841,8 @@ export const EVENT_NAMES: readonly EventName[] = [
   "guidelines.changed",
   "integration.changed",
   "jarvis.access",
+  "jarvis.browser.state",
+  "jarvis.credential.used",
   "jarvis.decision",
   "jarvis.delegation.changed",
   "jarvis.escalation",
@@ -14603,6 +15852,7 @@ export const EVENT_NAMES: readonly EventName[] = [
   "jarvis.proposal.changed",
   "jarvis.session.changed",
   "jarvis.state",
+  "jarvis.vault.changed",
   "job.event",
   "lsp.changed",
   "lsp.install.progress",

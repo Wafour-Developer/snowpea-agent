@@ -83,6 +83,9 @@ class SessionManager:
         #: ``callback(session)`` for every new session, before it is announced
         #: (1.56.0): the Jarvis service stores its per-session switch.
         self.on_created: Any = None
+        #: More ``callback(session)`` hooks, run after :attr:`on_created` (M90
+        #: WP26: ``browser_login`` for a project a vault credential allows).
+        self.created_hooks: list[Any] = []
 
     def mark_active(self, session: Session) -> bool:
         """Make ``session`` the active one; False for a subagent or job run.
@@ -137,6 +140,13 @@ class SessionManager:
                 from snowpea_core.tools.browser_providers import browser_provider_of
 
                 payload["browserProvider"] = browser_provider_of(session)
+                from snowpea_core.tools.browser_providers import (
+                    agent_browser_of,
+                    jarvis_browser_of,
+                )
+
+                payload["agentBrowser"] = agent_browser_of(session)
+                payload["jarvisBrowser"] = jarvis_browser_of(session)
             await self.hub.notify("sessions.changed", payload)
         except Exception:  # noqa: BLE001 - a dead socket must not fail create/close
             log.debug("could not broadcast sessions.changed", exc_info=True)
@@ -292,6 +302,11 @@ class SessionManager:
                 created(session)
             except Exception:  # noqa: BLE001 - a hook never fails a create
                 log.warning("on_created hook failed for %s", session.id, exc_info=True)
+        for hook in list(self.created_hooks):
+            try:
+                hook(session)
+            except Exception:  # noqa: BLE001 - a hook never fails a create
+                log.warning("created hook failed for %s", session.id, exc_info=True)
         await self.announce_sessions_changed("created", session.id)
         return session
 
@@ -856,7 +871,13 @@ def _host_tools_connection(session: Any) -> Any:
 
 #: Daemon-wide events only people's connections receive (security review L6).
 PERSON_ONLY_EVENTS: frozenset[str] = frozenset(
-    {"external.state", "external.clis.changed", "project.trust.changed"})
+    {"external.state", "external.clis.changed", "project.trust.changed",
+     # M90 §16: an install job's phases and errors are the person's.
+     "browser.module.progress",
+     # M90 §7.8 (WP28): the agents browser processes going up and down.
+     "browser.agents.state",
+     # M90 §9 (WP8): human steps of core-launched browsers.
+     "browser.login.pending", "browser.login.resolved"})
 #: Events about one pending approval or question: a browser or the connector
 #: gets them only for requests it may see, and a browser never sees Jarvis's
 #: routing (security review 3, ``settings_gate.request_event_for``).

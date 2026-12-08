@@ -157,6 +157,19 @@ TABLE: dict[str, tuple[str, ...]] = {
         "jarvis.onboarding.get", "jarvis.onboarding.restart", "jarvis.onboarding.set",
         # M90 §5: the person shows or hides a project to Jarvis (a remote login too).
         "jarvis.project.expose",
+        # M90 §16: the browser module's status (a remote login too).
+        "browser.module.status",
+        # M90 §7.2: Jarvis's browser's status, and stopping it (a remote login too).
+        "jarvis.browser.status", "jarvis.browser.stop",
+        # M90 §9 (WP8): the person answers a browser's human step and opens its view
+        # (a remote login too; the view also needs the ticket and the tunnel unlock).
+        "browser.login.list", "browser.login.open", "browser.login.code", "browser.login.done",
+        "browser.login.cancel", "browser.view.open", "browser.view.input", "browser.view.ack",
+        "browser.view.close",
+        # M90 §9.6 (V3): the vault; the handlers judge a remote login (reauth,
+        # tunnel unlock, narrowing only).
+        "jarvis.vault.list", "jarvis.vault.add", "jarvis.vault.update",
+        "jarvis.vault.revoke", "jarvis.vault.uses", "jarvis.vault.fillStep",
     ),
     # A local person only.
     "ynnnnn": (
@@ -166,6 +179,21 @@ TABLE: dict[str, tuple[str, ...]] = {
         "guidelines.set",
         # state.db growth control rewrites and drops stored history.
         "storage.stats", "storage.compact", "storage.vacuum",
+        # M90 §16: the browser module downloads, and later runs, an executable;
+        # the AppArmor step is root's, run by the person at a terminal.
+        "browser.module.install", "browser.module.update", "browser.module.uninstall",
+        "browser.module.apparmor",
+        # M90 §7.2: starting Jarvis's browser runs an executable.
+        "jarvis.browser.start",
+        # M90 §7.5 / §7.8.9: clearing a browser profile logs every site out.
+        "jarvis.browser.clearProfile", "browser.profile.clear",
+        # M90 §9 (WP8): the browser's step and view notifications.  The dispatcher
+        # lets them reach the handler only from a local connection and from a
+        # browser core launched (CORE_HOST_ALLOWED, not a column here); the handler
+        # refuses every connection but a core-launched browser.
+        "host.human.needed", "host.human.ended", "host.view.frame", "host.view.ended",
+        # M90 §9.6.7: replacing a saved login's value is a local person's.
+        "jarvis.vault.replace",
         # Security review 8, H8-2 (was yynnnn): a grant persists; a remote login
         # still revokes, takes over and hands back.
         "jarvis.delegation.set",

@@ -570,10 +570,42 @@ class SearchSettings(_Model):
     credentials: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
+class BrowserModuleSettings(_Model):
+    """The headless browser module core installs (M90 §16).  A local person's only."""
+
+    #: Plain ``snowpea update`` (and its daemon check) updates the installed module too.
+    autoUpdate: bool = True
+    #: Feed URL override (https; http only on loopback, for tests).  The feed is
+    #: still verified with the key pinned in core.
+    feed: str | None = None
+    #: Run a module whose ``--version-json`` reports ``sandbox: none``.
+    allowNoSandbox: bool = False
+
+
+class BrowserAgentsSettings(_Model):
+    """The ``agents`` instances of the headless module (M90 §7.8, WP28): one
+    browser process per profile key (a root session, or ``job-<id>``)."""
+
+    #: Running key processes at most; one more key falls back to Playwright
+    #: Chromium with a notice (``agents_busy``).
+    maxSessions: int = Field(default=8, ge=1, le=64)
+    #: Minutes without a ``browser_*`` call after which a key's process is
+    #: stopped (its profile folder stays).  Fractions are for tests.
+    sessionIdleMinutes: float = Field(default=15, gt=0, le=24 * 60)
+
+
 class BrowserSettings(_Model):
     """Which browser provider the ``browser_*`` tools drive (M2 contract §4)."""
 
-    provider: str = "local_chromium"
+    #: M90 §7.8: ``snowpea`` (the default since WP28) resolves per session: the
+    #: session's own browser host, then the headless module's ``agents``
+    #: process for its profile key, then ``local_chromium`` with one notice.
+    #: An explicit ``local_chromium`` stored by an older setup is kept.
+    provider: str = "snowpea"
+    #: Who wrote ``provider``: ``"setup"`` (the wizard's default) or
+    #: ``"person"`` (a choice); ``None`` before M90 (§7.8.6).
+    providerChosenBy: Literal["person", "setup"] | None = None
+    agents: BrowserAgentsSettings = Field(default_factory=BrowserAgentsSettings)
     headless: bool = True
     credentials: dict[str, dict[str, Any]] = Field(default_factory=dict)
     #: Agent definition a session gets when a browser-kind client creates it
@@ -589,6 +621,8 @@ class BrowserSettings(_Model):
     #: ``vendor:model`` pair or a bare vendor.  Unset, ``models.categories.fast``
     #: answers, and then the session's own model.
     fastModel: str | None = None
+    #: M90 §16: the headless module (``snowpea install browser``).
+    module: BrowserModuleSettings = Field(default_factory=BrowserModuleSettings)
 
 
 class ToolsSettings(_Model):
@@ -1142,6 +1176,40 @@ class JarvisOnboardingSettings(_Model):
     remindDays: int = Field(default=3, ge=1, le=90)
 
 
+class JarvisBrowserSettings(_Model):
+    """Jarvis's own headless browser (M90 §7.2, §12; WP6)."""
+
+    #: ``auto`` (the module, else a full snowpea browser; Chromium once WP7
+    #: lands) | ``snowpea`` | ``chromium`` | ``off``.  A local person's only.
+    provider: Literal["auto", "snowpea", "chromium", "off"] = "auto"
+    #: Override of the executable discovery.  A local person's only: core runs it.
+    path: str | None = None
+    #: Minutes the instance stays up after its last Jarvis browser session ended.
+    idleMinutes: float = Field(default=10, gt=0, le=24 * 60)
+    #: Largest download the Jarvis browser saves (``tool.invoke maxDownloadBytes``).
+    maxDownloadMB: int = Field(default=50, ge=1, le=4096)
+    #: M90 §9.2 (WP8): a human step's lifetime (``tool.invoke humanStepTtlMs``);
+    #: core expires it at this deadline too.  Fractions are for tests.
+    loginTimeoutMinutes: float = Field(default=20, gt=0, le=120)
+    #: M90 §9.4: offer the view from a phone (remote web) when the listener runs.
+    remoteView: bool = True
+
+
+class JarvisVaultSettings(_Model):
+    """The Jarvis vault (M90 §9.6, §12; WP25).  All a local person's (jarvis.*)."""
+
+    #: Saved logins may be added and used.
+    enabled: bool = True
+    #: V1: without an OS keychain, keep the master key in a 0600 file in the home.
+    keyFileFallback: bool = True
+    #: V3: a remote web login may add and revoke (reauth + tunnel unlock), never read.
+    remoteAdd: bool = True
+    #: V2: take logins typed into a chat out before any model turn (a safety net).
+    chatCapture: bool = True
+    #: Login attempts per credential per day (§9.6.5).
+    maxAttemptsPerDay: int = Field(default=5, ge=1, le=50)
+
+
 class JarvisSettings(_Model):
     """Jarvis mode (M19, beta, 1.53.0): one supervising session per daemon.
 
@@ -1169,6 +1237,10 @@ class JarvisSettings(_Model):
     #: their status only — no transcript, no prompts.  Their approvals are
     #: never Jarvis's either way.
     exposeBrowser: bool = True
+    #: M90 §7: Jarvis's own headless browser (``session_create {browser: true}``).
+    browser: JarvisBrowserSettings = Field(default_factory=JarvisBrowserSettings)
+    #: M90 §9.6: the logins Jarvis may use (the vault).
+    vault: JarvisVaultSettings = Field(default_factory=JarvisVaultSettings)
     proactive: JarvisProactiveSettings = Field(default_factory=JarvisProactiveSettings)
     briefing: JarvisBriefingSettings = Field(default_factory=JarvisBriefingSettings)
     briefings: JarvisBriefingsSettings = Field(default_factory=JarvisBriefingsSettings)

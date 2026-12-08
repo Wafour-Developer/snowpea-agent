@@ -56,6 +56,12 @@ import { NOT_APPLIED_NOTE, securitySupported } from "./state/security.js";
 import { securitySubCommands } from "./slash/security.js";
 import { OUTSIDE_CHANGE_NOTE, guidelinesSubCommands, parseGuidelinesCommand } from "./slash/guidelines.js";
 import { GUIDELINES_CAPABILITY, runGuidelinesCommand } from "./hooks/guidelines.js";
+import { BROWSER_CAPABILITY, runBrowserCommand } from "./hooks/browser.js";
+import { ProgressPrinter, browserSubCommands, parseBrowserCommand } from "./slash/browser.js";
+import { pendingNote } from "./slash/browserLogin.js";
+import { loginsSubCommands, parseLoginsCommand } from "./slash/vaultLogins.js";
+import { runLoginsCommand } from "./hooks/vaultLogins.js";
+import { CodePrompt } from "./components/CodePrompt.js";
 import { WebScreen } from "./components/WebScreen.js";
 import { useWebScreen, type WebScreenHook } from "./hooks/useWebScreen.js";
 import { webRemoteSupported } from "./state/web-remote.js";
@@ -280,6 +286,18 @@ const UPDATE_OPTIONS: ConfirmOption<boolean>[] = [
 const GUIDELINES_SAVE_OPTIONS: ConfirmOption<boolean>[] = [
   { label: "Save to my global guidelines", value: true, shortcut: "y" },
   { label: "Don't save", value: false, shortcut: "n", danger: true },
+];
+
+/** `/jarvis logins revoke`: delete the saved login, or not (M90 §9.6). */
+const VAULT_REVOKE_OPTIONS: ConfirmOption<boolean>[] = [
+  { label: "Remove the login", value: true, shortcut: "y", danger: true },
+  { label: "Keep it", value: false, shortcut: "n" },
+];
+
+/** `/browser uninstall`: delete the module, or not (M90 §16). */
+const BROWSER_REMOVE_OPTIONS: ConfirmOption<boolean>[] = [
+  { label: "Delete the browser module", value: true, shortcut: "y", danger: true },
+  { label: "Keep it", value: false, shortcut: "n" },
 ];
 
 /** How often the unattended queue is re-read while it is not empty. */
@@ -701,6 +719,23 @@ export function App({
     question: string;
     answer: (yes: boolean) => void;
   } | null>(null);
+  /** `/browser uninstall`: the question waiting for the person's answer (M90 §16). */
+  const [browserAsk, setBrowserAsk] = useState<{
+    question: string;
+    answer: (yes: boolean) => void;
+  } | null>(null);
+  /** `/jarvis logins revoke`: the question waiting for the person's answer. */
+  const [vaultAsk, setVaultAsk] = useState<{
+    question: string;
+    answer: (yes: boolean) => void;
+  } | null>(null);
+  /** `/browser login code`: the masked prompt for a one-time code, or null. The text is never kept here. */
+  const [codeAsk, setCodeAsk] = useState<{
+    question: string;
+    answer: (code: string | null) => void;
+  } | null>(null);
+  /** The install job `/browser install|update` started: its progress events print as notes. */
+  const browserProgressRef = useRef(new ProgressPrinter());
   /** What the open picker chooses: the session's model, or the vision model. */
   const [pickerPurpose, setPickerPurpose] = useState<"model" | "vision">("model");
   /** `/skill create` with no arguments: the three questions are up. */
@@ -1008,6 +1043,8 @@ export function App({
     setSurfaceHidden([
       ...(feedbackSupported(client.serverCapabilities?.()) ? [] : ["feedback"]),
       ...(guidelinesHere ? [] : ["guidelines"]),
+      // M90 §16: `/browser` only with a daemon that has the browser module.
+      ...((client.serverCapabilities?.() ?? []).includes(BROWSER_CAPABILITY) ? [] : ["browser"]),
     ]);
 
     client.setListeners({
@@ -1017,6 +1054,18 @@ export function App({
         if ((params as any)?.by === "outside") {
           dispatch({ type: "note", text: OUTSIDE_CHANGE_NOTE, warning: true });
         }
+      },
+      // The browser module's install job (started by `/browser install|update`).
+      onJarvisVaultChanged: (params) => {
+        const p = params as { action?: unknown; message?: unknown } | null;
+        if (p?.action === "notice" && typeof p.message === "string") dispatch({ type: "note", text: p.message, warning: true });
+      },
+      onBrowserLoginPending: (params) => {
+        const note = pendingNote(params);
+        if (note) dispatch({ type: "note", text: note, warning: true });
+      },
+      onBrowserModuleProgress: (params) => {
+        for (const text of browserProgressRef.current.accept(params)) dispatch({ type: "note", text });
       },
       // The Jarvis and external-session notifications go to their hook.
       onJarvisState: (params) => screensRef.current?.listeners.onJarvisState?.(params),
@@ -1584,6 +1633,8 @@ export function App({
       ...jarvisSubCommands(draft),
       ...securitySubCommands(draft),
       ...guidelinesSubCommands(draft),
+      ...browserSubCommands(draft),
+      ...loginsSubCommands(draft),
       ...webSubCommands(draft),
       ...trustSubCommands(draft),
       ...settingsSubCommands(draft),
@@ -2270,6 +2321,75 @@ export function App({
   );
 
   /**
+   * `/jarvis logins [revoke <n> | code <n>]` (M90 §9.6): the login vault. It is
+   * tried before the Jarvis screens' own parser, which does not know it.
+   */
+  const loginsCommand = useCallback(
+    (line: string): boolean => {
+      const command = parseLoginsCommand(line);
+      if (!command) return false;
+      void runLoginsCommand(command, {
+        call: (method, params) => client.call(method as any, (params ?? {}) as any),
+        capabilities: client.serverCapabilities?.() ?? [],
+        note: (text, warning) => dispatch({ type: "note", text, ...(warning ? { warning: true } : {}) }),
+        toast: showToast,
+        confirm: (question) =>
+          new Promise<boolean>((resolve) => {
+            setVaultAsk({
+              question,
+              answer: (yes) => {
+                setVaultAsk(null);
+                resolve(yes);
+              },
+            });
+          }),
+      }).catch(() => dispatch({ type: "note", text: "/jarvis logins failed" }));
+      return true;
+    },
+    [client, showToast],
+  );
+
+  /**
+   * `/browser [status | install | update | uninstall | apparmor]` (M90 §16): the
+   * headless browser module. Nothing privileged runs from here.
+   */
+  const browserCommand = useCallback(
+    (line: string): boolean => {
+      const command = parseBrowserCommand(line);
+      if (!command) return false;
+      void runBrowserCommand(command, {
+        call: (method, params) => client.call(method as any, (params ?? {}) as any),
+        capabilities: client.serverCapabilities?.() ?? [],
+        note: (text, warning) => dispatch({ type: "note", text, ...(warning ? { warning: true } : {}) }),
+        toast: showToast,
+        progress: browserProgressRef.current,
+        askCode: (question) =>
+          new Promise<string | null>((resolve) => {
+            setCodeAsk({
+              question,
+              answer: (code) => {
+                setCodeAsk(null);
+                resolve(code);
+              },
+            });
+          }),
+        confirm: (question) =>
+          new Promise<boolean>((resolve) => {
+            setBrowserAsk({
+              question,
+              answer: (yes) => {
+                setBrowserAsk(null);
+                resolve(yes);
+              },
+            });
+          }),
+      }).catch((error: unknown) => dispatch({ type: "note", text: `/browser failed: ${String(error)}` }));
+      return true;
+    },
+    [client, showToast],
+  );
+
+  /**
    * `/guidelines [show | diff]` (M90 §17.3): the person's global guidelines.
    * The edit borrows the terminal the way `/skill edit` does.
    */
@@ -2732,6 +2852,11 @@ export function App({
         history?.add(text, workdir);
         return;
       }
+      // `/jarvis logins` first: the Jarvis screens' parser would call it a usage error.
+      if (loginsCommand(text)) {
+        history?.add(text, workdir);
+        return;
+      }
       if (screensNow?.handleCommand(text)) {
         history?.add(text, workdir);
         return;
@@ -2866,6 +2991,8 @@ export function App({
       }
       // `/guidelines` is this surface's too: it lends the terminal to $EDITOR.
       if (guidelinesCommand(text)) return;
+      // `/browser` is this surface's: it never runs anything the daemon answered.
+      if (browserCommand(text)) return;
       // `/mcp add` on its own opens the form rather than failing on a missing
       // argument, the way `/skill create` does; `/mcp add <name> -- cmd` is the
       // daemon's command and goes straight through.
@@ -3070,6 +3197,7 @@ export function App({
       openModelPicker,
       editSkill,
       guidelinesCommand,
+      browserCommand,
       openMcpCatalog,
       openMcpConfigure,
       showToast,
@@ -3319,6 +3447,9 @@ export function App({
       state.pendingApproval ||
       update.phase === "confirm" ||
       guidelinesAsk !== null ||
+      browserAsk !== null ||
+      vaultAsk !== null ||
+      codeAsk !== null ||
       modelPicker ||
       providers.ui !== null ||
       screens.ui !== null ||
@@ -3670,6 +3801,40 @@ export function App({
         </Box>
       ) : null}
 
+      {vaultAsk !== null ? (
+        <Box flexDirection="column">
+          <Text bold>{vaultAsk.question}</Text>
+          <ConfirmMenu<boolean>
+            options={VAULT_REVOKE_OPTIONS}
+            initialIndex={1}
+            escapeValue={false}
+            onChoose={vaultAsk.answer}
+            isActive={state.pendingApproval === null && state.pendingQuestion === null}
+          />
+        </Box>
+      ) : null}
+
+      {codeAsk !== null ? (
+        <CodePrompt
+          question={codeAsk.question}
+          onSubmit={codeAsk.answer}
+          isActive={state.pendingApproval === null && state.pendingQuestion === null}
+        />
+      ) : null}
+
+      {browserAsk !== null ? (
+        <Box flexDirection="column">
+          <Text bold>{browserAsk.question}</Text>
+          <ConfirmMenu<boolean>
+            options={BROWSER_REMOVE_OPTIONS}
+            initialIndex={1}
+            escapeValue={false}
+            onChoose={browserAsk.answer}
+            isActive={state.pendingApproval === null && state.pendingQuestion === null}
+          />
+        </Box>
+      ) : null}
+
       {update.phase === "confirm" ? (
         <ConfirmMenu<boolean>
           options={UPDATE_OPTIONS}
@@ -3837,7 +4002,7 @@ export function App({
             setFocus(INPUT_FOCUS);
             void client.interrupt(sessionId).catch(() => undefined);
           }}
-          disabled={skillForm || mcpForm !== null || mcpCatalog !== null || mcpConfigure !== null || showHelp || update.phase === "confirm" || guidelinesAsk !== null || update.phase === "running" || update.phase === "done" || approvalActive || queueFocused || !isInput(focus) || openAgent !== null || externalViewOnly !== null && externalOpen !== null || screens.ui !== null || security.ui !== null || web.ui !== null || trust.ui !== null || trust.gate !== null || feedback.ui !== null || providers.ui !== null || disk.open}
+          disabled={skillForm || mcpForm !== null || mcpCatalog !== null || mcpConfigure !== null || showHelp || update.phase === "confirm" || guidelinesAsk !== null || browserAsk !== null || vaultAsk !== null || codeAsk !== null || update.phase === "running" || update.phase === "done" || approvalActive || queueFocused || !isInput(focus) || openAgent !== null || externalViewOnly !== null && externalOpen !== null || screens.ui !== null || security.ui !== null || web.ui !== null || trust.ui !== null || trust.gate !== null || feedback.ui !== null || providers.ui !== null || disk.open}
         />
       )}
     </>

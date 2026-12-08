@@ -203,6 +203,15 @@ JARVIS_ROWS: dict[str, str] = {
     "jarvis.onboarding.restart": "yynnnnn",
     "jarvis.onboarding.set": "yynnnnn",
     "jarvis.project.expose": "yynnnnn",  # M90 §5: a person's, a remote login too
+    "jarvis.browser.status": "yynnnnn",  # M90 §7.2: read, a remote login too
+    "jarvis.browser.start": "ynnnnnn",  # it runs an executable: a local person only
+    "jarvis.browser.stop": "yynnnnn",
+    "jarvis.browser.clearProfile": "ynnnnnn",  # logs every site out: a local person only
+    # M90 §9.6 (V3): the handlers narrow a remote login further.
+    "jarvis.vault.list": "yynnnnn", "jarvis.vault.add": "yynnnnn",
+    "jarvis.vault.replace": "ynnnnnn", "jarvis.vault.update": "yynnnnn",
+    "jarvis.vault.revoke": "yynnnnn", "jarvis.vault.uses": "yynnnnn",
+    "jarvis.vault.fillStep": "yynnnnn",
     "jarvis.briefing.set": "yynnnnn",  # a remote login: only {enabled: false}
     "jarvis.delegation.set": "ynnnnnn",  # review 8, H8-2 (was yynnnn)
     "jarvis.delegation.revoke": "yyyyyyn",  # only takes authority away

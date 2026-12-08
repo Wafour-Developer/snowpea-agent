@@ -150,7 +150,8 @@ def _with_default(items: Sequence[CatalogItem], default_id: str) -> list[Catalog
 # ---------------------------------------------------------------------------
 
 DEFAULT_SEARCH_PROVIDER = "ddgs"
-DEFAULT_BROWSER_PROVIDER = "local_chromium"
+#: M90 §7.8: the snowpea browser (module, else Chromium with a notice) for every agent.
+DEFAULT_BROWSER_PROVIDER = "snowpea"
 
 
 def search_catalog() -> list[CatalogItem]:

@@ -373,6 +373,8 @@ HOME_SECRET_TOP: frozenset[str] = frozenset({
 HOME_SECRET_PATTERNS: tuple[str, ...] = (
     "credentials*.json", "gateway*", "*.db", "*.db-*", "*.sqlite", "*.sqlite3",
     "*.sqlite-*", "delegation.db*", "ledger.jsonl*", "presets.json",
+    # M90 §9.6.2 (WP25): the Jarvis vault's files.
+    "vault.enc*", "vault",
 )
 HOME_OWN_DIRS: frozenset[str] = frozenset({"plans"})
 HOME_CONTENT_DIRS: frozenset[str] = frozenset({
@@ -385,6 +387,7 @@ HOME_LOG_DIRS: frozenset[str] = frozenset({"logs"})
 _SNOWPEA_HOME_TEXT = re.compile(
     r"(\$\{?SNOWPEA_HOME|"
     r"\.snowpea/(settings|credentials)\.json|\bdelegation\.db\b|jarvis/ledger|"
+    r"jarvis/vault|\bvault\.enc\b|"
     r"\bmcp-oauth\.json\b)",
     re.IGNORECASE,
 )

@@ -530,10 +530,13 @@ async def test_migration_once(tmp_path: Path) -> None:
 
 
 class _Browser:
-    def __init__(self) -> None:
-        self.surface_id = "surface-browser"
-        self.client_id = "browser-1"
+    """Jarvis's own headless browser (M90 §7.3): a host core granted the jarvis role."""
+
+    def __init__(self, role: str = "jarvis") -> None:
+        self.surface_id = f"surface-browser-{role}"
+        self.client_id = "snowpea-browser-jarvis" if role == "jarvis" else "browser-1"
         self.client_kind = "browser"
+        self.host_role = role
         self.authenticated = True
         self.closed = False
         self.on_close: list[Any] = []
@@ -551,13 +554,46 @@ HOST_TOOL_NAMES = ("repl", "browser_navigate", "browser_click", "browser_type",
                    "browser_press", "use_tab", "payment", "subscription")
 
 
-def _register_browser(core: Any) -> _Browser:
-    conn = _Browser()
+def _track_jarvis(core: Any, conn: _Browser) -> Any:
+    """Make ``conn`` the host of a Jarvis browser launch the service tracks (M90
+    review #3/#9: only a tracked launch's host is reachable).  The "process" is
+    a sleeping child this test starts in its own session and ends by its handle."""
+    import subprocess
+    import sys
+
+    from snowpea_core import browser_agents
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+                             start_new_session=True)
+    inst = browser_agents.Instance(
+        role="jarvis", key=None, client_id=conn.client_id, profile=Path("."),
+        exe=browser_agents.Executable(Path("."), "test"),
+        proc=SimpleNamespace(pid=child.pid, returncode=None), state="ready")
+    conn.launch_pid = child.pid
+    browser_agents.service_of(core).instances[("jarvis", None)] = inst
+    conn.tracked_child = child
+    return child
+
+
+def _untrack(core: Any, conn: _Browser) -> None:
+    from snowpea_core import browser_agents
+
+    browser_agents.service_of(core).instances.pop(("jarvis", None), None)
+    child = getattr(conn, "tracked_child", None)
+    if child is not None:
+        child.kill()  # by its own Popen handle: the child this test started
+        child.wait(timeout=10)
+
+
+def _register_browser(core: Any, role: str = "jarvis") -> _Browser:
+    conn = _Browser(role)
     HOST_TOOLS.register(core, conn, [
         {"name": name, "description": name, "permission": "read",
          "inputSchema": {"type": "object", "properties": {}}}
         for name in HOST_TOOL_NAMES
     ])
+    if role == "jarvis":
+        _track_jarvis(core, conn)
     return conn
 
 
@@ -566,8 +602,24 @@ async def test_browser_session_needs_a_browser(tmp_path: Path) -> None:
     try:
         result = await _tool(daemon.core, "session_create",
                              {"browser": True, "prompt": "open the page"})
-        assert not result.ok and "the browser is not running" in result.error
+        assert not result.ok and "is not available" in result.error
     finally:
+        await daemon.stop()
+
+
+async def test_browser_session_never_uses_the_persons_browser(tmp_path: Path) -> None:
+    """M90 §7.1: session_create {browser: true} is Jarvis's own browser, never the person's."""
+    daemon = await _daemon(tmp_path)
+    conn = _register_browser(daemon.core, role="person")
+    try:
+        result = await _tool(daemon.core, "session_create",
+                             {"browser": True, "prompt": "open the page"})
+        assert not result.ok and "is not available" in result.error
+        assert conn.invoked == []
+    finally:
+        HOST_TOOLS.drop_connection(conn)
+        HOST_TOOLS._gone.clear()
+        _untrack(daemon.core, conn)
         await daemon.stop()
 
 
@@ -581,7 +633,7 @@ async def test_browser_session_is_created_on_the_alias_and_runs_repl(tmp_path: P
                               {"browser": True, "prompt": "open the page and read the price"})
         assert created.ok, created.error
         session = core.sessions.get(created.meta["sessionId"])
-        assert session.host_tools_from == "browser"
+        assert session.host_tools_from == "jarvis-browser"
         assert session.origin_surface == "jarvis"
         assert session.title == "open the page and read the price"
         assert core.jarvis_delegation.switch(session.id) is True
@@ -609,10 +661,11 @@ async def test_browser_session_is_created_on_the_alias_and_runs_repl(tmp_path: P
         entries, _ = core.jarvis_delegation.ledger.decisions(session_id=session.id)
         assert any("browser session (shared with Jarvis: on)" in e.summary for e in entries)
         row = next(r for r in core.jarvis.overview_rows() if r.sessionId == session.id)
-        assert row.hostToolsFrom == "browser"
+        assert row.hostToolsFrom == "jarvis-browser"
     finally:
         HOST_TOOLS.drop_connection(conn)
         HOST_TOOLS._gone.clear()
+        _untrack(daemon.core, conn)
         await daemon.stop()
 
 
@@ -640,6 +693,7 @@ async def test_one_browser_session_at_a_time_and_end_on_disconnect(tmp_path: Pat
     finally:
         HOST_TOOLS.drop_connection(conn)
         HOST_TOOLS._gone.clear()
+        _untrack(daemon.core, conn)
         await daemon.stop()
 
 
@@ -652,6 +706,7 @@ async def test_browser_session_refused_with_expose_browser_off(tmp_path: Path) -
     finally:
         HOST_TOOLS.drop_connection(conn)
         HOST_TOOLS._gone.clear()
+        _untrack(daemon.core, conn)
         await daemon.stop()
 
 
@@ -706,7 +761,7 @@ async def test_host_asks_follow_the_engine(tmp_path: Path, level: str) -> None:
     project = tmp_path / "proj"
     project.mkdir()
     daemon = await _daemon(tmp_path)
-    conn = _register_browser(daemon.core)
+    conn = _register_browser(daemon.core, role="person")
     try:
         core = daemon.core
         session = await core.sessions.create(project, mode="accept", origin_surface="jarvis")
@@ -749,6 +804,7 @@ async def test_host_asks_follow_the_engine(tmp_path: Path, level: str) -> None:
     finally:
         HOST_TOOLS.drop_connection(conn)
         HOST_TOOLS._gone.clear()
+        _untrack(daemon.core, conn)
         await daemon.stop()
 
 
@@ -756,7 +812,7 @@ async def test_jarvis_answers_a_host_ask_once_only(tmp_path: Path) -> None:
     project = tmp_path / "proj"
     project.mkdir()
     daemon = await _daemon(tmp_path)
-    conn = _register_browser(daemon.core)
+    conn = _register_browser(daemon.core, role="person")
     try:
         core = daemon.core
         session = await core.sessions.create(project, mode="accept", origin_surface="jarvis")
@@ -780,4 +836,5 @@ async def test_jarvis_answers_a_host_ask_once_only(tmp_path: Path) -> None:
     finally:
         HOST_TOOLS.drop_connection(conn)
         HOST_TOOLS._gone.clear()
+        _untrack(daemon.core, conn)
         await daemon.stop()

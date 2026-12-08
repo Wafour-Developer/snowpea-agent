@@ -371,4 +371,89 @@ describe("Client reconnect", () => {
     await client.close();
     await new Promise<void>((res) => server.close(() => res()));
   });
+
+  it("sends hostRole and launchNonce in system.hello, and leaves them out when not given (M90)", async () => {
+    const server = await startFakeServer("token-role");
+    const nonce = "n0nce_ABCDEFGHIJKLMNOPQRSTUV";
+    const withRole = await connect({
+      port: server.port,
+      token: server.token,
+      clientVersion: "0.2.4",
+      reconnect: false,
+      clientKind: "browser",
+      clientId: "snowpea-browser-jarvis",
+      hostRole: "jarvis",
+      launchNonce: nonce,
+    });
+    const without = await connect({
+      port: server.port,
+      token: server.token,
+      clientVersion: "0.2.4",
+      reconnect: false,
+    });
+    const hellos = server.requests.filter((r) => r.method === "system.hello");
+    assert.equal(hellos.length, 2);
+    assert.equal(hellos[0].params.hostRole, "jarvis");
+    assert.equal(hellos[0].params.launchNonce, nonce);
+    assert.ok(!("hostRole" in hellos[1].params));
+    assert.ok(!("launchNonce" in hellos[1].params));
+
+    await withRole.close();
+    await without.close();
+    await server.close();
+  });
+
+  // An old core's extra="forbid" HelloParams: refuses any field in `unknown`.
+  async function strictServer(unknown: string[], hellos: any[]): Promise<WebSocketServer> {
+    return new Promise<WebSocketServer>((resolve) => {
+      const made: WebSocketServer = new WebSocketServer({ port: 0, path: "/ws" }, () => resolve(made));
+      made.on("connection", (ws) => {
+        ws.on("message", (raw) => {
+          const msg = JSON.parse(String(raw));
+          if (msg.method !== "system.hello") return;
+          hellos.push(msg.params);
+          if (unknown.some((f) => f in msg.params)) {
+            ws.send(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: {
+              code: -32602, message: "invalid params", data: { code: "invalid_params" } } }));
+          } else {
+            ws.send(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {
+              protocolVersion: "1.85.0", serverVersion: "0.2.111", capabilities: [] } }));
+          }
+        });
+      });
+    });
+  }
+
+  it("still connects to a daemon that refuses hostRole, keeping the locale (M90)", async () => {
+    const hellos: any[] = [];
+    const server = await strictServer(["hostRole", "launchNonce"], hellos);
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const client = await connect({ port, token: "t", clientVersion: "0.2.4", reconnect: false,
+      locale: "ko", clientKind: "browser", hostRole: "jarvis", launchNonce: "n0nce_ABCDEFGHIJKLMNOP" });
+    assert.equal(client.serverVersion, "0.2.111");
+    assert.equal(hellos.length, 2);
+    assert.equal(hellos[0].hostRole, "jarvis");
+    assert.ok(!("hostRole" in hellos[1]));
+    assert.ok(!("launchNonce" in hellos[1]));
+    assert.equal(hellos[1].locale, "ko");
+    await client.close();
+    await new Promise<void>((res) => server.close(() => res()));
+  });
+
+  it("still connects to a daemon before 1.65.0 when hostRole and locale are both set (M90)", async () => {
+    const hellos: any[] = [];
+    const server = await strictServer(["hostRole", "launchNonce", "locale"], hellos);
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const client = await connect({ port, token: "t", clientVersion: "0.2.4", reconnect: false,
+      locale: "ko", clientKind: "browser", hostRole: "jarvis", launchNonce: "n0nce_ABCDEFGHIJKLMNOP" });
+    assert.equal(client.serverVersion, "0.2.111");
+    assert.equal(hellos.length, 3);
+    assert.ok(!("hostRole" in hellos[2]));
+    assert.ok(!("locale" in hellos[2]));
+    assert.equal(hellos[2].clientKind, "browser");
+    await client.close();
+    await new Promise<void>((res) => server.close(() => res()));
+  });
 });

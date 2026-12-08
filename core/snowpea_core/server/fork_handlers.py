@@ -45,6 +45,12 @@ async def session_fork_handler(
         raise RpcError(errors.NOT_FOUND, f"no such session: {params.sessionId}")
     if getattr(source, "is_subagent", False):
         raise RpcError(errors.FORK_CHILD_SESSION, "a delegated child is not forked")
+    if conn is not None:
+        # Review #2: what resume hides (a Jarvis task worker from a non-person) is
+        # not forked either.
+        from snowpea_core.server.person_gate import hide_task_worker
+
+        await hide_task_worker(conn, core, source.id)
     dones = [
         event
         for event in await store.events_of_kinds(source.id, ("turn.done",))
@@ -93,7 +99,7 @@ async def session_fork_handler(
         provider=source.provider,
         model=source.model,
         agent=getattr(source, "agent", None),
-        origin_surface=getattr(source, "origin_surface", None),
+        origin_surface=_fork_origin(conn, source),
         origin_conn=conn,
         # The source's own mode: a copy, not a raise.
         caller=ModeCaller.internal("fork-keeps-mode"),
@@ -128,6 +134,25 @@ async def session_fork_handler(
     return SessionForkResult(
         sessionId=fork.id, fromSessionId=source.id, atTurnId=at_turn, historyLen=len(kept)
     )
+
+
+def _fork_origin(conn: Any, source: Any) -> str | None:
+    """Review #2: a fork never inherits a core-owned origin (``jarvis``,
+    ``jarvis-task``, ``scheduler``, ``gateway:*``, ...): that origin is what gives a
+    session Jarvis's browser profile or a routine's.  Such a fork is the
+    caller's own session (``origin_surface_for``); any other origin is kept."""
+    from snowpea_core.server.session_handlers import (
+        RESERVED_ORIGIN_PREFIXES,
+        RESERVED_ORIGIN_SURFACES,
+        origin_surface_for,
+    )
+
+    origin = getattr(source, "origin_surface", None)
+    reserved = origin in RESERVED_ORIGIN_SURFACES or str(origin or "").startswith(
+        RESERVED_ORIGIN_PREFIXES)
+    if not reserved:
+        return origin
+    return origin_surface_for(conn, None) if conn is not None else None
 
 
 def register_fork_handlers(dispatcher: RpcDispatcher) -> RpcDispatcher:

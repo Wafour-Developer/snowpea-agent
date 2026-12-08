@@ -54,6 +54,20 @@ TABLE: dict[str, tuple[str, str, str, str]] = {
     "jarvis.onboarding.restart": (P, P, R, R),
     "jarvis.onboarding.set": (P, P, R, R),
     "jarvis.project.expose": (P, P, R, R),  # M90 §5: a person's, a remote login too
+    "jarvis.browser.status": (P, P, R, R),  # M90 §7.2: a remote login reads and stops it
+    "jarvis.browser.start": (P, R, R, R),  # it runs an executable: a local person only
+    "jarvis.browser.stop": (P, P, R, R),
+    "jarvis.browser.clearProfile": (P, R, R, R),  # logs every site out: local person only
+    # M90 §9.6 (V3): people read; a remote login adds and revokes only with reauth
+    # (this one sends none: refused by the handler), never replaces; updates narrow.
+    "jarvis.vault.list": (P, P, R, R),
+    "jarvis.vault.add": (P, R, R, R),
+    "jarvis.vault.replace": (P, R, R, R),
+    "jarvis.vault.update": (P, P, R, R),
+    "jarvis.vault.revoke": (P, R, R, R),
+    "jarvis.vault.uses": (P, P, R, R),
+    # fillStep from a remote login needs reauth (none sent here): the handler refuses.
+    "jarvis.vault.fillStep": (P, R, R, R),
     "jarvis.delegation.list": (P, P, R, R),
     "jarvis.delegation.set": (P, R, R, R),  # security review 8, H8-2 (was P for remote)
     "jarvis.delegation.revoke": (P, P, P, P),  # an unknown id: not_found for anyone
@@ -173,6 +187,15 @@ async def _params(daemon: Daemon, ide: RpcClient, tmp_path: Path) -> dict[str, d
         "jarvis.project.expose": {"root": str(project), "exposed": True},
         "jarvis.escalations.list": {}, "jarvis.escalations.dismiss": {"all": True},
         "jarvis.ledger": {}, "jarvis.delegation.list": {}, "jarvis.proposal.list": {},
+        "jarvis.browser.status": {}, "jarvis.browser.start": {}, "jarvis.browser.stop": {},
+        "jarvis.browser.clearProfile": {},
+        "jarvis.vault.list": {},
+        "jarvis.vault.add": {"origins": ["https://example.test"], "username": "u",
+                             "password": "not-a-real-password-1"},
+        "jarvis.vault.replace": {"id": "nope", "password": "x"},
+        "jarvis.vault.update": {"id": "nope"}, "jarvis.vault.revoke": {"id": "nope"},
+        "jarvis.vault.uses": {"id": "nope"},
+        "jarvis.vault.fillStep": {"stepId": "hs-nope", "password": "x"},
         "jarvis.onboarding.get": {}, "jarvis.onboarding.restart": {},
         "jarvis.onboarding.set": {"step": "notify", "state": "later"},
         "jarvis.delegation.set": {"scope": "session", "target": sid, "level": "staged",

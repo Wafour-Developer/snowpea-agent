@@ -446,6 +446,16 @@ class WizardState:
             existing.update({k: v for k, v in block.items() if v})
             if existing:
                 settings.search.credentials[pid] = existing
+        # M90 §7.8.6: who chose the provider, so a later migration can tell a
+        # person's choice from the wizard's default.  Unchanged keeps the record
+        # (an older wizard's stored value counts as the wizard's).
+        before = settings.browser.provider
+        if self.browser_provider != before:
+            settings.browser.providerChosenBy = (
+                "setup" if self.browser_provider == catalog.DEFAULT_BROWSER_PROVIDER else "person"
+            )
+        elif settings.browser.providerChosenBy is None:
+            settings.browser.providerChosenBy = "setup"
         settings.browser.provider = self.browser_provider
         for pid, block in self.browser_credentials.items():
             existing = dict(settings.browser.credentials.get(pid) or {})

@@ -643,7 +643,41 @@ def prepare_prompt(
         typed, model_text, removed = secret_scrub.scrub_prompt(typed, model_text)
         if removed:
             secret_scrub.record(core, removed)
+    typed, model_text = _vault_capture(core, session, typed, model_text)
     return PreparedPrompt(text=typed, model_text=model_text, refs=refs)
+
+
+def _vault_capture(core: Any, session: Any, typed: str, model_text: str) -> tuple[str, str]:
+    """M90 §9.6.3 (b): a login typed into Jarvis's chat (or a Jarvis task's) is taken
+    out before the model or the transcript sees it (``jarvis.vault_capture``)."""
+    if core is None or not typed:
+        return typed, model_text
+    from snowpea_core import browser_agents
+    from snowpea_core.jarvis import vault_capture
+
+    try:
+        mine = getattr(session, "role", None) == "jarvis" or browser_agents.jarvis_worker(
+            core, session) or getattr(session, "origin_surface", None) == "jarvis"
+    except Exception:  # noqa: BLE001 - unknown: treat as Jarvis's (capture is harmless)
+        mine = True
+    if not mine or not vault_capture.enabled(core):
+        return typed, model_text
+    found = vault_capture.scan(typed)
+    if not found:
+        return typed, model_text
+    try:
+        caught = vault_capture.capture(core, typed, surface="app",
+                                       session_id=getattr(session, "id", None))
+        note = caught.model_note or ""
+    except Exception:  # noqa: BLE001 - fail closed: the values are removed anyway
+        note = "[login details were removed from this message and not saved]"
+    clean = vault_capture.redact(typed, found)
+    model = vault_capture.redact_like(model_text, typed, found)
+    return clean, f"{model}\n\n{note}"
+
+
+#: The same capture for words that do not pass :func:`prepare_prompt` (a steer).
+capture_logins = _vault_capture
 
 
 __all__ = [

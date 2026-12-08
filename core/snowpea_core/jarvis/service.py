@@ -226,6 +226,8 @@ class JarvisService:
         #: M90 §3: the proposal desk (jarvis/proposals.py), made on first use.
         self.proposals: Any = None
         self.hooks.tools.append(_onboarding_tools)
+        #: M90 §9.6 (WP25): credential_list / _request / _confirm / _report_leak.
+        self.hooks.tools.append(_vault_tools)
         #: M90 §2: the setup steps (jarvis/onboarding.py), made on first use.
         self.onboarding: Any = None
         self.projects = ProjectBook(core, self.home / "projects.json")
@@ -1890,6 +1892,13 @@ def _proposal_tools(service: JarvisService) -> list[Any]:
     from snowpea_core.jarvis import proposal_tools
 
     return proposal_tools.factory(service)
+
+
+def _vault_tools(service: JarvisService) -> list[Any]:
+    """The vault tools (M90 §9.6.8): handles only, never a value."""
+    from snowpea_core.jarvis import vault_tools
+
+    return vault_tools.factory(service)
 
 
 def _onboarding_tools(service: JarvisService) -> list[Any]:

@@ -19,6 +19,28 @@ class BrowserNotInstalled(RuntimeError):
     hint = "uv run playwright install chromium"
 
 
+class ActionRefused(RuntimeError):
+    """The action policy refused a page action before it ran (M90 §7.4, §7.6):
+    a payment, a send the person declined, a control that changed meanwhile.
+
+    ``code`` and ``meta`` go into the tool result's ``meta``."""
+
+    def __init__(self, message: str, *, code: str = "action_refused",
+                 meta: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.meta = dict(meta or {})
+
+
+class LoginHandoffNeeded(ActionRefused):
+    """Typing into a password or one-time-code field (the browser's B2 refusal):
+    ``meta.loginWall {origin, tabId, kind}`` names the wall."""
+
+    def __init__(self, message: str, *, origin: str, kind: str) -> None:
+        super().__init__(message, code="login_handoff_needed",
+                         meta={"loginWall": {"origin": origin, "tabId": None, "kind": kind}})
+
+
 @dataclass(frozen=True)
 class BrowserProviderMeta:
     """Catalog entry for the setup screen and ``browser_*`` tool errors."""
@@ -54,6 +76,9 @@ class PageState:
     console: tuple[str, ...] = ()
     image: bytes | None = field(default=None, repr=False)
     image_mime: str = "image/png"
+    #: M90 §9.1 (3): a visible password or one-time-code field on the page, as
+    #: ``{origin, tabId, kind}`` (the browser host's ``meta.loginWall``).
+    login_wall: dict[str, Any] | None = None
 
     def render(self) -> str:
         head = f"{self.title}\n{self.url}".strip()
@@ -98,6 +123,8 @@ class BrowserProvider(Protocol):
 
 
 __all__ = [
+    "ActionRefused",
+    "LoginHandoffNeeded",
     "CONSOLE_BUFFER",
     "CONSOLE_LINE_CHARS",
     "BrowserNotInstalled",
