@@ -167,6 +167,12 @@ def _merged(kept: list[dict[str, Any]], added: list[dict[str, Any]]) -> list[dic
     return out[-MAX_GRANTS:]
 
 
+#: ``job.runs`` error of a run cut off when the daemon stopped (field fix 2026-12-08).
+INTERRUPTED = (
+    "interrupted: snowpea stopped while this run was in progress (an update, a restart "
+    "or a crash), so it did not finish; it was not run again"
+)
+
 #: Consecutive failed runs after which a repeating job pauses itself.
 PAUSE_AFTER_FAILURES = 3
 
@@ -258,6 +264,8 @@ class Scheduler:
         self._running: set[str] = set()
         #: Job id -> why its finishing run waited in vain (1.68.0).
         self._approval_reasons: dict[str, str] = {}
+        #: ``jobId@scheduledAt`` whose lost claim was already logged (one line each).
+        self._skip_logged: set[str] = set()
 
     # -- lifecycle -----------------------------------------------------
     @property
@@ -267,6 +275,10 @@ class Scheduler:
     async def start(self) -> None:
         """Refresh the lifecycle counter, catch up, then begin ticking."""
         await self.refresh_counter()
+        try:
+            await self.reconcile_interrupted()
+        except Exception:  # noqa: BLE001 - a bad row must not keep the scheduler down
+            log.exception("could not close the runs a previous daemon left unfinished")
         if not self.settings.enabled:
             log.info("scheduler is disabled in settings")
             return
@@ -486,7 +498,7 @@ class Scheduler:
     ) -> None:
         """Claim the occurrence and run the job, unless someone claimed it first."""
         if not await self.store.claim(job.id, scheduled_ts, trigger=trigger):
-            log.info("job %s occurrence %s already ran; skipping", job.id, iso(scheduled_ts))
+            await self._claim_lost(job, scheduled_ts, advance=advance)
             return
         if job.host_tools_from and not self._host_ready(job):
             # The browser stops its host when idle (addendum 11): hold the run
@@ -502,6 +514,92 @@ class Scheduler:
             log.info("job %s waits for host %s", job.id, job.host_tools_from)
             return
         await self._run_claimed(job, scheduled_ts, advance=advance, trigger=trigger)
+
+    async def _claim_lost(self, job: Job, scheduled_ts: datetime, *, advance: bool) -> None:
+        """The occurrence was claimed before: settle it so the schedule moves on.
+
+        Field report 2026-12-08: a daily job whose run was cut off by a core
+        update stayed ``running`` with its ``next_run`` on that occurrence, so
+        every tick lost the claim, logged "already ran; skipping" (460 times a
+        day) and the next day's run never came.
+        """
+        row = await self.store.run(job.id, scheduled_ts)
+        if row is not None and advance and job.id not in self._running:
+            unfinished = row.get("finished_at") is None and row.get("status") in (None, "running")
+            if unfinished:
+                # Nothing in this process runs it: a daemon that stopped mid-run.
+                await self._close_interrupted(job.id, scheduled_ts, row)
+                return
+            stale = job.next_run is not None and job.next_run <= scheduled_ts
+            if row.get("finished_at") is not None and stale:
+                # It ran, but the daemon stopped before its schedule moved on.
+                await self._advance(job, scheduled_ts, status=None)
+                return
+        key = f"{job.id}@{iso(scheduled_ts)}"
+        if key in self._skip_logged:
+            return
+        if len(self._skip_logged) >= 1000:
+            self._skip_logged.clear()
+        self._skip_logged.add(key)
+        log.info("job %s occurrence %s already ran; skipping", job.id, iso(scheduled_ts))
+
+    async def reconcile_interrupted(self) -> int:
+        """At start: close the runs a previous daemon left unfinished.
+
+        Runs happen inside the daemon (nothing is forked) and one daemon holds
+        a home, so an occurrence claimed but never finished died with the
+        process that ran it.  It is recorded as failed, not run again (it may
+        have done half its work), and its schedule moves on.
+        """
+        closed = 0
+        for row in await self.store.unfinished_runs():
+            scheduled = parse_iso(row.get("scheduled_ts"))
+            job_id = str(row.get("job_id") or "")
+            if scheduled is None or not job_id or job_id in self._running:
+                continue
+            await self._close_interrupted(job_id, scheduled, row)
+            closed += 1
+        for job in await self.store.list(include_cancelled=False):
+            if job.state == "running" and job.id not in self._running:
+                # Its run finished, but the daemon stopped before the state flipped back.
+                job.state = "scheduled"
+                await self.store.update(job)
+        return closed
+
+    async def _close_interrupted(
+        self, job_id: str, scheduled: datetime, row: dict[str, Any]
+    ) -> None:
+        """Record an orphaned run as failed and move its job's schedule on."""
+        await self.store.finish(job_id, scheduled, "error", error=INTERRUPTED)
+        job = await self.store.get(job_id)
+        if job is None:
+            return
+        # A firing whose schedule still points at it never reached _advance.
+        move_on = (
+            row.get("run_trigger") != "runNow"
+            and job.next_run is not None
+            and job.next_run <= scheduled
+        )
+        await self._advance(job, scheduled, status="error", advance=move_on)
+        fresh = await self.store.get(job_id) or job
+        upcoming = iso(fresh.next_run) if fresh.enabled and fresh.next_run else None
+        log.warning(
+            "job %s: its %s run was cut off when snowpea stopped; recorded as failed, next %s",
+            job_id, iso(scheduled), upcoming,
+        )
+        await self._emit(
+            job_id,
+            FINISH_KINDS["error"],
+            {"status": "error", "sessionId": row.get("session_id"), "text": INTERRUPTED,
+             "scheduledAt": iso(scheduled), "nextRunAt": upcoming},
+        )
+        name = job.title or job.id
+        text = f"Routine {name} did not finish its {iso(scheduled)} run: {INTERRUPTED}."
+        text += f" Next run: {upcoming}." if upcoming else ""
+        try:
+            await self.deliver(fresh, text)
+        except Exception:  # noqa: BLE001 - a notice must never break the scheduler
+            log.warning("could not tell anyone job %s was interrupted", job_id, exc_info=True)
 
     def _host_ready(self, job: Job) -> bool:
         from snowpea_core.tools.host_tools import HOST_TOOLS

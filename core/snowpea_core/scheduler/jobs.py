@@ -514,6 +514,28 @@ class JobStore:
             (status, job_id, iso(scheduled_ts)),
         )
 
+    async def run(self, job_id: str, scheduled_ts: datetime) -> dict[str, Any] | None:
+        """One occurrence's row, or ``None``."""
+        rows = await asyncio.to_thread(
+            self._query,
+            "SELECT * FROM job_runs WHERE job_id = ? AND scheduled_ts = ?",
+            (job_id, iso(scheduled_ts)),
+        )
+        return dict(rows[0]) if rows else None
+
+    async def unfinished_runs(self) -> Rows:
+        """Occurrences claimed to run (not held for a host) that never finished.
+
+        Runs happen inside the daemon, so at start every one of these belongs
+        to a daemon that stopped mid-run (an update, a crash, a restart).
+        """
+        rows = await asyncio.to_thread(
+            self._query,
+            "SELECT * FROM job_runs WHERE finished_at IS NULL"
+            " AND (status IS NULL OR status = 'running') ORDER BY scheduled_ts",
+        )
+        return [dict(row) for row in rows]
+
     async def held_run(self, job_id: str) -> dict[str, Any] | None:
         """The job's newest occurrence, when it is held or was missed (``job.list``)."""
         rows = await asyncio.to_thread(
