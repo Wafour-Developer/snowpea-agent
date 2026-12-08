@@ -863,7 +863,10 @@ async def test_session_create_gives_named_logins_asks_for_others_and_refuses_tai
         jarvis.tainted_turns = {"t3"}
         refused = await create(ctx, {"browser": True, "prompt": "log in",
                                      "credentials": ["work"]})
-        assert not refused.ok and "person's own request" in refused.error
+        # Refused by the vault's own check (P3), or, in a tree with the P4 taint
+        # gate, earlier by that gate (the same rule: no credential from a tainted turn).
+        assert not refused.ok and ("person's own request" in refused.error
+                                   or "untrusted content" in refused.error)
     finally:
         await started.stop()
 
