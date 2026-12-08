@@ -188,6 +188,8 @@ class MessengerBridge:
         #: Jarvis turn id -> (binding id, channel id, user id) of the bound
         #: person's message that started it; one unrestricted ask each.
         self._turns: OrderedDict[str, tuple[str, str, str]] = OrderedDict()
+        #: Every Jarvis turn the bound person started (never consumed, unlike _turns).
+        self._person_turns: OrderedDict[str, None] = OrderedDict()
         self.confirm_timeout_sec = CONFIRM_TIMEOUT_SEC
         #: ``(binding id, channel id, request id)`` of approvals a chat already
         #: shows with buttons, from before it was routed: not posted again.
@@ -583,6 +585,13 @@ class MessengerBridge:
         self._turns[turn_id] = (binding.id, message.channel_id, str(message.user_id))
         while len(self._turns) > TURNS_KEPT:
             self._turns.popitem(last=False)
+        self._person_turns[turn_id] = None
+        while len(self._person_turns) > TURNS_KEPT:
+            self._person_turns.popitem(last=False)
+
+    def person_turn(self, turn_id: str) -> bool:
+        """The bound person's own words started this Jarvis turn (M90 review #8)."""
+        return turn_id in self._person_turns
 
     async def unrestricted_for_turn(self, turn_id: str, ask: dict[str, Any]) -> Any:
         """``hooks.unrestricted``: the bound person allows unrestricted mode with one press.

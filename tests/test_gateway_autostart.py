@@ -151,7 +151,10 @@ async def test_only_the_configured_user_id_may_answer_an_approval(
 
         answered: list[tuple[str, str, str]] = []
 
-        async def record(request_id: str, decision: str, scope: str, *, by: str = "") -> None:
+        async def record(request_id: str, decision: str, scope: str, *, by: str = "",
+                         messenger: Any = None) -> None:
+            # M90 WP1 review #1: the bound person's allow carries the gateway's proof.
+            assert messenger is not None and messenger.request_id == request_id
             answered.append((request_id, decision, by))
 
         core.approvals.respond = record  # type: ignore[method-assign]

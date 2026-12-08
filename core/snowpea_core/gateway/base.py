@@ -54,6 +54,24 @@ class GatewayError(RuntimeError):
     """An adapter could not talk to its platform."""
 
 
+@dataclass(frozen=True)
+class MessengerProof:
+    """A gateway's word that the bound person of a binding pressed allow on one
+    request (M90 WP1 review #1).
+
+    The router issues it (``GatewayRouter.issue_proof``) only after checking
+    the binding's approver and that the request was shown in that chat; the
+    approval queue redeems it once (``GatewayRouter.redeem_proof``).  A
+    connectionless answer whose ``by`` merely says ``gateway:…`` without one
+    is nobody's: it may decline, never confirm a person-only request.
+    """
+
+    nonce: str
+    binding_id: str
+    user_id: str
+    request_id: str
+
+
 @dataclass
 class Button:
     """One inline button; ``data`` comes back as :attr:`InboundMessage.callback_data`."""
@@ -341,7 +359,10 @@ def parse_proposal_callback(data: str | None) -> tuple[str, str] | None:
     if len(parts) != 3 or parts[0] != PROPOSAL_CALLBACK_PREFIX or not parts[1]:
         return None
     op = parts[2]
-    if op in PROPOSAL_OPS or (op[:1] == "t" and op[1:].isdigit() and len(op) <= 4):
+    # ASCII digits only (``str.isdigit`` takes "²" and other digits ``int`` refuses).
+    row = op[1:]
+    if op in PROPOSAL_OPS or (op[:1] == "t" and 1 <= len(row) <= 3 and row.isascii()
+                              and row.isdigit()):
         return parts[1], op
     return None
 
@@ -377,6 +398,7 @@ __all__ = [
     "Button",
     "GatewayError",
     "InboundMessage",
+    "MessengerProof",
     "OnMessage",
     "PlatformAdapter",
     "SupportsButtonUpdate",

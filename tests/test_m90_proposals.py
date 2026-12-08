@@ -120,15 +120,22 @@ class Rig:
         self.core.jarvis.deliver_wake = tell
         return session
 
-    def turn(self, origin: str) -> Any:
+    def turn(self, origin: str, caller: str | None = None) -> Any:
+        """A Jarvis turn of ``origin``; a ``human`` one is a local person's by default."""
+        from snowpea_core.server.person_gate import CallerSnapshot
+
         jarvis = self.core.jarvis.session()
         turn = f"t-{origin}-{len(jarvis.turn_origins)}"
         jarvis.current_turn = turn
         jarvis.turn_origins[turn] = origin
+        kind = caller or ("person" if origin == "human" else None)
+        if kind is not None:
+            jarvis.turn_callers[turn] = CallerSnapshot(kind=kind)  # type: ignore[arg-type]
         return jarvis
 
-    async def tool(self, name: str, args: dict[str, Any], *, origin: str = "human") -> Any:
-        jarvis = self.turn(origin)
+    async def tool(self, name: str, args: dict[str, Any], *, origin: str = "human",
+                   caller: str | None = None, same_turn: bool = False) -> Any:
+        jarvis = self.core.jarvis.session() if same_turn else self.turn(origin, caller)
         ctx = ToolContext(session=jarvis, core=self.core, backend=None)  # type: ignore[arg-type]
         return await jarvis.session_tools[name].run(ctx, args)
 
@@ -210,7 +217,8 @@ async def _propose(rig: Rig, kind: str, target: str, *, human: bool = True,
                    note: str | None = None) -> Any:
     jarvis = rig.turn("human" if human else "system")
     return await proposals.desk_of(rig.service).propose(
-        jarvis, kind, {"target": target}, note=note, human=human)
+        jarvis, kind, {"target": target}, note=note,
+        person_turn=jarvis.current_turn if human else None)
 
 
 # -- the wire ----------------------------------------------------------------------------
@@ -503,12 +511,16 @@ async def test_a_local_only_kind_is_confirmed_at_this_machine_only(
     [request] = rig.pending()
     assert request.proposal is not None and request.proposal.localOnly is True
     queue = rig.core.approvals
-    for by, conn in (("web-s", _person("web", remote=True)),
-                     ("gateway:telegram:u1", None)):
-        with pytest.raises(RpcError) as caught:
-            await queue.respond(request.requestId, "allow", by=by, conn=conn)
-        assert caught.value.code == errors.JARVIS_PERSON_ONLY
-        assert caught.value.data["reason"] == "local_only"
+    with pytest.raises(RpcError) as caught:
+        await queue.respond(request.requestId, "allow", by="web-s",
+                            conn=_person("web", remote=True))
+    assert caught.value.code == errors.JARVIS_PERSON_ONLY
+    assert caught.value.data["reason"] == "local_only"
+    # A real messenger press (with the gateway's proof) is refused as local-only too:
+    # test_a_local_only_card_offers_no_confirm_in_a_chat.  A bare "gateway:" by is nobody.
+    with pytest.raises(RpcError) as caught:
+        await queue.respond(request.requestId, "allow", by="gateway:telegram:u1")
+    assert caught.value.code == errors.JARVIS_PERSON_ONLY
     assert applied == []
     await queue.respond(request.requestId, "allow", by="ide-s", conn=_person("ide"))
     await rig.settled(record.id, "confirmed")

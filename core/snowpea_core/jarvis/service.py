@@ -502,6 +502,14 @@ class JarvisService:
         self._tick_task = asyncio.ensure_future(self._tick_loop())
         await self._sync_briefing()
         await self._legacy_settings_notice()
+        # M90 review #9: proposals an earlier daemon stopped while applying are
+        # reconciled now (the desk does it when it is made).
+        from snowpea_core.jarvis import proposals as _proposals
+
+        try:
+            _proposals.desk_of(self)
+        except Exception:  # noqa: BLE001 - a bad proposals file never stops Jarvis
+            log.warning("could not open the proposals record", exc_info=True)
         log.info("Jarvis mode running (session %s, folder %s)", session.id, self.folder())
 
     async def _legacy_settings_notice(self) -> None:

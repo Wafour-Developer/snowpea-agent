@@ -1050,16 +1050,21 @@ async def test_a_messenger_person_may_confirm_while_allowed(tmp_path: Path) -> N
             await _wait(lambda: core.approvals.list(core.jarvis.session_id))
             return task, core.approvals.list(core.jarvis.session_id)[0].requestId
 
+        # M90 WP1 review #1: the gateway's proof of the bound person's press.
+        proof = object()
+        core.gateway.redeem_proof = lambda given, _rid, _by: given is proof
         core.settings.jarvis.messenger.allowGrants = False
         task, request_id = await propose()
         with pytest.raises(RpcError):
-            await core.approvals.respond(request_id, "allow", by="gateway:telegram:42")
+            await core.approvals.respond(request_id, "allow", by="gateway:telegram:42",
+                                         messenger=proof)
         await core.approvals.respond(request_id, "deny", by="gateway:telegram:42")
         assert (await asyncio.wait_for(task, 5)).meta["granted"] is False
 
         core.settings.jarvis.messenger.allowGrants = True
         task, request_id = await propose()
-        await core.approvals.respond(request_id, "allow", by="gateway:telegram:42")
+        await core.approvals.respond(request_id, "allow", by="gateway:telegram:42",
+                                     messenger=proof)
         result = await asyncio.wait_for(task, 5)
         assert result.meta["granted"] is True
         assert core.jarvis.engine.list_grants()[0].grantedBy == "telegram"

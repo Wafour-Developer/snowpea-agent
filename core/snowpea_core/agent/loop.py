@@ -2103,6 +2103,12 @@ async def _flush_notices(session: Session, core: Core | None = None) -> int:
         return 0
     lines = _bounded_notice_lines(session.pending_notices)
     session.pending_notices.clear()
+    noticed = getattr(session, "noticed_turns", None)
+    if noticed is not None and session.current_turn:
+        # M90 review #8: this turn now carries words no person wrote.
+        noticed.add(session.current_turn)
+        while len(noticed) > 256:
+            noticed.pop()
     store = getattr(core, "store", None)
     if store is not None:
         from snowpea_core.session import notices as session_notices

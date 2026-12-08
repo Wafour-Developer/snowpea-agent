@@ -533,6 +533,12 @@ class _Pending:
     #: when the asker is waited for without one): a deny that arrives after it
     #: is the asking client's own card timing out, not a person's "no".
     clock_sec: float = 0.0
+    #: M90 WP1 review #7: the absolute loop time after which no answer is
+    #: taken (``None``: waited for without a limit), fixed before the request
+    #: is published, and the asker's withdrawal signal.  ``respond`` checks
+    #: both in the step that accepts an answer.
+    deadline: float | None = None
+    cancel_event: asyncio.Event | None = None
 
 
 
@@ -1090,9 +1096,15 @@ class ApprovalQueue:
             host=getattr(session, "host_tools_from", None),
             owner=getattr(session, "owned_by", None),
             clock_sec=float(timeout if timeout else self.timeout_sec),
+            cancel_event=cancel_event,
         )
-        self._pending[request.requestId] = entry
         asked_at = asyncio.get_running_loop().time()
+        if not no_limit:
+            # Fixed now, before the request is published: a slow delivery never
+            # stretches the time an answer is taken (review #7).
+            entry.deadline = asked_at + float(timeout) + (
+                GRACE_SECONDS if origin is not None else 0.0)
+        self._pending[request.requestId] = entry
         if announce_status:
             await self._announce_status(session.id, "awaiting_approval", entry.host)
         if origin is not None:
@@ -1108,7 +1120,8 @@ class ApprovalQueue:
         # 0.2.91: the conversation's record says what was asked and where (after
         # the observers, so Jarvis's routing is not held up by the store write).
         await self._record(session.id, event_builders.approval_asked(request, origin, tags))
-        outer =float(timeout) + (GRACE_SECONDS if entry.task is not None else 0.0)
+        outer = (max(0.0, entry.deadline - asyncio.get_running_loop().time())
+                 if entry.deadline is not None else float(timeout))
         try:
             decision = await self._await_decision(entry, outer, cancel_event)
         except RpcError as exc:  # pragma: no cover - transport failure
@@ -1416,6 +1429,25 @@ class ApprovalQueue:
                       exc_info=True)
 
     # -- the answer ----------------------------------------------------
+    @staticmethod
+    def _refuse_if_closed(entry: _Pending) -> None:
+        """Close ``entry`` and refuse the answer when it was withdrawn or its
+        deadline passed (M90 WP1 review #7).  Synchronous: the check and the
+        close are one step, so no answer slips in between."""
+        if entry.cancel_event is not None and entry.cancel_event.is_set():
+            if not entry.future.done():
+                entry.future.set_result(
+                    Decision("deny", "once", "interrupted", errors.APPROVAL_DENIED))
+            raise RpcError(errors.NOT_FOUND,
+                           f"approval {entry.request.requestId} was withdrawn")
+        if entry.deadline is not None and \
+                asyncio.get_running_loop().time() >= entry.deadline:
+            if not entry.future.done():
+                entry.future.set_result(
+                    Decision("deny", "once", "timeout", errors.APPROVAL_TIMEOUT))
+            raise RpcError(errors.APPROVAL_TIMEOUT,
+                           f"approval {entry.request.requestId} expired")
+
     async def respond(
         self,
         request_id: str,
@@ -1430,6 +1462,7 @@ class ApprovalQueue:
         person_confirm: str | None = None,
         choices: list[int] | None = None,
         action: str | None = None,
+        messenger: Any = None,
     ) -> Decision | None:
         """Resolve a pending request (``approval.respond``).
 
@@ -1440,11 +1473,22 @@ class ApprovalQueue:
         proposal (:func:`_remote_grant_answer`); ignored otherwise, never kept.
         ``choices`` / ``action`` (M90): a proposal card's picked rows and pressed
         action, checked against the card (:func:`proposal_answer`).
+        ``messenger``: with no connection, the gateway's
+        :class:`~snowpea_core.gateway.base.MessengerProof` that the bound person
+        pressed allow; without one a ``by`` of ``gateway:…`` is nobody's.
+        An answer after the request's deadline or its withdrawal is refused, and
+        the request closes in the same step (review #7).
         """
         entry = self._pending.get(request_id)
         if entry is None:
             raise RpcError(errors.NOT_FOUND, f"no pending approval {request_id}")
+        self._refuse_if_closed(entry)
         choices, action = proposal_answer(entry.request, decision, choices, action)
+        messenger_ok = False
+        if conn is None and str(by).startswith("gateway:") and decision == "allow":
+            gateway = getattr(self.core, "gateway", None) if self.core is not None else None
+            redeem = getattr(gateway, "redeem_proof", None)
+            messenger_ok = bool(callable(redeem) and redeem(messenger, request_id, str(by)))
         if conn is not None:
             # A browser or connector answers its own sessions' requests; another
             # session's only for its person; a person-only one never (review 3).
@@ -1485,10 +1529,13 @@ class ApprovalQueue:
                 person_confirm=person_confirm,
                 session=self._lookup()(entry.request.sessionId) if self._lookup() else None,
                 owner=(entry.owner, entry.host), lookup=self._lookup(),
-                asker=conn is not None and conn is entry.origin_conn)
+                asker=conn is not None and conn is entry.origin_conn,
+                messenger_ok=messenger_ok)
             grant_expires = None
         if entry.future.done():
             return None
+        # Again, after the awaits above: nothing yields from here to set_result.
+        self._refuse_if_closed(entry)
         line_ok = conn is not None and not str(by).startswith("jarvis") \
             and _remembering_person(conn, actor)
         # A person-only answer applies once, except a person's own allow of a
@@ -1754,16 +1801,16 @@ def _refusal_reason(exc: RpcError) -> str:
 def _person_answer(
     request: ApprovalRequest, conn: Any, by: str, settings: Any, decision: str, *,
     actor: str | None = None, person_confirm: str | None = None, session: Any = None,
-    owner: Any = None, lookup: Any = None, asker: bool = False,
+    owner: Any = None, lookup: Any = None, asker: bool = False, messenger_ok: bool = False,
 ) -> Any:
     """The person answering a ``personOnly`` request; refuses anyone else.
 
     ``None`` for an ordinary request or a decline.  A person is a human client connection
     (:func:`~snowpea_core.jarvis.delegation.require_person`), or the bound
     person of a messenger chat (the gateway answers as ``gateway:<platform>:<user>``
-    only after checking the approver) while ``jarvis.messenger.allowGrants``
-    is on, or (1.61.0) a local browser 0.4.0+ answering with ``actor: "person"``
-    and ``personConfirm: "window"`` for its own session
+    with a redeemed proof, ``messenger_ok``, M90 WP1 review #1) while
+    ``jarvis.messenger.allowGrants`` is on, or (1.61.0) a local browser 0.4.0+
+    answering with ``actor: "person"`` and ``personConfirm: "window"`` for its own session
     (:func:`~snowpea_core.server.settings_gate.browser_person_refusal`;
     ``asker``: the core asked this very connection).  Jarvis, the engine and
     in-process callers are refused.
@@ -1792,7 +1839,8 @@ def _person_answer(
         return Caller.from_connection(conn)
     if conn is not None:
         caller = Caller.from_connection(conn)
-    elif str(by).startswith("gateway:"):
+    elif str(by).startswith("gateway:") and messenger_ok:
+        # Only with the gateway's proof (review #1): ``by`` itself is audit text.
         caller = Caller.messenger(str(by).split(":")[1] or "messenger", bound_person=True)
     else:
         caller = Caller(kind="jarvis" if str(by).startswith("jarvis") else "system")
@@ -1870,15 +1918,22 @@ def proposal_answer(
                            f"action {action!r} is answered with decision {want!r}")
         if action in ("confirm", "decline"):
             action = None
+    elif allowed and "confirm" not in {item.id for item in proposal.actions}:
+        # Review #11: a bare allow means "confirm"; a card without that button
+        # (only open_window / open_remote, say) must be answered with its action.
+        raise RpcError(errors.INVALID_PARAMS,
+                       "this proposal has no plain confirm; answer with one of its actions: "
+                       + ", ".join(item.id for item in proposal.actions if item.personOnly))
     options = proposal.options or []
     if choices is not None:
         if not options:
             raise RpcError(errors.INVALID_PARAMS, "this proposal has nothing to pick")
         if not allowed:
             raise RpcError(errors.INVALID_PARAMS, "choices go with decision 'allow'")
-        if len(set(choices)) != len(choices) or any(
-                not isinstance(i, int) or isinstance(i, bool) or not 0 <= i < len(options)
-                for i in choices):
+        # Review #12: types first (a bool or an unhashable value never reaches set()).
+        if not isinstance(choices, list) or any(
+                type(i) is not int or not 0 <= i < len(options) for i in choices) \
+                or len(set(choices)) != len(choices):
             raise RpcError(errors.INVALID_PARAMS,
                            f"choices are distinct rows 0-{len(options) - 1}")
     elif allowed and options:

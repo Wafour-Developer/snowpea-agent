@@ -106,12 +106,35 @@ async def _apply_notify(service: JarvisService, change: dict[str, Any],
     if not picked:
         return "nothing picked; nothing changed"
     settings = service.core.settings
-    for key, value in picked:
-        section, name = key.split(".")
-        setattr(getattr(settings.jarvis, section), name, value)
-    await service._save_settings()
+    before = {key: _switch_value(settings, key) for key, _value in picked}
+
+    def put(values: dict[str, bool]) -> None:
+        for key, value in values.items():
+            section, name = key.split(".")
+            setattr(getattr(settings.jarvis, section), name, value)
+
+    # Review #9: written to settings.json before anyone acts on the new values.
+    # Nothing yields between setting them and the (synchronous) save, so no
+    # other task sees them unsaved; a failed save puts the old values back.
+    put(dict(picked))
+    try:
+        await service._save_settings()
+    except BaseException:
+        put(before)
+        raise
     await service._announce_settings()
     return ", ".join(f"jarvis.{key}={'on' if value else 'off'}" for key, value in picked)
+
+
+def _notify_in_place(service: JarvisService, change: dict[str, Any],
+                     choices: list[int] | None) -> bool:
+    """At start: every confirmed switch already has its confirmed value (review #9)."""
+    items = [(key, bool(value)) for key, value in (change.get("set") or {}).items()
+             if key in NOTIFY_SWITCHES]
+    picked = [items[i] for i in (choices if choices is not None else range(len(items)))
+              if 0 <= i < len(items)]
+    settings = service.core.settings
+    return bool(picked) and all(_switch_value(settings, key) == value for key, value in picked)
 
 
 NOTIFY_KIND = proposals.register(ProposalKindSpec(
@@ -119,10 +142,43 @@ NOTIFY_KIND = proposals.register(ProposalKindSpec(
     prepare=_prepare_notify,
     render=_render_notify,
     apply=_apply_notify,
+    reconcile=_notify_in_place,
 ))
 
 
 # -- the tools ------------------------------------------------------------------------
+
+
+#: Caller kinds that are a person (``person_gate.connection_kind``).
+_PERSON_KINDS = frozenset({"person", "remote_login"})
+
+
+def person_request(ctx: ToolContext) -> str | None:
+    """The id of the Jarvis turn running now when it is verifiably the person's
+    own request (review #8); ``None`` otherwise.
+
+    The turn's origin label alone is not enough (a browser host's prompt may
+    carry ``human``).  It must also have a recorded person behind it: the
+    caller snapshot of a person's connection (an app, the TUI, the local or
+    remote web page), or a messenger turn the bridge saw the bound person
+    start.  A turn that background notices joined (a wake's text, a worker's
+    report) is not the person's alone, so it gets no exemption either.
+    """
+    session = ctx.session
+    if not jt.human_turn(session):
+        return None
+    turn = getattr(session, "current_turn", None)
+    if not turn or turn in (getattr(session, "noticed_turns", None) or ()):
+        return None
+    who = jt.cause(ctx)
+    if getattr(who, "kind", None) in _PERSON_KINDS:
+        return str(turn)
+    if getattr(who, "kind", None) == "none":
+        bridge = getattr(getattr(ctx.core, "gateway", None), "jarvis", None)
+        person_turn = getattr(bridge, "person_turn", None)
+        if callable(person_turn) and person_turn(str(turn)):
+            return str(turn)
+    return None
 
 
 async def _propose(ctx: ToolContext, kind: str, args: dict[str, Any]) -> ToolResult:
@@ -133,7 +189,7 @@ async def _propose(ctx: ToolContext, kind: str, args: dict[str, Any]) -> ToolRes
     desk = proposals.desk_of(service)
     try:
         record = await desk.propose(
-            ctx.session, kind, args, note=note, human=jt.human_turn(ctx.session),
+            ctx.session, kind, args, note=note, person_turn=person_request(ctx),
             locale=i18n.current_locale())
     except ProposalRefused as exc:
         raise jt.Refused(str(exc)) from exc

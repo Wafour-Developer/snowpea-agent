@@ -16,7 +16,14 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    field_validator,
+    model_serializer,
+)
 
 from snowpea_core import __version__ as _core_version
 from snowpea_core.server.errors import DETAIL_REASONS, ERROR_CODES, PERSON_ONLY_KINDS
@@ -3089,7 +3096,7 @@ class ApprovalRespondParams(Payload):
             "the proposal's expiry when sooner)."
         ),
     )
-    choices: list[int] | None = Field(
+    choices: list[StrictInt] | None = Field(
         default=None,
         description=(
             "M90 (jarvisProposals), a proposal with a picker, decision 'allow': the rows to "

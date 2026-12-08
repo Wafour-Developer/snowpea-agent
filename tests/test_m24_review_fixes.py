@@ -120,6 +120,22 @@ async def test_a_relocated_secret_is_refused_with_a_person_present(tmp_path: Pat
 BLOCKED_LINE = {"command": "rm -rf ~"}
 
 
+def _messenger(queue: Any, by: str) -> Any:
+    """For a ``gateway:`` answer, the proof the real gateway issues for the
+    bound person's press (M90 WP1 review #1); ``None`` for any other caller."""
+    if not by.startswith("gateway:"):
+        return None
+    from types import SimpleNamespace
+
+    proof = object()
+
+    def redeem(given: Any, _request_id: str, _by: str) -> bool:
+        return given is proof
+
+    queue.core = SimpleNamespace(gateway=SimpleNamespace(redeem_proof=redeem))
+    return proof
+
+
 @pytest.mark.parametrize(("by", "conn", "reason"), [
     ("gateway:telegram:42", None, "messenger_blocked"),
     ("web", Conn("web", "w-1", remote=True), "remote_blocked"),
@@ -135,7 +151,8 @@ async def test_a_messenger_or_remote_login_never_allows_a_blocked_call(
     pending = await _pending(queue)
     assert pending.blocked is not None
     with pytest.raises(RpcError) as caught:
-        await queue.respond(pending.requestId, "allow", by=by, conn=conn)
+        await queue.respond(pending.requestId, "allow", by=by, conn=conn,
+                            messenger=_messenger(queue, by))
     assert caught.value.code == errors.JARVIS_PERSON_ONLY
     assert caught.value.data["reason"] == reason
     assert "at this machine" in caught.value.message
@@ -159,7 +176,8 @@ async def test_the_same_callers_answer_an_ordinary_person_only_ask(
                                                person_only=True))
     pending = await _pending(queue)
     assert pending.personOnly and pending.blocked is None
-    applied = await queue.respond(pending.requestId, "allow", by=by, conn=conn)
+    applied = await queue.respond(pending.requestId, "allow", by=by, conn=conn,
+                                  messenger=_messenger(queue, by))
     assert applied is not None and applied.allowed
     assert (await task).allowed
 

@@ -27,6 +27,7 @@ import contextlib
 import json
 import logging
 import os
+import secrets
 import sqlite3
 import threading
 import time
@@ -47,6 +48,7 @@ from snowpea_core.gateway.base import (
     Button,
     GatewayError,
     InboundMessage,
+    MessengerProof,
     PlatformAdapter,
     parse_approval_callback,
     parse_proposal_callback,
@@ -599,6 +601,9 @@ class GatewayRouter:
         #: M90 G5: the picker rows toggled on a proposal card, per
         #: ``(binding, channel, requestId)``; dropped when the request resolves.
         self._proposal_picks: dict[tuple[str, str, str], set[int]] = {}
+        #: Proofs of a bound person's allow press, issued and not yet redeemed
+        #: (M90 WP1 review #1), by nonce.
+        self._proofs: dict[str, MessengerProof] = {}
         #: The chat each binding's approver last wrote from.
         self._last_chat: dict[str, str] = {}
         #: The private chat (DM) each binding's approver last wrote from: the
@@ -1152,8 +1157,10 @@ class GatewayRouter:
         if self.core is None:
             return
         by = f"gateway:{binding.platform}:{message.user_id}"
+        proof = self.issue_proof(binding, message, request_id) if decision == "allow" else None
         try:
-            await self.core.approvals.respond(request_id, decision, "once", by=by)
+            await self.core.approvals.respond(request_id, decision, "once", by=by,
+                                              messenger=proof)
         except RpcError as exc:
             log.info("approval %s from %s was not applied: %s", request_id, by, exc)
             if exc.code == errors.JARVIS_PERSON_ONLY:
@@ -1229,15 +1236,51 @@ class GatewayRouter:
         choices = sorted(picks) if decision == "allow" and options else None
         await ack(action or decision)
         by = f"gateway:{binding.platform}:{message.user_id}"
+        proof = self.issue_proof(binding, message, request_id) if decision == "allow" else None
         try:
             await self.core.approvals.respond(
-                request_id, decision, "once", by=by, choices=choices, action=action)
+                request_id, decision, "once", by=by, choices=choices, action=action,
+                messenger=proof)
         except RpcError as exc:
             log.info("proposal %s from %s was not applied: %s", request_id, by, exc)
             if exc.code in (errors.JARVIS_PERSON_ONLY, errors.INVALID_PARAMS):
                 await self.send(binding, message.channel_id, exc.message)
         except Exception as exc:  # noqa: BLE001 - already answered or gone
             log.info("proposal %s from %s was not applied: %s", request_id, by, exc)
+
+    def issue_proof(
+        self, binding: Binding, message: InboundMessage, request_id: str
+    ) -> MessengerProof | None:
+        """The gateway's word that ``binding``'s bound person pressed allow on
+        ``request_id`` in a chat it was shown in (M90 WP1 review #1); ``None``
+        for anyone else.  Redeemed once by the approval queue (:meth:`redeem_proof`).
+        """
+        if not binding.user_id or str(message.user_id) != str(binding.user_id):
+            return None
+        if not self._shown(binding, message.channel_id, request_id):
+            return None
+        proof = MessengerProof(nonce=secrets.token_hex(16), binding_id=binding.id,
+                               user_id=str(message.user_id), request_id=request_id)
+        self._proofs[proof.nonce] = proof
+        while len(self._proofs) > 256:
+            self._proofs.pop(next(iter(self._proofs)))
+        return proof
+
+    def redeem_proof(self, proof: Any, request_id: str, by: str) -> bool:
+        """True once for a proof this router issued for ``request_id``, whose
+        binding is still active with the same approver, and whose ``by`` names
+        that binding's platform and user."""
+        if not isinstance(proof, MessengerProof):
+            return False
+        issued = self._proofs.pop(proof.nonce, None)
+        if issued is None or issued != proof or proof.request_id != request_id:
+            return False
+        binding = self._bindings.get(proof.binding_id)
+        return bool(
+            binding is not None and binding.state == "active" and binding.user_id
+            and str(binding.user_id) == proof.user_id
+            and by == f"gateway:{binding.platform}:{proof.user_id}"
+        )
 
     def _shown(self, binding: Binding, channel_id: str, request_id: str) -> bool:
         """The approval was posted in this chat (its own session's, or shared to it)."""

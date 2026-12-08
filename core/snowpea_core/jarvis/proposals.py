@@ -150,6 +150,9 @@ class ProposalKindSpec:
     apply: Apply
     #: Called after every settle (later, declined, expired …) with the outcome.
     on_settled: Callable[[Any, Settled], Awaitable[None]] | None = None
+    #: ``reconcile(service, change, choices) -> bool``: at start, for a proposal
+    #: whose apply an earlier daemon never finished, is the change in place?
+    reconcile: Callable[[Any, dict[str, Any], list[int] | None], bool] | None = None
 
 
 #: Every kind the server knows, by name.
@@ -207,14 +210,21 @@ class ProposalBook:
     The file is read once; each change is appended (0600) and folded into the
     in-memory view (last line of an id wins).  A proposal still ``open`` in the
     file when the book is loaded was asked by an earlier daemon: its approval
-    is gone, so it is closed as ``cancelled`` at once.
+    is gone, so it is closed as ``cancelled`` at once — unless its last line
+    is an apply intent (:meth:`put_intent`, review #9): the person confirmed it
+    and the daemon stopped while applying, so it waits for
+    :meth:`ProposalDesk.reconcile` (:meth:`take_interrupted`).
     """
+
+    #: The key of an apply intent in a line (never part of the wire record).
+    INTENT = "_intent"
 
     def __init__(self, path: Path, *, now: Callable[[], datetime]) -> None:
         self.path = path
         self._now = now
         self._lock = threading.Lock()
         self._records: dict[str, JarvisProposal] = {}
+        self._intents: dict[str, dict[str, Any]] = {}
         self._loaded = False
 
     def _load(self) -> None:
@@ -232,21 +242,30 @@ class ProposalBook:
             if not line.strip():
                 continue
             try:
-                record = JarvisProposal.model_validate(json.loads(line))
+                raw = json.loads(line)
+                intent = raw.pop(self.INTENT, None) if isinstance(raw, dict) else None
+                record = JarvisProposal.model_validate(raw)
             except Exception:  # noqa: BLE001 - one bad line never hides the rest
                 log.debug("skipping an unreadable proposal line")
                 continue
             self._records.pop(record.id, None)
             self._records[record.id] = record
-        stale = [r for r in self._records.values() if r.state == "open"]
+            if isinstance(intent, dict) and record.state == "open":
+                self._intents[record.id] = intent
+            else:
+                self._intents.pop(record.id, None)
+        stale = [r for r in self._records.values()
+                 if r.state == "open" and r.id not in self._intents]
         for record in stale:
             self._write(record.model_copy(update={
                 "state": "cancelled", "by": "system", "at": iso(self._now()),
                 "requestId": None}))
 
-    def _write(self, record: JarvisProposal) -> None:
-        line = json.dumps(record.model_dump(mode="json", exclude_none=True),
-                          ensure_ascii=False, separators=(",", ":")) + "\n"
+    def _write(self, record: JarvisProposal, intent: dict[str, Any] | None = None) -> None:
+        data = record.model_dump(mode="json", exclude_none=True)
+        if intent is not None:
+            data[self.INTENT] = intent
+        line = json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n"
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with contextlib.suppress(OSError):
             os.chmod(self.path.parent, 0o700)
@@ -255,10 +274,29 @@ class ProposalBook:
             with contextlib.suppress(OSError, AttributeError):
                 os.fchmod(fd, 0o600)
             os.write(fd, line.encode("utf-8"))
+            if intent is not None:
+                os.fsync(fd)  # the intent must be on disk before anything is applied
         finally:
             os.close(fd)
         self._records.pop(record.id, None)
         self._records[record.id] = record
+        if intent is None:
+            self._intents.pop(record.id, None)
+        else:
+            self._intents[record.id] = intent
+
+    def put_intent(self, record: JarvisProposal, intent: dict[str, Any]) -> None:
+        """Record, durably, that ``record`` was confirmed and is being applied."""
+        with self._lock:
+            self._load()
+            self._write(record, intent)
+
+    def take_interrupted(self) -> list[tuple[JarvisProposal, dict[str, Any]]]:
+        """Proposals whose apply an earlier daemon never finished, with their intent."""
+        with self._lock:
+            self._load()
+            return [(self._records[pid], dict(intent))
+                    for pid, intent in self._intents.items() if pid in self._records]
 
     def put(self, record: JarvisProposal) -> JarvisProposal:
         with self._lock:
@@ -301,12 +339,32 @@ class ProposalBook:
 
 @dataclass
 class _Live:
-    """An open proposal's in-memory part: what a confirm applies, and its waiter."""
+    """An open proposal's in-memory part: what a confirm applies, and its waiter.
+
+    ``snapshot`` is the change as JSON text, taken once before the card is
+    rendered (review #3): every reader — the card, the request's args, apply,
+    ``live_change`` — gets its own fresh copy, so nothing anyone holds can
+    alter what a confirm applies.
+    """
 
     record: JarvisProposal
     draft: Draft
+    snapshot: str
     cancel: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[None] | None = None
+
+    def change(self) -> dict[str, Any]:
+        return json.loads(self.snapshot)  # type: ignore[no-any-return]
+
+
+def _freeze(change: Any) -> str:
+    """The change as canonical JSON text (insertion order kept: rows follow it)."""
+    if not isinstance(change, dict):
+        raise ProposalRefused("a proposal's change must be an object")
+    try:
+        return json.dumps(change, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ProposalRefused(f"a proposal's change must be plain JSON: {exc}") from exc
 
 
 class ProposalDesk:
@@ -317,6 +375,45 @@ class ProposalDesk:
         self.book = ProposalBook(Path(service.home) / FILE_NAME, now=self._now)
         self._live: dict[str, _Live] = {}
         self._lock = asyncio.Lock()
+        #: Turns that already used the person's-request exemption (review #8).
+        self._exempted: set[str] = set()
+        self.reconcile()
+
+    def reconcile(self) -> list[JarvisProposal]:
+        """Close proposals an earlier daemon stopped in the middle of applying
+        (review #9): ``confirmed`` when the kind can tell the change is in
+        place, ``failed`` otherwise.  Returns the records written."""
+        written: list[JarvisProposal] = []
+        for record, intent in self.book.take_interrupted():
+            spec = KINDS.get(record.kind)
+            check = getattr(spec, "reconcile", None) if spec is not None else None
+            applied: bool | None = None
+            if check is not None:
+                try:
+                    applied = bool(check(self.service, dict(intent.get("change") or {}),
+                                         intent.get("choices")))
+                except Exception:  # noqa: BLE001 - unknown is "not known to be applied"
+                    log.warning("could not reconcile proposal %s", record.id, exc_info=True)
+            state = "confirmed" if applied else "failed"
+            error = None if applied else (
+                "the daemon stopped while applying it; nothing is known to have changed"
+                if applied is False else
+                "the daemon stopped while applying it; check whether it took effect")
+            final = record.model_copy(update={
+                "state": state, "at": iso(self._now()), "requestId": None,
+                "choices": intent.get("choices") if applied else None,
+                "action": intent.get("action"), "error": error,
+                "by": record.by or intent.get("by") or "system"})
+            self.book.put(final)
+            with contextlib.suppress(Exception):
+                self.service.engine.ledger.append({
+                    "type": "proposal", "proposalId": final.id, "kind": final.kind,
+                    "target": final.target, "state": state, "by": final.by,
+                    "proactive": final.proactive, "reconciled": True,
+                    **({"error": error} if error else {}),
+                })
+            written.append(final)
+        return written
 
     def _now(self) -> datetime:
         return self.service.clock.now()
@@ -326,8 +423,9 @@ class ProposalDesk:
         return self.service.core.settings
 
     def live_change(self, proposal_id: str) -> dict[str, Any] | None:
+        """A detached copy of what an open proposal's confirm would apply."""
         live = self._live.get(proposal_id)
-        return dict(live.draft.change) if live is not None else None
+        return live.change() if live is not None else None
 
     # -- making one ----------------------------------------------------------
     async def propose(
@@ -337,23 +435,30 @@ class ProposalDesk:
         args: dict[str, Any],
         *,
         note: Any = None,
-        human: bool,
+        person_turn: str | None = None,
         locale: str | None = None,
     ) -> JarvisProposal:
         """Check, record and put a proposal to the person; returns it open.
 
-        ``human``: Jarvis's turn was started by the person's own message (the
-        proactive limits do not apply then).  Raises :class:`ProposalRefused`.
+        ``person_turn``: the id of a Jarvis turn verified as the person's own
+        request (:func:`snowpea_core.jarvis.proposal_tools.person_request`).
+        It exempts ONE proposal of that turn from the proactive limits (review
+        #8); every other proposal — a second one in that turn, or any made in
+        a wake — is proactive.  Raises :class:`ProposalRefused`.
         """
         spec = KINDS.get(kind)
         if spec is None:
             raise ProposalRefused(f"no proposal kind {kind!r}")
+        human = bool(person_turn) and person_turn not in self._exempted
         if not human and not bool(getattr(getattr(self._settings.jarvis, "proposals", None),
                                           "proactive", True)):
             raise ProposalRefused(
                 "the person turned proactive proposals off (jarvis.proposals.proactive); "
-                "propose only while handling their own request")
+                "propose only what the person asked for, once per request")
         draft = spec.prepare(self.service, dict(args or {}))
+        snapshot = _freeze(draft.change)
+        view = Draft(target=draft.target, change=json.loads(snapshot), actions=draft.actions,
+                     secure_link=draft.secure_link, local_only=draft.local_only)
         now = self._now()
         async with self._lock:
             open_now = self.book.open()
@@ -380,7 +485,7 @@ class ProposalDesk:
             proposal_id = f"pp-{uuid.uuid4().hex[:12]}"
             request_id = f"ap-{uuid.uuid4().hex[:12]}"
             lang = pick_locale(locale)
-            title = spec.render(draft.change, lang).title
+            title = spec.render(json.loads(snapshot), lang).title
             record = JarvisProposal(
                 id=proposal_id, kind=kind, target=draft.target,  # type: ignore[arg-type]
                 state="open", title=title, requestId=request_id,
@@ -388,9 +493,13 @@ class ProposalDesk:
                 proactive=not human,
             )
             self.book.put(record)
-            live = _Live(record=record, draft=draft)
+            live = _Live(record=record, draft=view, snapshot=snapshot)
             self._live[proposal_id] = live
-        shown = card(spec, record, draft, clip_note(note), lang)
+            if human and person_turn:
+                self._exempted.add(person_turn)
+                while len(self._exempted) > 256:
+                    self._exempted.pop()
+        shown = card(spec, record, view, clip_note(note), lang)
         live.task = asyncio.ensure_future(self._wait(live, spec, session, shown))
         # Let the card reach the queue (and every surface) before Jarvis hears back.
         for _ in range(20):
@@ -406,7 +515,7 @@ class ProposalDesk:
         record = live.record
         remaining = (parse_iso(record.expiresAt) or self._now()) - self._now()
         args = {"kind": record.kind, "proposalId": record.id, "target": record.target,
-                "change": live.draft.change}
+                "change": live.change()}
         try:
             decision = await self.service.core.approvals.request(
                 session,
@@ -436,8 +545,18 @@ class ProposalDesk:
         caller = getattr(decision, "person", None)
         by = _by(decision, caller)
         if decision.allowed and caller is not None:
+            # Durable intent first (review #9): a daemon that stops mid-apply
+            # leaves a record that the next start reconciles, not "cancelled".
             try:
-                summary = await spec.apply(self.service, dict(live.draft.change),
+                self.book.put_intent(live.record, {
+                    "change": live.change(), "choices": decision.choices,
+                    "action": decision.action, "by": by})
+            except OSError as exc:
+                await self._settle(live, spec, "failed", by=by,
+                                   error=f"could not record the confirmation: {exc}"[:300])
+                return
+            try:
+                summary = await spec.apply(self.service, live.change(),
                                            decision.choices, decision.action, caller)
             except Exception as exc:  # noqa: BLE001 - a failed apply is reported, not raised
                 log.warning("proposal %s could not be applied", live.record.id, exc_info=True)
@@ -490,7 +609,7 @@ class ProposalDesk:
             })
         if spec.on_settled is not None:
             try:
-                await spec.on_settled(self.service, Settled(record, live.draft.change, caller))
+                await spec.on_settled(self.service, Settled(record, live.change(), caller))
             except Exception:  # noqa: BLE001 - a kind's follow-up never breaks the settle
                 log.warning("proposal %s follow-up failed", record.id, exc_info=True)
         await self._announce(record)
