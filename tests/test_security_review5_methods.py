@@ -143,6 +143,8 @@ TABLE: dict[str, tuple[str, ...]] = {
         # M90 WP19: decision records (list, revoke, narrow, correct) from any person surface.
         "jarvis.decisions.list", "jarvis.decisions.revoke", "jarvis.decisions.update",
         "jarvis.decision.correct",
+        # M90 WP23: standing orders (list, revoke) from any person surface.
+        "jarvis.orders.list", "jarvis.orders.revoke",
         # 1.56.0: the per-session Jarvis switch (grants nothing by itself).
         "jarvis.session.set",
         # jarvis.briefing.set: a remote login only turns it off (review 8, H8-2).

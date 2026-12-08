@@ -79,6 +79,10 @@ TABLE: dict[str, tuple[str, str, str, str]] = {
     "jarvis.decisions.revoke": (P, P, R, R),
     "jarvis.decisions.update": (P, P, R, R),
     "jarvis.decision.correct": (P, P, R, R),
+    # M90 WP23: standing orders — people only (a remote login too: revoke takes
+    # authority away).
+    "jarvis.orders.list": (P, P, R, R),
+    "jarvis.orders.revoke": (P, P, R, R),
     "mcp.preset.list": (P, P, P, P),
     "mcp.preset.check": (P, P, R, R),
     "mcp.preset.apply": (P, R, R, R),
@@ -208,6 +212,7 @@ async def _params(daemon: Daemon, ide: RpcClient, tmp_path: Path) -> dict[str, d
         "jarvis.decisions.list": {}, "jarvis.decisions.revoke": {"id": "dr-nope"},
         "jarvis.decisions.update": {"id": "dr-nope"},
         "jarvis.decision.correct": {"ledgerId": "jl-nope", "text": "x"},
+        "jarvis.orders.list": {}, "jarvis.orders.revoke": {"id": "so-nope"},
         "mcp.preset.list": {}, "mcp.preset.check": {"id": "nope"},
         "mcp.preset.apply": {"id": "nope"}, "mcp.preset.remove": {"id": "nope"},
         "external.clis": {},

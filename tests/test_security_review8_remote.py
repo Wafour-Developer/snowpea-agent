@@ -218,6 +218,8 @@ JARVIS_ROWS: dict[str, str] = {
     # M90 WP19: decision records only take authority away (a remote login too).
     "jarvis.decisions.list": "yynnnnn", "jarvis.decisions.revoke": "yynnnnn",
     "jarvis.decisions.update": "yynnnnn", "jarvis.decision.correct": "yynnnnn",
+    # M90 WP23: standing orders — list and revoke only take authority away.
+    "jarvis.orders.list": "yynnnnn", "jarvis.orders.revoke": "yynnnnn",
 }
 #: The two M-1 rows (was yynyyy / yynyny).
 ACCOUNT_ROWS: dict[str, str] = {
