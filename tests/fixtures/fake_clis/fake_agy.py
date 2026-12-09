@@ -64,6 +64,8 @@ class Agy:
         self.turns = c.Turns(self.cfg)
         state = os.environ.get("FAKE_CLI_STATE_DIR")
         self.state_path = os.path.join(state, "agy-sessions.json") if state else None
+        if self.state_path is None and os.path.exists(_home_sessions_path()):
+            self.state_path = _home_sessions_path()
         self.sessions: dict[str, dict] = c.read_json(self.state_path, {}) if self.state_path else {}
         self.policy = os.environ.get("FAKE_AGY_POLICY", "asks")
         self.mode = c.arg_value("--mode") or "default"
@@ -294,6 +296,16 @@ class Agy:
 _EXIT_CMDS = frozenset({"exit", "quit", "/exit"})
 
 
+def _home_sessions_path() -> str:
+    """Conversations a terminal agy made (``agy-new-conversation``), in agy's data folder.
+
+    The ACP helper snowpea runs to list sessions gets a scrubbed environment
+    (no ``FAKE_CLI_STATE_DIR``) but keeps ``HOME``, so it finds them here.
+    """
+    return os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli",
+                        "fake-agy-sessions.json")
+
+
 def _presence_lock(conversation: str | None) -> object | None:
     state = os.environ.get("FAKE_CLI_STATE_DIR")
     if not state or not conversation or fcntl is None:
@@ -309,7 +321,25 @@ def interactive_terminal() -> int:
     """Interactive agy in a terminal pane (with or without ``--fake-terminal``)."""
     print("fake agy (interactive)", flush=True)
     conversation = c.arg_value("--conversation")
-    handle = _presence_lock(conversation)
+    held = None
+    if conversation is None and c.config()["scenario"] == "agy-new-conversation" \
+            and fcntl is not None:
+        # As the real agy does: a new TUI makes its own conversation (in this
+        # folder) and holds it, both in agy's own data folder; nobody learns
+        # its id without the hook.
+        path = _home_sessions_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        sessions = c.read_json(path, {})
+        made = c.new_id()
+        sessions[made] = {"sessionId": made, "cwd": os.getcwd(),
+                          "title": "made in the terminal", "updatedAt": c.iso_now(),
+                          "history": []}
+        c.write_json(path, sessions)
+        lock = os.path.join(os.path.dirname(path), "presence", f"{made}.lock")
+        os.makedirs(os.path.dirname(lock), exist_ok=True)
+        held = open(lock, "a+")
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+    handle = _presence_lock(conversation) or held
     try:
         for line in sys.stdin:
             text = line.rstrip("\n\r")
