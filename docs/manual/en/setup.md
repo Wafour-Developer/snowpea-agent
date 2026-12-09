@@ -606,6 +606,10 @@ Old tool output is shrunk before the request goes out, never in the stored trans
 |---|---|---|
 | `agent.pruneToolOutputs` | `true` | Tool results older than the last `agent.keepToolRounds` tool rounds are replaced, **in the outgoing request only**, by `[earlier shell output pruned — N chars; re-run the tool if you need it again]`; results inside the kept window longer than 2000 characters keep a head and a tail around `…[trimmed]…`. `skill_view` bodies are left to `skills.protectRecentViews`. Set it to `false` to send everything verbatim. |
 | `agent.keepToolRounds` | `6` | How many tool rounds reach the provider in full. |
+| `agent.images.maxKept` | `4` | Hosted models: full images kept in the session history (every kept image is sent again on every round). Older ones become a text stub. `0` keeps all. A self-hosted server keeps its own two-image cap. |
+| `agent.images.stubBatch` | `4` | Older images are stubbed only once there are more than `maxKept + stubBatch`, and then all at once, so the provider's cached prefix breaks once per batch rather than on every new screenshot. |
+| `agent.images.screenshotDetail` | `low` | OpenAI `detail` for screenshots a tool takes (`low`, `high`, `auto`). Sent to OpenAI and a ChatGPT sign-in only; `low` costs a fixed 85 tokens. `auto` sends nothing. |
+| `agent.images.maxEdge` | `1024` | Longest edge of a tool's screenshot sent to a hosted model. Images you attach and `view_image` keep their own size. |
 
 A resumed, exported or compacted session still has every byte the tools produced: the pruning is on the copy handed to the model. See [Tools and context budget](tools.md) for details on repeat guards, deferred tools, output pruning, child contexts, and context file caps.
 

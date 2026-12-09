@@ -580,6 +580,10 @@ snowpea tools list --json
 |---|---|---|
 | `agent.pruneToolOutputs` | `true` | 최근 `agent.keepToolRounds`번의 툴 라운드보다 오래된 결과는 **나가는 요청에서만** `[earlier shell output pruned — N chars; re-run the tool if you need it again]`로 바뀝니다. 남은 구간에서도 2000자를 넘는 결과는 `…[trimmed]…`를 사이에 두고 앞뒤만 남습니다. `skill_view` 본문은 `skills.protectRecentViews`가 맡습니다. `false`로 두면 전부 그대로 보냅니다. |
 | `agent.keepToolRounds` | `6` | 온전히 제공자에게 전달되는 툴 라운드 수. |
+| `agent.images.maxKept` | `4` | 호스팅 모델: 세션 기록에 원본 그대로 남기는 이미지 수(남은 이미지는 매 라운드 다시 전송됨). 오래된 것은 텍스트 표시로 바뀝니다. `0`이면 모두 남깁니다. 자체 서버는 기존의 2장 제한을 따릅니다. |
+| `agent.images.stubBatch` | `4` | 이미지가 `maxKept + stubBatch`장을 넘을 때만 오래된 것을 한꺼번에 텍스트로 바꿉니다. 새 스크린샷마다가 아니라 묶음마다 한 번만 캐시된 앞부분이 깨집니다. |
+| `agent.images.screenshotDetail` | `low` | 도구가 찍은 스크린샷의 OpenAI `detail`(`low`, `high`, `auto`). OpenAI와 ChatGPT 로그인에만 보냅니다. `low`는 85토큰 고정이고 `auto`면 보내지 않습니다. |
+| `agent.images.maxEdge` | `1024` | 호스팅 모델에 보내는 도구 스크린샷의 긴 변 길이. 직접 첨부한 이미지와 `view_image`는 원래 크기를 유지합니다. |
 
 이어 열거나 내보내거나 압축한 세션에는 툴이 만든 바이트가 모두 남아 있습니다. 잘라내기는 모델에게 건네는 사본에서만 일어납니다. 반복 방지, 지연 로딩 툴, 출력 정리, 자식 컨텍스트 및 컨텍스트 파일 상한에 대한 자세한 내용은 [툴과 컨텍스트 예산](tools.md)을 참고하세요.
 

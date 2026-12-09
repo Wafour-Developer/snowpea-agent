@@ -138,6 +138,47 @@ def _image_metas(result: ToolResult) -> list[dict[str, Any]]:
     return images
 
 
+def screenshot_policy(core: Any, session: Any) -> tuple[int | None, str | None]:
+    """``(max_edge, detail)`` for a screenshot a tool took (``agent.images``).
+
+    ``max_edge`` is ``None`` for a self-hosted server (its own image cap and
+    edge apply) and for an unknown provider.  ``detail`` is stored on the block
+    whatever the vendor — only OpenAI's wire sends it — and is ``None`` for
+    ``auto``.
+    """
+    from snowpea_core.session.compaction import image_settings
+
+    images = image_settings(core)
+    detail = None if images.screenshotDetail == "auto" else str(images.screenshotDetail)
+    vendor = getattr(session, "provider", None)
+    registry = getattr(core, "providers", None)
+    if not vendor or registry is None or registry.is_local_style(vendor):
+        return None, detail
+    return int(images.maxEdge), detail
+
+
+def _shrink_screenshot(attachment: Attachment, max_edge: int | None) -> Attachment:
+    """``attachment`` no longer than ``max_edge`` on its long side."""
+    if max_edge is None or not attachment.is_image:
+        return attachment
+    try:
+        data = attachment.read_bytes()
+    except OSError:
+        return attachment
+    shrunk, mime = downscale_image(data, attachment.mime, max_edge=max_edge)
+    if shrunk is data:
+        return attachment
+    return Attachment.from_bytes(attachment.name, shrunk, mime)
+
+
+def _mark_detail(blocks: list[dict[str, Any]], detail: str | None) -> None:
+    if not detail:
+        return
+    for block in blocks:
+        if block.get("type") == "image":
+            block["detail"] = detail
+
+
 def _mark_ephemeral(blocks: list[dict[str, Any]], flags: list[bool]) -> None:
     """Flag the image blocks a host marked ``ephemeral`` (1.37.0).
 
@@ -163,6 +204,7 @@ def flush_tool_image_messages(core: Any, session: Any, *, append: bool = True) -
     attachments: list[Attachment] = []
     ephemeral: list[bool] = []
     tabs: list[str | None] = []
+    shots: list[bool] = []
     segments: list[str] = []
     for source, result in pending:
         labels: list[str] = []
@@ -183,19 +225,29 @@ def flush_tool_image_messages(core: Any, session: Any, *, append: bool = True) -
             attachments.append(attachment)
             ephemeral.append(image_meta.get("ephemeral") is True)
             tabs.append(tab)
+            # ``view_image`` opens a file the model chose, with its own
+            # ``detail`` argument; everything else here is a tool's screenshot.
+            shots.append(source != "view_image")
             labels.append(path or name)
         if labels:
             segments.append(f"{source}: {', '.join(labels)}")
     pending.clear()
     if not attachments:
         return
+    max_edge, detail = screenshot_policy(core, session)
+    attachments = [
+        _shrink_screenshot(item, max_edge) if shot else item
+        for item, shot in zip(attachments, shots, strict=True)
+    ]
     label = f"(images from {'; '.join(segments)})"
     blocks = content_parts.history_blocks(label, attachments)
     _mark_ephemeral(blocks, ephemeral)
     attachment_blocks = [b for b in blocks if b.get("type") in ("image", "file")]
-    for block, tab_id in zip(attachment_blocks, tabs, strict=False):
+    for block, tab_id, shot in zip(attachment_blocks, tabs, shots, strict=False):
         if tab_id and block.get("type") == "image":
             block["snapshotTab"] = tab_id
+        if shot:
+            _mark_detail([block], detail)
     # A picture a tool showed rides as a user message for the provider, but it
     # is not the person's words: the summary's verbatim block, the note after
     # a compaction and the reply-language guess must not read it as theirs.
@@ -229,9 +281,17 @@ def append_tool_image_messages(
         labels.append(path or name)
     if not attachments:
         return
+    if source != "view_image":
+        # A screenshot a tool took.  ``view_image`` opens a file the model
+        # chose and has its own ``detail`` argument, so it keeps its edge.
+        max_edge, detail = screenshot_policy(core, session)
+        attachments = [_shrink_screenshot(item, max_edge) for item in attachments]
+    else:
+        detail = None
     label = ", ".join(labels)
     blocks = content_parts.history_blocks(f"(image from {source}: {label})", attachments)
     _mark_ephemeral(blocks, ephemeral)
+    _mark_detail(blocks, detail)
     # A picture a tool showed rides as a user message for the provider, but it
     # is not the person's words: the summary's verbatim block, the note after
     # a compaction and the reply-language guess must not read it as theirs.

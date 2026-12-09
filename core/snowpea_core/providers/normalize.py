@@ -110,6 +110,7 @@ def messages_to_openai(
     *,
     vision: bool = False,
     reasoning_field: str | None = None,
+    image_detail: bool = False,
 ) -> list[dict[str, Any]]:
     """``ChatMessage`` list to the ``messages`` array of ``/chat/completions``.
 
@@ -156,7 +157,12 @@ def messages_to_openai(
             continue
         if message.role == "user" and content.has_blocks(message.content):
             parts = content.parts_from_blocks(message.content)  # type: ignore[arg-type]
-            out.append({"role": "user", "content": content.to_openai(parts, vision=vision)})
+            out.append(
+                {
+                    "role": "user",
+                    "content": content.to_openai(parts, vision=vision, detail=image_detail),
+                }
+            )
             continue
         if message.role == "system" and out:
             # Only the first message may be a system one: Qwen's chat template
@@ -216,6 +222,9 @@ def build_openai_request(
                 vision if vision is not None else content.supports_vision(preset.id, model)
             ),
             reasoning_field=getattr(preset, "reasoning_replay", None),
+            # OpenAI's own API is the one that takes ``detail``; it rides the
+            # same flag as the cache key (both off behind a custom base_url).
+            image_detail=bool(getattr(preset, "supports_prompt_cache_key", False)),
         ),
         "max_tokens": max_tokens,
         "stream": True,

@@ -106,6 +106,9 @@ class ImagePart:
     #: What the vision model saw (``models.categories.vision``, 1.33.0); a
     #: text-only model reads it instead of the "cannot see images" note.
     description: str = ""
+    #: OpenAI's ``detail`` (``low``/``high``/``auto``) from the stored block, or
+    #: ``""``; sent only on a wire that takes it (``to_openai(detail=True)``).
+    detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -167,6 +170,11 @@ def parts_from_attachments(
 
 #: ``ChatMessage.content`` block types this module writes and reads back.
 BLOCK_TYPES = frozenset({"text", "image", "file"})
+
+#: The values OpenAI's ``image_url.detail`` / ``input_image.detail`` take.
+#: ``low`` is a fixed 85-token look at a 512 px copy; ``high``/``auto`` tile
+#: the image at roughly 1-1.5k tokens for a 1568 px screenshot.
+IMAGE_DETAILS = frozenset({"low", "high", "auto"})
 
 
 def history_blocks(text: str, attachments: Sequence[Attachment] = ()) -> list[dict[str, Any]]:
@@ -240,6 +248,8 @@ def parts_from_blocks(
         _append_media(parts, kind, name, mime, raw, text_limit)
         if block.get("description") and parts and isinstance(parts[-1], ImagePart):
             parts[-1] = replace(parts[-1], description=str(block["description"]))
+        if block.get("detail") in IMAGE_DETAILS and parts and isinstance(parts[-1], ImagePart):
+            parts[-1] = replace(parts[-1], detail=str(block["detail"]))
         if block.get("original"):
             # The same marker the live turn sent, so the replayed prefix matches.
             parts.append(TextPart(text=marker))
@@ -418,12 +428,18 @@ def data_uri(mime: str, payload: str) -> str:
     return f"data:{mime};base64,{payload}"
 
 
-def to_openai(parts: Sequence[ContentPart], *, vision: bool = True) -> str | list[dict[str, Any]]:
+def to_openai(
+    parts: Sequence[ContentPart], *, vision: bool = True, detail: bool = False
+) -> str | list[dict[str, Any]]:
     """Parts to a ``/chat/completions`` ``content`` value.
 
     Returns a plain string when the model has no vision, or when there is
     nothing but text to send — both keep the request byte-identical to what
     the text-only path produced before attachments existed.
+
+    ``detail``: the wire takes OpenAI's ``image_url.detail`` (OpenAI itself and
+    the ChatGPT backend); a part's own detail is then sent with it.  Other
+    servers never see the field.
     """
     if not vision or not has_media(parts):
         return to_text(parts)
@@ -435,7 +451,10 @@ def to_openai(parts: Sequence[ContentPart], *, vision: bool = True) -> str | lis
         elif isinstance(part, ImagePart):
             url = part.url or (data_uri(part.mime, part.base64) if part.base64 else None)
             if url:
-                out.append({"type": "image_url", "image_url": {"url": url}})
+                image_url: dict[str, Any] = {"url": url}
+                if detail and part.detail:
+                    image_url["detail"] = part.detail
+                out.append({"type": "image_url", "image_url": image_url})
         elif part.text is not None:
             out.append({"type": "text", "text": f"[file: {part.name}]\n{part.text}"})
         else:

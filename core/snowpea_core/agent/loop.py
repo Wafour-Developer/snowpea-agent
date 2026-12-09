@@ -3238,9 +3238,10 @@ async def _drive(
         specs = core.tools.specs(session)
         # Pictures that have been seen go to text in the history itself, so
         # this request continues the last one (R3, 1.37.0).
-        compaction.persist_image_stubs(
-            session, compaction.request_image_cap(core, session), session.images_seen_len
-        )
+        # A hosted model keeps only the newest ``agent.images.maxKept``, stubbed
+        # in batches so the cached prefix breaks rarely.
+        kept, batch = compaction.history_image_policy(core, session)
+        compaction.persist_image_stubs(session, kept, session.images_seen_len, batch)
         session.images_seen_len = len(session.history)
         oversized = guidelines_too_large(core, session)
         if oversized is not None:

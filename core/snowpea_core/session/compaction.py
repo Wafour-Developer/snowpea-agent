@@ -1015,11 +1015,43 @@ def request_image_cap(core: Core | None, session: Session) -> int:
     return DEFAULT_MAX_REQUEST_IMAGES
 
 
+def image_settings(core: Core | None) -> Any:
+    """``agent.images`` (defaults when the settings are not loaded)."""
+    from snowpea_core.config.settings import AgentImagesSettings
+
+    agent = getattr(getattr(core, "settings", None), "agent", None)
+    images = getattr(agent, "images", None)
+    return images if isinstance(images, AgentImagesSettings) else AgentImagesSettings()
+
+
+def history_image_policy(core: Core | None, session: Session) -> tuple[int, int]:
+    """``(max_kept, batch)`` for :func:`persist_image_stubs`; ``(0, 0)`` keeps all.
+
+    A local-style server that may see images keeps its hard two-image cap, one
+    image at a time.  A hosted model that can see keeps ``agent.images.maxKept``
+    full images, stubbed in batches of ``stubBatch`` so the cached prefix breaks
+    once per batch.  A model that cannot see is sent text markers anyway.
+    """
+    if core is None or not session.provider:
+        return 0, 0
+    local_cap = request_image_cap(core, session)
+    if local_cap:
+        return local_cap, 0
+    if core.providers.is_local_style(session.provider):
+        return 0, 0
+    if core.providers.vision_for(session.provider, session.model) is False:
+        return 0, 0
+    images = image_settings(core)
+    return int(images.maxKept), int(images.stubBatch)
+
+
 def _image_stub(block: dict[str, object], note: str) -> dict[str, object]:
     return {"type": "text", "text": f"{_image_block_marker(block)} ({note})"}
 
 
-def persist_image_stubs(session: Session, max_images: int, seen_len: int) -> bool:
+def persist_image_stubs(
+    session: Session, max_images: int, seen_len: int, batch: int = 0
+) -> bool:
     """Turn the images the next request would drop into text, in the stored history.
 
     ``prune_request_images`` alone rewrites the older images of every
@@ -1031,6 +1063,11 @@ def persist_image_stubs(session: Session, max_images: int, seen_len: int) -> boo
     ``ephemeral`` ones (a screenshot taken only to look) in messages the last
     request already carried — ``seen_len`` messages — so the model sees each
     once.  Returns whether anything changed.
+
+    ``batch`` (hosted models, ``agent.images.stubBatch``): the cap is enforced
+    only once there are more than ``max_images + batch`` images, and then down
+    to ``max_images`` in one rewrite — each rewrite of an old message costs the
+    cached prefix after it, so it should not happen on every new screenshot.
     """
     messages = session.history.messages
     positions: list[tuple[int, int]] = []
@@ -1040,7 +1077,14 @@ def persist_image_stubs(session: Session, max_images: int, seen_len: int) -> boo
         for block_index, block in enumerate(message.content):  # type: ignore[union-attr]
             if isinstance(block, dict) and block.get("type") == "image":
                 positions.append((message_index, block_index))
-    over = set(positions[: max(0, len(positions) - max_images)]) if max_images > 0 else set()
+    over: set[tuple[int, int]] = set()
+    if max_images > 0 and len(positions) > max_images + max(0, batch):
+        over = set(positions[: len(positions) - max_images])
+    note_over = (
+        f"not kept — only the newest {max_images} images are"
+        if batch > 0
+        else f"not sent — at most {max_images} images per request"
+    )
     changed = False
     for message_index in sorted({slot[0] for slot in positions}):
         message = messages[message_index]
@@ -1051,8 +1095,7 @@ def persist_image_stubs(session: Session, max_images: int, seen_len: int) -> boo
                 blocks.append(block)  # type: ignore[arg-type]
                 continue
             if (message_index, block_index) in over:
-                note = f"not sent — at most {max_images} images per request"
-                blocks.append(_image_stub(block, note))
+                blocks.append(_image_stub(block, note_over))
                 touched = True
             elif block.get("ephemeral") and message_index < seen_len:
                 blocks.append(_image_stub(block, "shown once; not kept"))
@@ -1417,6 +1460,8 @@ __all__ = [
     "DEFAULT_MAX_REQUEST_IMAGES",
     "prune_old_tool_outputs",
     "supersede_snapshots",
+    "history_image_policy",
+    "image_settings",
     "persist_image_stubs",
     "prune_request_images",
     "request_image_cap",

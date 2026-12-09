@@ -184,7 +184,7 @@ def _content_items(message: ChatMessage, *, vision: bool) -> list[dict[str, Any]
     if not content_parts.has_blocks(message.content):
         return [{"type": "input_text", "text": text_of(message.content)}]
     parts = content_parts.parts_from_blocks(message.content)  # type: ignore[arg-type]
-    converted = content_parts.to_openai(parts, vision=vision)
+    converted = content_parts.to_openai(parts, vision=vision, detail=True)
     if isinstance(converted, str):
         return [{"type": "input_text", "text": converted}]
     items: list[dict[str, Any]] = []
@@ -192,9 +192,14 @@ def _content_items(message: ChatMessage, *, vision: bool) -> list[dict[str, Any]
         if part.get("type") == "text":
             items.append({"type": "input_text", "text": str(part.get("text", ""))})
         elif part.get("type") == "image_url":
-            url = str((part.get("image_url") or {}).get("url", ""))
+            image_url = part.get("image_url") or {}
+            url = str(image_url.get("url", ""))
             if url:
-                items.append({"type": "input_image", "image_url": url})
+                item = {"type": "input_image", "image_url": url}
+                if image_url.get("detail"):
+                    # A screenshot stored with detail "low" (agent.images).
+                    item["detail"] = str(image_url["detail"])
+                items.append(item)
     return items or [{"type": "input_text", "text": ""}]
 
 

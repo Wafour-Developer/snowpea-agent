@@ -369,6 +369,30 @@ class QuestionsSettings(_Model):
     timeoutSec: int = 600
 
 
+class AgentImagesSettings(_Model):
+    """Pictures sent to a hosted model (owner: "as conservative as possible").
+
+    Every image kept in a session's history is sent again on every round, at
+    roughly 1-1.5k input tokens apiece for a 1568 px screenshot.  These caps
+    apply to hosted vendors; a self-hosted server keeps its own two-image cap.
+    """
+
+    #: Full images kept in the history; older ones become a text stub.
+    #: ``0`` keeps every image.
+    maxKept: int = Field(default=4, ge=0, le=100)
+    #: Stubbing waits until ``maxKept + stubBatch`` images and then stubs down to
+    #: ``maxKept`` at once: rewriting an old message breaks the provider's
+    #: cached prefix from there on, so it happens once per batch, not per round.
+    stubBatch: int = Field(default=4, ge=0, le=100)
+    #: OpenAI's ``detail`` for a screenshot a tool took (browser, host
+    #: screenshot): ``low`` is a fixed 85 tokens.  Sent to OpenAI and the
+    #: ChatGPT backend only; ``auto`` sends nothing.
+    screenshotDetail: Literal["low", "high", "auto"] = "low"
+    #: Longest edge of a tool's screenshot sent to a hosted model.  An image
+    #: the person attaches, or one ``view_image`` opens, keeps its own edge.
+    maxEdge: int = Field(default=1024, ge=256, le=4096)
+
+
 class AgentSettings(_Model):
     #: Hermes-compatible tool-use round budget; max_turns is accepted in JSON.
     max_tool_rounds: int = Field(default=500, ge=1)
@@ -501,6 +525,8 @@ class AgentSettings(_Model):
     #: When true, image paths written in a prompt without ``@`` are attached
     #: automatically (CORE-prompt-refs).
     autoAttachImages: bool = True
+    #: How many pictures a hosted model is sent, and how big (``agent.images``).
+    images: AgentImagesSettings = Field(default_factory=AgentImagesSettings)
 
 
 class DaemonSettings(_Model):
