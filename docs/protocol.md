@@ -2942,7 +2942,7 @@ Jarvis mode (1.53.0, WP2): delegation grants in force.
 | field | type | required | description |
 |---|---|---|---|
 | `default` | `"staged" \| "full"` | no | jarvis.delegation.default. |
-| `grants` | `({ allow?: ("deploy" \| "outside_destructive" \| "secret_send")[]; expiresAt?: string \| null; grantedAt: string; grantedBy: string; id: string; level: "staged" \| "full"; note?: string; proposedBy?: "person" \| "jarvis"; remoteLogin?: boolean; scope: "global" \| "project" \| "session"; target?: string \| null; })[]` | no | Newest first. |
+| `grants` | `({ allow?: ("deploy" \| "outside_destructive" \| "secret_send")[]; expiresAt?: string \| null; grantedAt: string; grantedBy: string; id: string; level: "staged" \| "full"; note?: string; proposedBy?: "person" \| "jarvis"; remoteLogin?: boolean; scope: "session" \| "project" \| "global"; target?: string \| null; })[]` | no | Newest first. |
 
 ### `jarvis.delegation.revoke`
 
@@ -2977,14 +2977,14 @@ Jarvis mode (1.53.0, WP2): create or replace a grant. The calling connection is 
 | `level` | `"staged" \| "full"` | yes | staged or full. |
 | `note` | `string` | no | Shown in the grants list and the ledger. |
 | `reauth` | `string \| null` | no | 1.56.0: the remote sign-in password again. From a remote web login a grant needs settings jarvis.delegation.remoteGrant on (a local person's switch) and this: scope session or project, no allow, expiresAt within 24 h (default 24 h). Checked like a sign-in and counted with its failures (details.reason reauth_required, reauth_failed, reauth_rate_limited, reauth_unavailable for a login made with the access link); never stored, logged or echoed. Ignored from a local connection. |
-| `scope` | `"global" \| "project" \| "session"` | yes | global, project or session. |
+| `scope` | `"session" \| "project" \| "global"` | yes | global, project or session. |
 | `target` | `string \| null` | no | Required for project (a root) and session (an id); omitted for global. |
 
 **Result**
 
 | field | type | required | description |
 |---|---|---|---|
-| `grant` | `{ allow?: ("deploy" \| "outside_destructive" \| "secret_send")[]; expiresAt?: string \| null; grantedAt: string; grantedBy: string; id: string; level: "staged" \| "full"; note?: string; proposedBy?: "person" \| "jarvis"; remoteLogin?: boolean; scope: "global" \| "project" \| "session"; target?: string \| null; }` | yes | The grant now in force. |
+| `grant` | `{ allow?: ("deploy" \| "outside_destructive" \| "secret_send")[]; expiresAt?: string \| null; grantedAt: string; grantedBy: string; id: string; level: "staged" \| "full"; note?: string; proposedBy?: "person" \| "jarvis"; remoteLogin?: boolean; scope: "session" \| "project" \| "global"; target?: string \| null; }` | yes | The grant now in force. |
 | `replaced` | `string \| null` | no | Id of the grant it replaced, if any. |
 
 ### `jarvis.disable`
@@ -8242,7 +8242,7 @@ Set the sidebar order (1.47.0).
 
 | field | type | required | description |
 |---|---|---|---|
-| `grant` | `{ allow?: ("deploy" \| "outside_destructive" \| "secret_send")[]; expiresAt?: string \| null; grantedAt: string; grantedBy: string; id: string; level: "staged" \| "full"; note?: string; proposedBy?: "person" \| "jarvis"; remoteLogin?: boolean; scope: "global" \| "project" \| "session"; target?: string \| null; }` | yes | The grant as it is now. |
+| `grant` | `{ allow?: ("deploy" \| "outside_destructive" \| "secret_send")[]; expiresAt?: string \| null; grantedAt: string; grantedBy: string; id: string; level: "staged" \| "full"; note?: string; proposedBy?: "person" \| "jarvis"; remoteLogin?: boolean; scope: "session" \| "project" \| "global"; target?: string \| null; }` | yes | The grant as it is now. |
 | `reason` | `"set" \| "revoked" \| "expired"` | yes | What happened. |
 
 ### `jarvis.escalation`

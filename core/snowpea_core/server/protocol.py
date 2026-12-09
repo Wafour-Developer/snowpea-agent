@@ -10477,7 +10477,10 @@ class JarvisOrdersChangedNotification(Payload):
     by: str = Field(description="person, worker (a call) or system.")
 
 
-JarvisScope = Literal["global", "project", "session"]
+#: The same members, in the same order, as ``JarvisPrecedentScope``: typing caches
+#: equal Literals, and Python 3.11 hands back the first one made while 3.14 does
+#: not, so a different order here made gen_protocol's output differ by Python.
+JarvisScope = Literal["session", "project", "global"]
 
 
 class JarvisGrant(Payload):

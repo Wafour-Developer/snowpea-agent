@@ -4313,7 +4313,7 @@ export interface JarvisDelegationListResult {
     /** 1.56.0: given from a remote web login (re-authenticated with the remote password, settings jarvis.delegation.remoteGrant on): session or project, no guarded classes, ends within 24 h. */
     remoteLogin?: boolean;
     /** global, project or session; the most specific wins. */
-    scope: "global" | "project" | "session";
+    scope: "session" | "project" | "global";
     /** Project root for 'project'; session id (or 'ext:<cli>:<id>') for 'session'; null for 'global'. */
     target?: string | null;
   })[];
@@ -4344,7 +4344,7 @@ export interface JarvisDelegationSetParams {
   /** 1.56.0: the remote sign-in password again. From a remote web login a grant needs settings jarvis.delegation.remoteGrant on (a local person's switch) and this: scope session or project, no allow, expiresAt within 24 h (default 24 h). Checked like a sign-in and counted with its failures (details.reason reauth_required, reauth_failed, reauth_rate_limited, reauth_unavailable for a login made with the access link); never stored, logged or echoed. Ignored from a local connection. */
   reauth?: string | null;
   /** global, project or session. */
-  scope: "global" | "project" | "session";
+  scope: "session" | "project" | "global";
   /** Required for project (a root) and session (an id); omitted for global. */
   target?: string | null;
 }
@@ -4372,7 +4372,7 @@ export interface JarvisDelegationSetResult {
     /** 1.56.0: given from a remote web login (re-authenticated with the remote password, settings jarvis.delegation.remoteGrant on): session or project, no guarded classes, ends within 24 h. */
     remoteLogin?: boolean;
     /** global, project or session; the most specific wins. */
-    scope: "global" | "project" | "session";
+    scope: "session" | "project" | "global";
     /** Project root for 'project'; session id (or 'ext:<cli>:<id>') for 'session'; null for 'global'. */
     target?: string | null;
   };
@@ -14475,7 +14475,7 @@ export interface JarvisDelegationChangedPayload {
     /** 1.56.0: given from a remote web login (re-authenticated with the remote password, settings jarvis.delegation.remoteGrant on): session or project, no guarded classes, ends within 24 h. */
     remoteLogin?: boolean;
     /** global, project or session; the most specific wins. */
-    scope: "global" | "project" | "session";
+    scope: "session" | "project" | "global";
     /** Project root for 'project'; session id (or 'ext:<cli>:<id>') for 'session'; null for 'global'. */
     target?: string | null;
   };
