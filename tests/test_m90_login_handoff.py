@@ -505,6 +505,29 @@ class Hub:
 
 
 @pytest.fixture
+def clean_host_tools() -> Any:
+    """HOST_TOOLS is process-wide: in a serial run an earlier file can leave hosts,
+    gone hosts, a role check or a server lookup behind (a browser service attached
+    and never shut down). The test starts from an empty registry and gets the
+    earlier state back afterwards."""
+    saved = (dict(HOST_TOOLS._hosts), dict(HOST_TOOLS._gone),
+             list(HOST_TOOLS.role_checks), list(HOST_TOOLS.servers))
+    HOST_TOOLS._hosts.clear()
+    HOST_TOOLS._gone.clear()
+    HOST_TOOLS.role_checks.clear()
+    HOST_TOOLS.servers.clear()
+    try:
+        yield HOST_TOOLS
+    finally:
+        HOST_TOOLS._hosts.clear()
+        HOST_TOOLS._hosts.update(saved[0])
+        HOST_TOOLS._gone.clear()
+        HOST_TOOLS._gone.update(saved[1])
+        HOST_TOOLS.role_checks[:] = saved[2]
+        HOST_TOOLS.servers[:] = saved[3]
+
+
+@pytest.fixture
 async def fake(tmp_path: Path) -> AsyncIterator[SimpleNamespace]:
     settings = Settings()
     settings.web.remote.enabled = True
@@ -754,7 +777,7 @@ async def test_a_project_session_s_step_is_not_sent_to_the_messenger(
 
 
 async def test_check_host_refuses_people_and_hosts_that_do_not_serve_the_session(
-    tmp_path: Path,
+    tmp_path: Path, clean_host_tools: Any,
 ) -> None:
     sessions = SimpleNamespace(get=lambda sid: SimpleNamespace(id=sid, host_tools_from=None,
                                                                origin_surface=None,

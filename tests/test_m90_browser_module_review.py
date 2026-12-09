@@ -22,6 +22,9 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from test_m90_browser_module import (  # noqa: F401 - pytest fixtures
+    CORE,
+    NEXT,
+    PREV,
     V0,
     V1,
     V2,
@@ -134,8 +137,8 @@ def test_an_edit_of_settings_json_on_disk_waits_for_a_person() -> None:
 
 def test_history_without_expires_is_refused(tmp_path: Path, server: FeedServer,
                                             key: Ed25519PrivateKey) -> None:
-    old = entry(server, V0, make_tar(module_files(V0)), core_min="0.2.100", core_max="0.2.111")
-    new = entry(server, V1, make_tar(module_files(V1)), core_min="0.2.112", core_max="0.2.112")
+    old = entry(server, V0, make_tar(module_files(V0)), core_min="0.2.100", core_max=CORE)
+    new = entry(server, V1, make_tar(module_files(V1)), core_min=NEXT, core_max=NEXT)
     publish(server, key, V1, new, history=[(V0, old)], history_expires=None)
     with pytest.raises(bm.ModuleError) as info:
         bm.install(ctx_for(tmp_path / "home", server))
@@ -144,8 +147,8 @@ def test_history_without_expires_is_refused(tmp_path: Path, server: FeedServer,
 
 def test_expired_history_is_refused(tmp_path: Path, server: FeedServer,
                                     key: Ed25519PrivateKey) -> None:
-    old = entry(server, V0, make_tar(module_files(V0)), core_min="0.2.100", core_max="0.2.111")
-    new = entry(server, V1, make_tar(module_files(V1)), core_min="0.2.112", core_max="0.2.112")
+    old = entry(server, V0, make_tar(module_files(V0)), core_min="0.2.100", core_max=CORE)
+    new = entry(server, V1, make_tar(module_files(V1)), core_min=NEXT, core_max=NEXT)
     publish(server, key, V1, new, history=[(V0, old)], history_expires="2020-01-01T00:00:00Z")
     with pytest.raises(bm.ModuleError) as info:
         bm.install(ctx_for(tmp_path / "home", server))
@@ -203,13 +206,13 @@ def test_rollback_needs_a_previous_that_still_fits(tmp_path: Path, server: FeedS
                                                    key: Ed25519PrivateKey) -> None:
     home = tmp_path / "home"
     publish(server, key, V1, entry(server, V1, make_tar(module_files(V1)),
-                                   core_min="0.2.100", core_max="0.2.111"))
+                                   core_min="0.2.100", core_max=CORE))
     bm.install(ctx_for(home, server))
     publish(server, key, V2, entry(server, V2, make_tar(module_files(V2)),
-                                   core_min="0.2.100", core_max="0.2.112"))
+                                   core_min="0.2.100", core_max=NEXT))
     newer_core = ctx_for(home, server)
     bm.install(newer_core, update_only=True)
-    newer_core.core_version = "0.2.112"  # V1's range ends at 0.2.111
+    newer_core.core_version = NEXT  # V1's range ends at CORE
     assert bm.report_launch(newer_core, ok=False) is None
     assert bm.report_launch(newer_core, ok=False) is None
     assert bm.read_record(newer_core.layout.current)["version"] == V2  # type: ignore[index]
@@ -504,12 +507,12 @@ def test_a_module_staged_for_another_core_waits_for_it(
     publish(server, key, V1, entry(server, V1, make_tar(module_files(V1))))
     ctx = ctx_for(home, server)
     bm.install(ctx)
-    # V2 fits the running core too, but was staged for 0.2.112.
+    # V2 fits the running core too, but was staged for the next one.
     publish(server, key, V2, entry(server, V2, make_tar(module_files(V2)),
-                                   core_min="0.2.110", core_max="0.2.112"))
-    assert bm.install(ctx, for_core="0.2.112", update_only=True)["result"] == "staged"
+                                   core_min=PREV, core_max=NEXT))
+    assert bm.install(ctx, for_core=NEXT, update_only=True)["result"] == "staged"
     assert bm.apply_pending(ctx) is None
-    assert bm.apply_pending(ctx_for(home, server, core="0.2.112")) == V2
+    assert bm.apply_pending(ctx_for(home, server, core=NEXT)) == V2
 
 
 def test_a_killed_jobs_staging_folder_is_removed_at_start(tmp_path: Path) -> None:
