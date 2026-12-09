@@ -333,6 +333,15 @@ async def llm_sample_handler(
         and getattr(getattr(provider, "preset", None), "supports_json_mode", False)
     ):
         extra["response_format"] = JSON_MODE
+    # A sample wants the answer, not reasoning.  Only an adapter with a thinking
+    # switch is told ``thinking="off"``: the ChatGPT (Codex) and Code Assist
+    # transports have no such parameter, and passing it raised TypeError before
+    # any request went out (every Codex sample failed with in=0).  One with an
+    # effort scale asks for the lowest tier instead, as the agent loop does.
+    if getattr(provider, "supports_thinking_option", False):
+        extra["thinking"] = "off"
+    elif getattr(provider, "supports_effort_option", False):
+        extra["effort"] = "low"
     chunks: list[str] = []
     input_tokens = output_tokens = cached_tokens = 0
     owner = session.id if session is not None else f"host-{conn.client_id or conn.surface_id}"
@@ -341,7 +350,7 @@ async def llm_sample_handler(
     try:
         with routing.for_session(routing.side_key(owner, "sample")):
             async for event in provider.stream(
-                _messages(params), [], max_tokens=params.maxTokens, thinking="off", **extra
+                _messages(params), [], max_tokens=params.maxTokens, **extra
             ):
                 timing.first()
                 if event.kind == "text_delta" and event.text:

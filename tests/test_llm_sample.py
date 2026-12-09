@@ -304,3 +304,38 @@ async def test_a_task_follows_the_page_so_samples_of_one_page_share_a_prefix(
         assert '"price"' in user1.content and '"candidates"' in user2.content
     finally:
         await host.stop()
+
+
+class NoThinkingProvider(StubProvider):
+    """The ChatGPT (Codex) transport's shape: no ``thinking`` keyword at all."""
+
+    supports_thinking_option = False
+    supports_effort_option = True
+
+    async def stream(  # type: ignore[override]
+        self,
+        messages: list[ChatMessage],
+        tools: list[Any],
+        *,
+        max_tokens: int = 4096,
+        effort: str | None = None,
+    ) -> AsyncIterator[StreamEvent]:
+        self.calls.append({"max_tokens": max_tokens, "effort": effort})
+        yield StreamEvent(kind="text_delta", text=self.text)
+        yield StreamEvent(kind="done", stop_reason="end_turn")
+
+
+async def test_a_provider_without_a_thinking_switch_samples_at_low_effort(
+    http: aiohttp.ClientSession, daemon: Daemon, tmp_path: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    # Owner daemon.log: every Codex sample ended "in=0 outcome=error" — the
+    # handler passed thinking="off", which the Codex stream() does not take.
+    provider = NoThinkingProvider("hello")
+    monkeypatch.setattr(daemon.core.providers, "get", lambda *_a, **_k: provider)
+    host, session_id = await host_session(http, daemon, tmp_path)
+    try:
+        result = await host.ok("llm.sample", {"sessionId": session_id, "input": "hi"})
+        assert result["text"] == "hello"
+        assert provider.calls == [{"max_tokens": provider.calls[0]["max_tokens"], "effort": "low"}]
+    finally:
+        await host.stop()
