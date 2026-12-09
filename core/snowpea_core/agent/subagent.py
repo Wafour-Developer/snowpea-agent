@@ -168,6 +168,10 @@ def is_incomplete(result: SubagentResult) -> bool:
         # exact same long-running action.
         return False
     if reason == ERROR:
+        if result.model_failed:
+            # The child's model failed after its own same-model retries: the
+            # delegation stops and says so; the lead or the person decides.
+            return False
         # Validation refusals (empty task, unknown agent, duplicate) never
         # started a turn — re-issuing them would invent a new brief and hide
         # the refusal.  Only retry errors from a child that actually ran.
@@ -393,6 +397,9 @@ class SubagentRecord:
     budget: int = 0
     #: The last :data:`LAST_CALLS` tool calls the child made, newest last.
     last_calls: list[str] = field(default_factory=list)
+    #: True when the child's turn ended because its model failed (after the
+    #: loop's same-model retries); such a child is never re-issued.
+    model_failed: bool = False
     #: True when the child's last answer still ended at the output limit.
     truncated: bool = False
     #: How many times that answer was resumed before it was given up on.
@@ -468,6 +475,8 @@ class SubagentResult:
     last_calls: list[str] = field(default_factory=list)
     #: Tool names whose calls were denied while this child still reported.
     denied_tools: list[str] = field(default_factory=list)
+    #: The child's model failed; :func:`is_incomplete` does not re-issue it.
+    model_failed: bool = False
     #: Bounded recent transcript/tool-output checkpoint for automatic
     #: continuations.  Not shown directly in the normal parent report; it is
     #: fed into the next child brief when incompleteRetries allows a retry.
@@ -1207,6 +1216,7 @@ class SubagentManager:
             budget=record.budget,
             last_calls=list(record.last_calls),
             denied_tools=list(record.denied_tools),
+            model_failed=record.model_failed,
             checkpoint=record.checkpoint,
         )
 
@@ -1325,6 +1335,7 @@ class SubagentManager:
             else:
                 await coro
             record.rounds_used = int(getattr(child, "rounds_used", 0) or 0)
+            record.model_failed = bool(getattr(child, "provider_failure", None))
             if not record.summary:
                 record.summary = _last_assistant_text(child)
             if (record.reason or "").lower() == ERROR:

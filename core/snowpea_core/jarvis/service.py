@@ -80,6 +80,9 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 log = logging.getLogger("snowpea.jarvis")
 
+#: ``JarvisService._applied_model`` has nothing for a session yet.
+_NOT_APPLIED: Any = object()
+
 #: The reserved named agent Jarvis is.
 JARVIS_NAME = "jarvis"
 #: ``turn.started.reason`` of a turn the intake started.
@@ -236,6 +239,8 @@ class JarvisService:
     ) -> None:
         self.core = core
         self.clock = clock or Clock()
+        #: The jarvis.model last applied to each Jarvis session (by session id).
+        self._applied_model: dict[str, Any] = {}
         self.home = Path(core.paths.home) / "jarvis"
         self.engine: DelegationEngine = engine or build_engine(core, now=self.clock.now)
         # One engine for the service, its tools and the jarvis.delegation.* handlers.
@@ -744,8 +749,19 @@ class JarvisService:
         if Path(session.workdir) != self.folder():
             await self._move_session(session, self.folder())
         model = self.core.settings.jarvis.model
+        # A model the person picked for this session (/model, the picker)
+        # stays until jarvis.model itself changes: an unrelated jarvis.* edit,
+        # or a restart with jarvis.model unset, never moves the session back
+        # to the default model (owner rule 2026-12-09).
+        applied = self._applied_model.get(session.id, _NOT_APPLIED)
+        if applied is _NOT_APPLIED and model is None:
+            self._applied_model[session.id] = None
+            return
+        if applied == model:
+            return
         try:
             await self.core.sessions.set_model(session, model)
+            self._applied_model[session.id] = model
         except ValueError as exc:
             problem = f"jarvis.model: {exc}"
             if problem not in self.problems:

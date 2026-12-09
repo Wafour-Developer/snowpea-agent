@@ -2623,6 +2623,7 @@ async def run_turn(
         # whose origin nobody recorded (a command's nested run).
         session.agent_guard = False
     session.current_turn = turn_id
+    session.provider_failure = None
     if getattr(session, "role", None) == "jarvis":
         # M90 review H2: what this turn adds to the history is told apart from before.
         from snowpea_core.jarvis import taint
@@ -2687,6 +2688,9 @@ async def run_turn(
         from snowpea_core.commands.registry import _redact_command_text
 
         exc = _clear_auth_failure(core, session, exc)
+        # The session's own model failed: the turn stops here, on that model.
+        # Nothing re-routes it, and a delegation does not re-issue it.
+        session.provider_failure = str(exc) or exc.code
         session.history.append(
             ChatMessage(
                 role="assistant",

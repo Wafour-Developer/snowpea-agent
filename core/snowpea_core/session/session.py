@@ -75,6 +75,10 @@ class Session:
     #: Tool rounds the current (or last) turn has used.  Reset at the top of
     #: every turn; read by ``subagent.py`` to report ``roundsUsed``.
     rounds_used: int = 0
+    #: The model failure that ended the last turn (its error text), or ``None``.
+    #: Set by ``agent.loop.run_turn``; a delegation reads it so a child whose
+    #: model failed stops instead of being re-issued (owner rule 2026-12-09).
+    provider_failure: str | None = None
     #: Long-term memory namespace (M5 contract §1): ``"default"`` for
     #: interactive sessions, ``"agent:<name>"`` for named agents.
     memory_namespace: str = "default"
