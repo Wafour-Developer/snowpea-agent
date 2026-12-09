@@ -31,6 +31,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
+from snowpea_core import __version__ as CORE_VERSION
 from snowpea_core import browser_module as bm
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the fake module is a script")
@@ -39,7 +40,12 @@ V1 = "154.0.8037.57-40"
 V2 = "154.0.8037.57-41"
 V0 = "154.0.8037.57-38"
 TARGET = "linux_x64"
-CORE = "0.2.111"
+#: The running core (the RPC paths read ``snowpea_core.__version__``), the one
+#: before it and the next one: no release bump can break these tests.
+CORE = CORE_VERSION
+_MAJOR, _MINOR, _PATCH = (int(part) for part in CORE.split(".")[:3])
+PREV = f"{_MAJOR}.{_MINOR}.{max(_PATCH - 1, 0)}"
+NEXT = f"{_MAJOR}.{_MINOR}.{_PATCH + 1}"
 PROTO = "1.85.0"
 
 
@@ -187,8 +193,8 @@ def make_zip(files: dict[str, tuple[bytes, int]], *, links: dict[str, str] | Non
     return buf.getvalue()
 
 
-def entry(server: FeedServer, version: str, archive: bytes, *, core_min: str = "0.2.110",
-          core_max: str = "0.2.111", sha: str | None = None, size: int | None = None
+def entry(server: FeedServer, version: str, archive: bytes, *, core_min: str = PREV,
+          core_max: str = CORE, sha: str | None = None, size: int | None = None
           ) -> dict[str, Any]:
     name = f"snowpea-browser-module-{version}-linux-x64.tar.zst"
     server.files[f"/downloads/{version}/{name}"] = archive
@@ -253,7 +259,7 @@ def test_a_good_install(tmp_path: Path, server: FeedServer, key: Ed25519PrivateK
     assert current is not None and current["version"] == V1
     assert current["path"] == str(home / "browser" / "versions" / V1 / "chrome")
     assert current["sandbox"] == "userns" and current["roles"] == ["jarvis", "agents"]
-    assert current["coreRange"] == ["0.2.110", "0.2.111"]
+    assert current["coreRange"] == [PREV, CORE]
     assert Path(current["path"]).is_file() and os.access(current["path"], os.X_OK)
     assert listing(ctx.layout.versions) == [V1]
     assert listing(ctx.layout.staging) == []  # the job folder is gone
@@ -360,7 +366,7 @@ def test_the_pinned_key_is_the_browser_key() -> None:
 def test_core_max_below_the_running_core_is_incompatible(tmp_path: Path, server: FeedServer,
                                                          key: Ed25519PrivateKey) -> None:
     publish(server, key, V1, entry(server, V1, make_tar(module_files(V1)),
-                                   core_min="0.2.100", core_max="0.2.110"))
+                                   core_min="0.2.100", core_max=PREV))
     ctx = ctx_for(tmp_path / "home", server)
     with pytest.raises(bm.ModuleError) as info:
         bm.install(ctx)
@@ -373,7 +379,7 @@ def test_an_installed_module_outside_the_core_range_is_not_used(
     home = tmp_path / "home"
     publish(server, key, V1, entry(server, V1, make_tar(module_files(V1))))
     bm.install(ctx_for(home, server))
-    newer_core = ctx_for(home, server, core="0.2.112")
+    newer_core = ctx_for(home, server, core=NEXT)
     status = bm.status(newer_core)
     assert status["compatible"] is False and status["reason"] == "core_range"
     assert bm.usable_record(newer_core) is None  # the launcher falls back
@@ -382,8 +388,8 @@ def test_an_installed_module_outside_the_core_range_is_not_used(
 
 def test_the_history_supplies_an_older_compatible_module(tmp_path: Path, server: FeedServer,
                                                          key: Ed25519PrivateKey) -> None:
-    old = entry(server, V0, make_tar(module_files(V0)), core_min="0.2.100", core_max="0.2.111")
-    new = entry(server, V1, make_tar(module_files(V1)), core_min="0.2.112", core_max="0.2.112")
+    old = entry(server, V0, make_tar(module_files(V0)), core_min="0.2.100", core_max=CORE)
+    new = entry(server, V1, make_tar(module_files(V1)), core_min=NEXT, core_max=NEXT)
     publish(server, key, V1, new, history=[(V0, old)])
     ctx = ctx_for(tmp_path / "home", server)
     assert bm.install(ctx)["version"] == V0
@@ -391,8 +397,8 @@ def test_the_history_supplies_an_older_compatible_module(tmp_path: Path, server:
 
 def test_a_tampered_history_is_refused(tmp_path: Path, server: FeedServer,
                                        key: Ed25519PrivateKey) -> None:
-    old = entry(server, V0, make_tar(module_files(V0)), core_min="0.2.100", core_max="0.2.111")
-    new = entry(server, V1, make_tar(module_files(V1)), core_min="0.2.112", core_max="0.2.112")
+    old = entry(server, V0, make_tar(module_files(V0)), core_min="0.2.100", core_max=CORE)
+    new = entry(server, V1, make_tar(module_files(V1)), core_min=NEXT, core_max=NEXT)
     publish(server, key, V1, new, history=[(V0, old)])
     hist = server.files["/releases/modules-history.json"]
     server.files["/releases/modules-history.json"] = hist.replace(b"0.2.100", b"0.2.101")
@@ -443,23 +449,23 @@ def test_update_for_a_new_core_is_staged_until_that_core_starts(
     publish(server, key, V1, entry(server, V1, make_tar(module_files(V1))))
     bm.install(ctx_for(home, server))
     publish(server, key, V2, entry(server, V2, make_tar(module_files(V2)),
-                                   core_min="0.2.112", core_max="0.2.112"))
+                                   core_min=NEXT, core_max=NEXT))
     ctx = ctx_for(home, server)
-    done = bm.install(ctx, for_core="0.2.112", update_only=True)
+    done = bm.install(ctx, for_core=NEXT, update_only=True)
     assert done["result"] == "staged"
     assert bm.apply_pending(ctx) is None  # the old core keeps V1
     assert bm.read_record(ctx.layout.current)["version"] == V1  # type: ignore[index]
-    assert bm.apply_pending(ctx_for(home, server, core="0.2.112")) == V2
+    assert bm.apply_pending(ctx_for(home, server, core=NEXT)) == V2
 
 
 def test_staging_for_a_new_core_keeps_a_module_that_already_fits(
         tmp_path: Path, server: FeedServer, key: Ed25519PrivateKey) -> None:
     home = tmp_path / "home"
     publish(server, key, V1, entry(server, V1, make_tar(module_files(V1)),
-                                   core_min="0.2.110", core_max="0.2.112"))
+                                   core_min=PREV, core_max=NEXT))
     ctx = ctx_for(home, server)
     bm.install(ctx)
-    done = bm.install(ctx, for_core="0.2.112", update_only=True)
+    done = bm.install(ctx, for_core=NEXT, update_only=True)
     assert done == {"result": "current", "version": V1}
     assert bm.read_record(ctx.layout.pending) is None
     assert listing(ctx.layout.versions) == [V1]
@@ -979,7 +985,7 @@ def test_daemon_start_applies_a_staged_switch_and_checks_compat(
 def test_choose_skips_a_newer_incompatible_without_history() -> None:
     feed = {"version": V1, "modules": {TARGET: {
         "name": "m", "url": "https://browser.snowpea.ai/m", "size": 1, "sha256": "a" * 64,
-        "core_min": "0.2.120", "core_max": "0.2.121", "protocol_min": "1.7.0", "exe": "chrome"}}}
+        "core_min": NEXT, "core_max": NEXT, "protocol_min": "1.7.0", "exe": "chrome"}}}
     with pytest.raises(bm.ModuleError) as info:
         bm.choose(feed, target=TARGET, core_version=CORE, proto=PROTO, history=lambda: [])
     assert info.value.code == "incompatible"
@@ -1017,7 +1023,7 @@ async def test_rpc_update_stages_for_a_new_core_and_honours_auto_update(
     publish(server, key, V1, entry(server, V1, make_tar(module_files(V1))))
     bm.install(ctx_for(home, server))
     publish(server, key, V2, entry(server, V2, make_tar(module_files(V2)),
-                                   core_min="0.2.112", core_max="0.2.112"))
+                                   core_min=NEXT, core_max=NEXT))
     core = _core(home, f"{server.base}/releases/latest.json")
     monkeypatch.setattr(bm, "detect_target", lambda: TARGET)
     events: list[dict[str, Any]] = []
@@ -1033,7 +1039,7 @@ async def test_rpc_update_stages_for_a_new_core_and_honours_auto_update(
                                             "params": {"check": True}})
     assert plain["available"] is False
     staged = await dispatcher._invoke(conn, {"method": "browser.module.update",
-                                             "params": {"forCore": "0.2.112", "auto": True}})
+                                             "params": {"forCore": NEXT, "auto": True}})
     assert staged["started"] is True and staged["version"] == V2
     await handlers.wait_job(core)
     assert events[-1]["result"] == "staged"
