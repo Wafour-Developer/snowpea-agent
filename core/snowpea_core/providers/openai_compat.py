@@ -11,6 +11,7 @@ does HTTP and SSE framing.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import re
@@ -87,6 +88,14 @@ class OpenAICompatProvider:
         settings: Any = None,
     ) -> None:
         resolved = PRESETS[preset] if isinstance(preset, str) else preset
+        if (
+            resolved.supports_prompt_cache_key
+            and base_url
+            and base_url.rstrip("/") != (resolved.base_url or "").rstrip("/")
+        ):
+            # A proxy configured in OpenAI's place may validate its parameters
+            # strictly; only OpenAI's own endpoint is known to take the key.
+            resolved = dataclasses.replace(resolved, supports_prompt_cache_key=False)
         #: For ``agent.effortMap``: per-model effort tiers (CORE-effort).
         self._settings = settings
         self.preset = resolved

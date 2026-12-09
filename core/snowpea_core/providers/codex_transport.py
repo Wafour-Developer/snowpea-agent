@@ -42,7 +42,7 @@ import httpx
 from snowpea_core import __version__ as _VERSION
 from snowpea_core.providers import content as content_parts
 from snowpea_core.providers import effort as effort_scale
-from snowpea_core.providers import openai_oauth
+from snowpea_core.providers import openai_oauth, routing
 from snowpea_core.providers.base import (
     ChatMessage,
     ProviderError,
@@ -425,9 +425,23 @@ class CodexProvider:
         account_id = self.credentials.get("account_id") or openai_oauth.account_id_of(access_token)
         if account_id:
             headers["chatgpt-account-id"] = str(account_id)
-        if self._session_id:
-            headers["session_id"] = self._session_id
+        cache_key = self._cache_key()
+        if cache_key:
+            headers["session_id"] = cache_key
         return headers
+
+    def _cache_key(self) -> str | None:
+        """The conversation this request belongs to, for the backend's prompt cache.
+
+        The backend routes a request to a cache machine by its prefix *and*
+        ``prompt_cache_key``; without the key, consecutive rounds of one turn
+        land on different machines and find no cached prefix (owner logs,
+        2026-11-24..26: 25 % of input cached, against 87-98 % on a local
+        server keyed by ``X-Session-ID``).  The Codex CLI sends its
+        conversation id the same way.  An explicit ``session_id`` wins; else
+        the session the agent loop is calling for (:mod:`routing`).
+        """
+        return self._session_id or routing.current_session()
 
     def _client(self) -> httpx.AsyncClient:
         kwargs: dict[str, Any] = {
@@ -457,6 +471,9 @@ class CodexProvider:
             "stream": True,
             "store": False,
         }
+        cache_key = self._cache_key()
+        if cache_key:
+            body["prompt_cache_key"] = cache_key
         if tools:
             body["tools"] = tool_specs_to_responses(tools)
             body["tool_choice"] = "auto"

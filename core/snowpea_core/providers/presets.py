@@ -81,6 +81,11 @@ class VendorPreset:
     #: vLLM/SGLang/llama.cpp servers), or ``None`` when it takes none.  Only
     #: the current turn's reasoning is ever sent (see ``messages_to_openai``).
     reasoning_replay: str | None = None
+    #: True when this vendor's chat API takes ``prompt_cache_key`` (OpenAI).
+    #: The session id goes there, so the rounds of one session reach the
+    #: machine that holds their cached prefix.  Off for everyone else: a
+    #: strict API answers an unknown parameter with HTTP 400.
+    supports_prompt_cache_key: bool = False
 
     @property
     def vendor(self) -> str:
@@ -136,6 +141,7 @@ def _preset(
     supports_effort: bool = False,
     supports_json_mode: bool = False,
     reasoning_replay: str | None = None,
+    supports_prompt_cache_key: bool = False,
 ) -> VendorPreset:
     return VendorPreset(
         id=vendor_id,
@@ -158,6 +164,7 @@ def _preset(
         # whose template has no use for the field ignores it.
         reasoning_replay=reasoning_replay or (REASONING_FIELDS_LOCAL if local_style else None),
         supports_json_mode=supports_json_mode,
+        supports_prompt_cache_key=supports_prompt_cache_key,
     )
 
 
@@ -194,6 +201,7 @@ PRESETS: dict[str, VendorPreset] = {
             models=("gpt-6-astra", "gpt-5.6", "gpt-5.4-nano"),
             supports_effort=True,
             supports_json_mode=True,
+            supports_prompt_cache_key=True,
         ),
         _preset(
             "openrouter",

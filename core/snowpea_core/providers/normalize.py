@@ -19,7 +19,7 @@ import json
 from collections.abc import Iterator
 from typing import Any
 
-from snowpea_core.providers import content, text_tool_calls
+from snowpea_core.providers import content, routing, text_tool_calls
 from snowpea_core.providers import effort as effort_scale
 from snowpea_core.providers.base import ChatMessage, StreamEvent, ToolCall, ToolSpec, Usage
 from snowpea_core.providers.presets import VendorPreset
@@ -240,6 +240,12 @@ def build_openai_request(
         wire = effort_scale.openai_reasoning_effort(effort)
         if wire:
             body["reasoning_effort"] = wire
+    if getattr(preset, "supports_prompt_cache_key", False):
+        # Without it OpenAI spreads one session's rounds over cache machines
+        # and most of them find no cached prefix (owner logs: 25 % cached).
+        cache_key = routing.current_session()
+        if cache_key:
+            body["prompt_cache_key"] = cache_key
     if include_usage:
         body["stream_options"] = {"include_usage": True}
     if tools:
