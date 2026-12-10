@@ -319,6 +319,7 @@ Jarvis does not change a setting on its own when you have not asked for it. When
 - **Later** sets the card aside. Jarvis may bring it up again another day.
 - A card expires after 24 hours. An expired card changes nothing, and Jarvis is told.
 - In a messenger, a card goes only to your private chat, never to a group.
+- In the terminal UI, a card shows in Jarvis's session. Your other sessions keep their input and show one line, "Jarvis has a proposal waiting for you"; press Ctrl+W or type `/jarvis waiting` to answer it there. A card to save a login you typed into a chat shows in the session where you typed it.
 
 ## Assistant features
 

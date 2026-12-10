@@ -121,9 +121,16 @@ export function resultNoun(call: ToolCallEntry): string {
  */
 export function derivePhase(
   state: State,
-  { runningCommand = null }: { runningCommand?: string | null } = {},
+  {
+    runningCommand = null,
+    queued = state.approvalQueue.length,
+  }: {
+    runningCommand?: string | null;
+    /** Queued requests this session answers (not Jarvis's proposals for its own session). */
+    queued?: number;
+  } = {},
 ): WorkingPhase {
-  if (state.pendingApproval || state.approvalQueue.length > 0) return { kind: "approval" };
+  if (state.pendingApproval || queued > 0) return { kind: "approval" };
   // Compaction holds up everything, and it can also run between turns, so it
   // is asked about before the turn itself.
   if (state.compacting) return { kind: "compacting", reason: state.compacting.reason };

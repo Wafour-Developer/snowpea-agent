@@ -159,6 +159,38 @@ export const ACTION_KEYS: Record<ProposalActionId, string> = {
   open_remote: "",
 };
 
+/**
+ * Kinds the person sets off themselves from whatever session they are in (a
+ * login typed into a chat): the card follows them there, wherever Jarvis runs.
+ */
+const FOLLOWS_THE_PERSON: ReadonlySet<string> = new Set(["credential_confirm"]);
+
+/**
+ * True when `entry` is a Jarvis proposal raised in another session (Jarvis's
+ * own): an ordinary session does not hand its prompt to it or list it with its
+ * approvals — one line says something waits, and Ctrl+W or `/jarvis waiting`
+ * answers it. Before, every session the person opened drew the same consent
+ * card over its input until someone answered it.
+ * A request naming no session (older daemons), or this one, is drawn here.
+ */
+export function proposalElsewhere(
+  entry: (ProposalSource & { sessionId?: string | null }) | null | undefined,
+  sessionId: string | null | undefined,
+): boolean {
+  if (!entry || !sessionId) return false;
+  const card = proposalOf(entry);
+  if (!card) return false;
+  if (!entry.sessionId || entry.sessionId === sessionId) return false;
+  return !FOLLOWS_THE_PERSON.has(card.kind);
+}
+
+/** The line an ordinary session shows for proposals waiting in Jarvis's session, or null. */
+export function proposalsElsewhereLine(count: number): string | null {
+  if (count <= 0) return null;
+  const what = count === 1 ? "a proposal" : `${count} proposals`;
+  return `Jarvis has ${what} waiting for you — Ctrl+W or /jarvis waiting to answer`;
+}
+
 export function offeredActions(card: ProposalCard): ProposalAction[] {
   return card.actions.filter((action) => action.id !== "open_remote");
 }

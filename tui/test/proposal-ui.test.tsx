@@ -226,6 +226,32 @@ describe("a proposal waiting in the shared queue", () => {
     expect(sent.params).toMatchObject({ requestId: "r-prop-1", decision: "allow", choices: [0] });
     app.done();
   });
+
+  it("raised in Jarvis's own session, it does not take an ordinary session's prompt: one line points to Ctrl+W", async () => {
+    // The owner's report: a project_expose proposal from Jarvis's session was drawn over
+    // the input of every ordinary session, so the same consent question kept coming up.
+    const client = fakeClient(["jarvis", "jarvisProposals"], {}, [{ ...proposalRequest(), sessionId: "s-jarvis" }]);
+    const app = await mount(client);
+    await sleep(300);
+    const view = app.view();
+    expect(view).not.toContain("Show these projects to Jarvis?");
+    expect(view).not.toContain("Unattended approvals");
+    expect(view).toContain("Jarvis has a proposal waiting for you");
+    app.stdin.write("c");
+    await sleep(300);
+    expect(client.calls.some((c: any) => c.method === "approval.respond")).toBe(false);
+    app.done();
+  });
+
+  it("a login the person typed in this chat (credential_confirm) still follows them here", async () => {
+    const request = proposalRequest({ kind: "credential_confirm", title: "Save this login for https://example.com?", options: null });
+    const client = fakeClient(["jarvis", "jarvisProposals"], {}, [{ ...request, sessionId: "s-jarvis" }]);
+    const app = await mount(client);
+    await sleep(300);
+    expect(app.view()).toContain("Save this login for https://example.com?");
+    expect(app.view()).not.toContain("Jarvis has a proposal waiting");
+    app.done();
+  });
 });
 
 describe("/jarvis setup and /jarvis briefing", () => {

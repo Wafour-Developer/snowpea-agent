@@ -4,6 +4,8 @@ import {
   initialPicks,
   offeredActions,
   proposalAnswer,
+  proposalElsewhere,
+  proposalsElsewhereLine,
   proposalCardRows,
   proposalExpired,
   proposalOf,
@@ -33,6 +35,24 @@ const exposeCard = {
   locale: "en",
   expiresAt: "2026-12-09T10:00:00Z",
 };
+
+describe("proposalElsewhere", () => {
+  it("is true only for a proposal raised in another session; a login card follows the person", () => {
+    const jarvis = { sessionId: "s-jarvis", proposal: exposeCard };
+    expect(proposalElsewhere(jarvis, "s-1")).toBe(true);
+    expect(proposalElsewhere(jarvis, "s-jarvis")).toBe(false);
+    expect(proposalElsewhere({ proposal: exposeCard }, "s-1")).toBe(false); // an older daemon names no session
+    expect(proposalElsewhere({ sessionId: "s-jarvis", proposal: { ...exposeCard, kind: "credential_confirm" } }, "s-1")).toBe(false);
+    expect(proposalElsewhere({ sessionId: "s-jarvis", args: {} } as never, "s-1")).toBe(false); // not a proposal
+    expect(proposalElsewhere(jarvis, "")).toBe(false);
+  });
+
+  it("the notice names the count, and is null when nothing waits", () => {
+    expect(proposalsElsewhereLine(0)).toBeNull();
+    expect(proposalsElsewhereLine(1)).toContain("a proposal waiting");
+    expect(proposalsElsewhereLine(3)).toContain("3 proposals waiting");
+  });
+});
 
 describe("proposalOf", () => {
   it("is null without a proposal and for a card with no title", () => {

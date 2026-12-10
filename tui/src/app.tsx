@@ -49,7 +49,7 @@ import { JarvisPanel } from "./components/JarvisPanel.js";
 import { ExternalTranscript, externalExtraRows } from "./components/ExternalTranscript.js";
 import { DelegationConfirm, delegationConfirmRows } from "./components/DelegationConfirm.js";
 import { ProposalCard } from "./components/ProposalCard.js";
-import { proposalCardRows, proposalOf, type ProposalAnswer } from "./state/proposal.js";
+import { proposalCardRows, proposalElsewhere, proposalOf, proposalsElsewhereLine, type ProposalAnswer } from "./state/proposal.js";
 import { SecurityScreen } from "./components/SecurityScreen.js";
 import { useSecurityScreen, type SecurityScreenHook } from "./hooks/useSecurityScreen.js";
 import { NOT_APPLIED_NOTE, securitySupported } from "./state/security.js";
@@ -666,6 +666,11 @@ export function App({
     ...(state.pendingApproval ? [state.pendingApproval] : []),
     ...state.approvalQueue,
   ];
+  // The shared queue as this session answers it: a Jarvis proposal raised in
+  // Jarvis's own session is not this session's prompt, only a one-line notice.
+  const proposalsAway = state.approvalQueue.filter((entry) => proposalElsewhere(entry, sessionId));
+  const localQueue = proposalsAway.length === 0 ? state.approvalQueue : state.approvalQueue.filter((entry) => !proposalsAway.includes(entry));
+  const proposalsAwayLine = proposalsElsewhereLine(proposalsAway.length);
   const [reconnectAttempt, setReconnectAttempt] = useState<number | null>(null);
   const [daemonGone, setDaemonGone] = useState(false);
   const disconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1465,8 +1470,8 @@ export function App({
 
   // Nothing left to answer: give the keyboard back to the chat line.
   useEffect(() => {
-    if (state.approvalQueue.length === 0 && queueFocused) setQueueFocused(false);
-  }, [state.approvalQueue.length, queueFocused]);
+    if (localQueue.length === 0 && queueFocused) setQueueFocused(false);
+  }, [localQueue.length, queueFocused]);
 
   // The Shift+Tab hint is a one-time nudge; it fades on its own if unused.
   useEffect(() => {
@@ -1778,7 +1783,7 @@ export function App({
         sessionMs: sessionElapsedMs,
         daemonPid: daemon.pid,
         daemonSummary: daemon.summary,
-        pendingApprovals: state.approvalQueue.length,
+        pendingApprovals: localQueue.length,
         runningCommand,
         turnActive: state.turnActive,
         toast: modeToast && modeToast.length <= TOAST_INLINE_MAX ? modeToast : null,
@@ -1814,7 +1819,7 @@ export function App({
       sessionElapsedMs,
       daemon.pid,
       daemon.summary,
-      state.approvalQueue.length,
+      localQueue.length,
       runningCommand,
       state.turnActive,
       modeToast,
@@ -1898,7 +1903,7 @@ export function App({
   );
 
   // --- the working indicator -------------------------------------------------
-  const phase = derivePhase(state, { runningCommand });
+  const phase = derivePhase(state, { runningCommand, queued: localQueue.length });
   const spinnerFrame = useSpinner(
     voice.recording || (phase.kind !== "idle" && phase.kind !== "approval"),
   );
@@ -1972,12 +1977,13 @@ export function App({
   const approvalLabel = requestLabel(state.pendingApproval, screens.jarvis.rows, sessionId);
   const screenQuestionLabel = requestLabel(state.pendingQuestion, screens.jarvis.rows, sessionId);
   // A Jarvis proposal is unattended: core sends no interactive request for it, it
-  // waits in the shared queue. Once nothing else holds the prompt it is drawn as a card.
+  // waits in the shared queue. Once nothing else holds the prompt it is drawn as a card,
+  // unless it was raised in another session (`proposalsAway`): that one only gets a line.
   const proposalEntry: ApprovalEntry | null = proposalOf(state.pendingApproval)
     ? state.pendingApproval
     : state.pendingApproval || state.pendingQuestion
       ? null
-      : (state.approvalQueue.find((entry) => proposalOf(entry) !== null) ?? null);
+      : (localQueue.find((entry) => proposalOf(entry) !== null) ?? null);
   const proposalCard = proposalOf(proposalEntry);
   const proposalRequest = state.pendingApproval && !proposalOf(state.pendingApproval) ? personOnlyView(state.pendingApproval, screens.now) : null;
   const layout = computeLayout({
@@ -2002,7 +2008,7 @@ export function App({
       approvalArgs: state.pendingApproval
         ? Object.keys(state.pendingApproval.args ?? {}).length
         : null,
-      queueRequests: state.approvalQueue.length,
+      queueRequests: localQueue.length - (proposalEntry?.source === "queue" ? 1 : 0),
       questionRows: state.pendingQuestion
         ? questionPromptRows(state.pendingQuestion, contentWidth)
         : 0,
@@ -2018,6 +2024,7 @@ export function App({
       extraRows:
         jarvisPanelLines.length +
         overlayRows +
+        (proposalsAwayLine ? 1 : 0) +
         (openRefusal ? 2 : 0) +
         (state.pendingQuestion && screenQuestionLabel ? 1 : 0) +
         (proposalCard
@@ -3790,7 +3797,7 @@ export function App({
       return;
     }
     if (key.ctrl && input === "r") {
-      setQueueFocused((focused) => !focused && state.approvalQueue.length > 0);
+      setQueueFocused((focused) => !focused && localQueue.length > 0);
       return;
     }
     // Ctrl+W answers what waits for the person in any session (Jarvis, 1.53.0).
@@ -4074,11 +4081,17 @@ export function App({
       ) : null}
 
       <ApprovalQueue
-        requests={proposalEntry && proposalEntry.source === "queue" ? state.approvalQueue.filter((entry) => entry !== proposalEntry) : state.approvalQueue}
+        requests={proposalEntry && proposalEntry.source === "queue" ? localQueue.filter((entry) => entry !== proposalEntry) : localQueue}
         onRespond={respondQueued}
         isActive={queueFocused && state.pendingApproval === null && state.pendingQuestion === null && rememberAsk === null}
         onBlur={() => setQueueFocused(false)}
       />
+
+      {proposalsAwayLine ? (
+        <Text dimColor wrap="truncate-end">
+          {proposalsAwayLine}
+        </Text>
+      ) : null}
 
       <JarvisPanel lines={jarvisPanelLines} />
 
