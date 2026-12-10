@@ -243,6 +243,29 @@ def agenda_due(item: AgendaItem, now: datetime) -> bool:
     return due is not None and due <= now
 
 
+def waits_on_person(item: AgendaItem) -> bool:
+    """The item waits on the person, not on Jarvis: it is marked waiting for them,
+    it is their to-do, or they made or edited it (then Jarvis may only add notes and
+    reschedule it, so it cannot close it)."""
+    return (
+        item.status == "waiting_person"
+        or item.action in ("person_task", "ask_person")
+        or item.createdBy == "person"
+        or any(entry.by == "person" for entry in item.history)
+    )
+
+
+def _item_version(item: AgendaItem) -> str:
+    """The item as it stands, apart from the loop's own reschedules (the server notes)."""
+    last = next(
+        (entry for entry in reversed(item.history)
+         if not (entry.note or "").startswith(SERVER_NOTE)),
+        None,
+    )
+    mark = f"{last.at}|{last.by}" if last is not None else item.createdAt
+    return f"{mark}|{item.status}|{item.title}"
+
+
 @dataclass
 class _State:
     """What the loop keeps across ticks and restarts (``jarvis/loop-state.json``)."""
@@ -262,6 +285,9 @@ class _State:
     consumed: list[str] = field(default_factory=list)
     nudged: list[str] = field(default_factory=list)
     untouched: dict[str, int] = field(default_factory=dict)
+    #: Item id -> the item's version (:func:`_item_version`) last escalated as untouched:
+    #: one "did not follow up" per item until the item changes.
+    untouchedTold: dict[str, str] = field(default_factory=dict)
     held: list[str] = field(default_factory=list)
     #: Quiet hours were seen on since the last catch-up.
     quietSeen: bool = False
@@ -926,19 +952,34 @@ class JarvisLoop:
             if touched:
                 state.untouched.pop(item.id, None)
                 continue
-            count = state.untouched.get(item.id, 0) + 1
+            # An item waiting on the person is not Jarvis's to follow up: it is
+            # checked again later, but never counted against Jarvis.
+            persons = waits_on_person(item)
+            count = 0 if persons else state.untouched.get(item.id, 0) + 1
             try:
                 updated = service.agenda.update(JarvisAgendaUpdateParams(
                     id=item.id, nextCheckAt=iso(now + UNTOUCHED_DELAY),
-                    note=f"{SERVER_NOTE}not checked in the review; checked again in 1 h",
+                    note=f"{SERVER_NOTE}"
+                    + ("waiting for the person; checked again in 1 h" if persons
+                       else "not checked in the review; checked again in 1 h"),
                 ), actor="jarvis")
             except AgendaError:
                 log.info("could not reschedule agenda item %s", item.id, exc_info=True)
                 continue
             with contextlib.suppress(Exception):
                 await service.agenda_changed(updated)
+            if persons:
+                state.untouched.pop(item.id, None)
+                continue
             if count >= UNTOUCHED_LIMIT:
                 state.untouched[item.id] = 0
+                version = _item_version(item)
+                if state.untouchedTold.get(item.id) == version:
+                    continue  # already told about this item as it stands
+                state.untouchedTold.pop(item.id, None)
+                state.untouchedTold[item.id] = version
+                while len(state.untouchedTold) > KEYS_KEPT:
+                    state.untouchedTold.pop(next(iter(state.untouchedTold)))
                 await service.escalate(
                     reason="jarvis", kind="loop", importance="low",
                     summary=_clip(f"Jarvis did not follow up on an agenda item "

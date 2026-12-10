@@ -378,6 +378,53 @@ async def test_untouched_due_items_are_rescheduled_then_reported(harness: Harnes
     assert harness.loop._state.untouched.get(item.id) is None
 
 
+async def _untouched_rounds(harness: Harness, item_id: str, rounds: int) -> list[dict[str, Any]]:
+    """``rounds`` reviews that leave ``item_id`` alone; the "did not follow up" escalations."""
+    for _ in range(rounds):
+        await harness.poll(loop_mod.BURST_SEC + 1)
+        await harness.finish()
+        after = harness.service.agenda.get(item_id, actor="person")
+        assert parse_iso(after.nextCheckAt) == harness.clock.now() + timedelta(hours=1)
+        harness.clock.advance(3600)
+    return [p for p in harness.loop_escalations() if "did not follow up" in p["summary"]]
+
+
+async def test_an_item_the_person_owns_never_counts_as_jarvis_not_following_up(
+    harness: Harness,
+) -> None:
+    # The owner's report: a person's agenda item, which Jarvis cannot close, came back
+    # every hour and was escalated as "Jarvis did not follow up … 3 times" again and again.
+    await harness.start()
+    item = harness.service.agenda.create(JarvisAgendaCreateParams(
+        title="Turn off the cleanup job once the review ends", dueAt=iso(harness.clock.now()),
+    ), actor="person")
+    assert await _untouched_rounds(harness, item.id, 7) == []
+    assert harness.loop._state.untouched.get(item.id) is None
+    after = harness.service.agenda.get(item.id, actor="person")
+    assert after.history[-1].note.startswith(f"{loop_mod.SERVER_NOTE}waiting for the person")
+
+    waiting = harness.service.agenda.create(JarvisAgendaCreateParams(
+        title="Waiting on the person's answer", dueAt=iso(harness.clock.now()),
+    ), actor="jarvis")
+    harness.service.agenda.update(protocol.JarvisAgendaUpdateParams(
+        id=waiting.id, status="waiting_person"), actor="jarvis")
+    assert await _untouched_rounds(harness, waiting.id, 4) == []
+
+
+async def test_an_untouched_item_is_reported_once_until_it_changes(harness: Harness) -> None:
+    await harness.start()
+    item = harness.service.agenda.create(JarvisAgendaCreateParams(
+        title="Ping the vendor", dueAt=iso(harness.clock.now()),
+    ), actor="jarvis")
+    assert len(await _untouched_rounds(harness, item.id, 3)) == 1
+    # Six more hours of the same item: still the one report, not one every three hours.
+    assert len(await _untouched_rounds(harness, item.id, 6)) == 1
+    # The item changes (a note of Jarvis's between reviews): it may be reported again.
+    harness.service.agenda.update(protocol.JarvisAgendaUpdateParams(
+        id=item.id, note="vendor still silent"), actor="jarvis")
+    assert len(await _untouched_rounds(harness, item.id, 3)) == 2
+
+
 # -- quiet hours and the report gate ----------------------------------------------------
 
 
