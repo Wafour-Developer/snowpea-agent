@@ -508,6 +508,8 @@ export interface ApprovalListResult {
         sha256: string;
       })[] | null;
     } | null;
+    /** M90 (jarvisPrecedents, hotfix 0.2.113): whether a person's answer may also be remembered as a decision record (the same check respond's remember makes). False for a person-only, guarded or secret request, a browser session's or Jarvis's own, an approval the engine does not judge 'risky', or one matching the person's alwaysAsk patterns: offer no "Remember" step then. Null from an older daemon or when it could not tell; a client then uses its own rules. */
+    rememberable?: boolean | null;
     /** Id to answer with approval.respond. */
     requestId: string;
     /** Risk hint for the UI. */
@@ -684,6 +686,8 @@ export interface ApprovalRequestParams {
       sha256: string;
     })[] | null;
   } | null;
+  /** M90 (jarvisPrecedents, hotfix 0.2.113): whether a person's answer may also be remembered as a decision record (the same check respond's remember makes). False for a person-only, guarded or secret request, a browser session's or Jarvis's own, an approval the engine does not judge 'risky', or one matching the person's alwaysAsk patterns: offer no "Remember" step then. Null from an older daemon or when it could not tell; a client then uses its own rules. */
+  rememberable?: boolean | null;
   /** Id to answer with approval.respond. */
   requestId: string;
   /** Risk hint for the UI. */
@@ -766,6 +770,13 @@ export interface ApprovalRespondParams {
 export interface ApprovalRespondResult {
   /** True when the call succeeded. */
   ok?: boolean;
+  /** As QuestionRespondResult.rememberRefused (hotfix 0.2.113). */
+  rememberRefused?: {
+    /** The error code the remember alone earned: 'invalid_params' or 'jarvis_person_only'. */
+    code: string;
+    /** Why no decision record was made, for the person. */
+    reason: string;
+  } | null;
   /** The scope that applies to this answer (as ApprovalResolvedNotification.scope); null for a deny or when the request had already been answered. */
   scope?: "once" | "session" | "project" | "always" | "site" | "task" | null;
 }
@@ -8413,6 +8424,8 @@ export interface QuestionListResult {
       /** The free-text answer is a credential. A surface MUST mask it while it is typed, MUST NOT echo it into the transcript, and MUST NOT log it. Set for API keys and tokens; a URL or a project id is asked in the clear. */
       secret?: boolean;
     })[];
+    /** As ApprovalRequest.rememberable (M90, hotfix 0.2.113): whether a person's answer may also be remembered as a decision record (the same check respond's remember makes). False for a person-only, guarded or secret request, a browser session's or Jarvis's own, an approval the engine does not judge 'risky', or one matching the person's alwaysAsk patterns: offer no "Remember" step then. Null from an older daemon or when it could not tell; a client then uses its own rules. */
+    rememberable?: boolean | null;
     /** Id to answer with question.respond. */
     requestId: string;
     /** person or jarvis while Jarvis mode is on (1.53.0); null when it is off. A question is never 'auto'. */
@@ -8472,6 +8485,8 @@ export interface QuestionRequestParams {
     /** The free-text answer is a credential. A surface MUST mask it while it is typed, MUST NOT echo it into the transcript, and MUST NOT log it. Set for API keys and tokens; a URL or a project id is asked in the clear. */
     secret?: boolean;
   })[];
+  /** As ApprovalRequest.rememberable (M90, hotfix 0.2.113): whether a person's answer may also be remembered as a decision record (the same check respond's remember makes). False for a person-only, guarded or secret request, a browser session's or Jarvis's own, an approval the engine does not judge 'risky', or one matching the person's alwaysAsk patterns: offer no "Remember" step then. Null from an older daemon or when it could not tell; a client then uses its own rules. */
+  rememberable?: boolean | null;
   /** Id to answer with question.respond. */
   requestId: string;
   /** person or jarvis while Jarvis mode is on (1.53.0); null when it is off. A question is never 'auto'. */
@@ -8504,7 +8519,7 @@ export interface QuestionRespondParams {
     /** Free text, for 'Other' or no options. */
     text?: string | null;
   })[];
-  /** M90 (jarvisPrecedents): as ApprovalRespondParams.remember — the answer becomes a decision record Jarvis may cite when the same question comes again. Refused (invalid_params) before answering for an empty answer, a secret question or one that mentions a guarded action. */
+  /** M90 (jarvisPrecedents): as ApprovalRespondParams.remember — the answer becomes a decision record Jarvis may cite when the same question comes again. Never kept for an empty answer, a secret question or one that mentions a guarded action; the answer is still applied and the result's rememberRefused says why (hotfix 0.2.113). */
   remember?: {
     /** UTC ISO expiry, at most 180 days ahead; null: 30 days (or never with never). */
     expiresAt?: string | null;
@@ -8521,6 +8536,13 @@ export interface QuestionRespondParams {
 export interface QuestionRespondResult {
   /** True when the call succeeded. */
   ok?: boolean;
+  /** Set when the call carried a remember the daemon did not keep; the answer was still applied. Null otherwise. */
+  rememberRefused?: {
+    /** The error code the remember alone earned: 'invalid_params' or 'jarvis_person_only'. */
+    code: string;
+    /** Why no decision record was made, for the person. */
+    reason: string;
+  } | null;
 }
 
 /** `security.check` params. Security lists (1.54.0): judge a command or a path against the lists (or an unsaved draft) without running anything — the 'try it' box. */
@@ -13884,6 +13906,8 @@ export interface ApprovalPendingPayload {
         sha256: string;
       })[] | null;
     } | null;
+    /** M90 (jarvisPrecedents, hotfix 0.2.113): whether a person's answer may also be remembered as a decision record (the same check respond's remember makes). False for a person-only, guarded or secret request, a browser session's or Jarvis's own, an approval the engine does not judge 'risky', or one matching the person's alwaysAsk patterns: offer no "Remember" step then. Null from an older daemon or when it could not tell; a client then uses its own rules. */
+    rememberable?: boolean | null;
     /** Id to answer with approval.respond. */
     requestId: string;
     /** Risk hint for the UI. */
@@ -14986,6 +15010,8 @@ export interface QuestionPendingPayload {
       /** The free-text answer is a credential. A surface MUST mask it while it is typed, MUST NOT echo it into the transcript, and MUST NOT log it. Set for API keys and tokens; a URL or a project id is asked in the clear. */
       secret?: boolean;
     })[];
+    /** As ApprovalRequest.rememberable (M90, hotfix 0.2.113): whether a person's answer may also be remembered as a decision record (the same check respond's remember makes). False for a person-only, guarded or secret request, a browser session's or Jarvis's own, an approval the engine does not judge 'risky', or one matching the person's alwaysAsk patterns: offer no "Remember" step then. Null from an older daemon or when it could not tell; a client then uses its own rules. */
+    rememberable?: boolean | null;
     /** Id to answer with question.respond. */
     requestId: string;
     /** person or jarvis while Jarvis mode is on (1.53.0); null when it is off. A question is never 'auto'. */

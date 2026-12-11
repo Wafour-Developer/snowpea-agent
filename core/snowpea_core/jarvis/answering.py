@@ -1113,6 +1113,82 @@ def _invalid(message: str) -> Exception:
     return RpcError(errors.INVALID_PARAMS, message)
 
 
+class _NotRememberable(Exception):
+    """Why this request's answer may never become a decision record."""
+
+
+def _remember_subject(core: Any, kind: str, request: Any, session: Any = None, *,
+                      service: Any = None) -> tuple[JarvisPrecedentMatch, str | None]:
+    """What a remembered answer to ``request`` would match, and its project; raise
+    :class:`_NotRememberable` when no answer to it may be remembered.  The one
+    eligibility check behind ``remember`` and ``rememberable`` (hotfix 0.2.113)."""
+    from snowpea_core.jarvis.service import question_text, service_of
+    from snowpea_core.session.workspaces import canonical
+
+    if service is None:
+        service = service_of(core)
+    if getattr(request, "personOnly", None):
+        raise _NotRememberable("a person-only request is never remembered for Jarvis")
+    if session is None:
+        session = core.sessions.get(request.sessionId)
+    if session is not None and (service.browser_host(session)
+                                or service.jarvis_browser_session(session)
+                                or service.in_jarvis_family(session)):
+        raise _NotRememberable(
+            "a browser session's or Jarvis's own requests are never remembered")
+    project = canonical(session.workdir) if session is not None else None
+    if kind == "approval":
+        classified = (service.classified(request.requestId)
+                      or service.classify_request(request, session))
+        classify, project = classified
+        verdict = service.engine._verdict(classify)
+        if verdict.classification != "risky":
+            raise _NotRememberable(
+                f"the engine judges this request {verdict.classification}; only a 'risky' one "
+                "can be remembered (guarded classes need a delegation grant)")
+        command, path = dec.approval_subject(request.tool, request.args)
+        resolved = dec.resolve_path(path, project) if command is None else None
+        if command is None and resolved is None:
+            raise _NotRememberable("only a command or a path can be remembered")
+        match = JarvisPrecedentMatch(tool=request.tool, classification="risky",
+                                     command=command, path=resolved)
+        live_text = approval_text(request)
+    else:
+        text, secret = question_text(request)
+        if secret or _GUARDED_QUESTION.search(text):
+            raise _NotRememberable(
+                "a secret or guarded question is always the person's to answer")
+        texts, options = dec.question_shape(request.questions)
+        match = JarvisPrecedentMatch(fingerprint=dec.question_fingerprint(request.questions),
+                                     optionsDigest=dec.options_digest(request.questions),
+                                     questions=texts, options=options)
+        live_text = text
+    refusal = precedent_refusal(service, kind, match, text=live_text)
+    if refusal is not None:
+        raise _NotRememberable(refusal)
+    return match, project
+
+
+def remember_refusal(core: Any, kind: str, request: Any, session: Any = None, *,
+                     service: Any = None) -> str | None:
+    """Why no answer to ``request`` may be remembered, or ``None`` when one may.
+
+    Sets ``ApprovalRequest.rememberable`` / ``QuestionRequest.rememberable`` when the
+    request is made, so a client offers "Remember" only where the daemon would keep it.
+    """
+    try:
+        _remember_subject(core, kind, request, session, service=service)
+    except _NotRememberable as exc:
+        return str(exc)
+    return None
+
+
+def remember_failure(exc: Exception) -> dict[str, str]:
+    """``rememberRefused`` for a ``remember`` the daemon skipped: the answer still went out."""
+    code = str(getattr(exc, "code", "") or "invalid_params")
+    return {"code": code, "reason": str(getattr(exc, "message", "") or exc)}
+
+
 def prepare_remember(core: Any, conn: Any, kind: str, request_id: str,
                      remember: JarvisRemember) -> RememberPlan:
     """Check a ``remember`` before the answer goes out; raise an RPC error if it may not be."""
@@ -1123,8 +1199,7 @@ def prepare_remember_as(core: Any, caller: Caller, kind: str, request_id: str,
                         remember: JarvisRemember) -> RememberPlan:
     """:func:`prepare_remember` for a caller already known: the messenger gateway passes
     ``Caller.messenger(platform, bound_person=…)`` for its "Remember" step (WP20)."""
-    from snowpea_core.jarvis.service import question_text, service_of
-    from snowpea_core.session.workspaces import canonical
+    from snowpea_core.jarvis.service import service_of
 
     try:
         dec._require_person(caller, core.settings, scope=remember.scope)
@@ -1137,41 +1212,10 @@ def prepare_remember_as(core: Any, caller: Caller, kind: str, request_id: str,
         request = core.questions.get(request_id)
     if request is None:
         raise _invalid(f"no pending {kind} {request_id}")
-    if getattr(request, "personOnly", None):
-        raise _invalid("a person-only request is never remembered for Jarvis")
-    session = core.sessions.get(request.sessionId)
-    if session is not None and (service.browser_host(session)
-                                or service.jarvis_browser_session(session)
-                                or service.in_jarvis_family(session)):
-        raise _invalid("a browser session's or Jarvis's own requests are never remembered")
-    project = canonical(session.workdir) if session is not None else None
-    if kind == "approval":
-        classified = service.classified(request_id) or service.classify_request(request, session)
-        classify, project = classified
-        verdict = service.engine._verdict(classify)
-        if verdict.classification != "risky":
-            raise _invalid(
-                f"the engine judges this request {verdict.classification}; only a 'risky' one "
-                "can be remembered (guarded classes need a delegation grant)")
-        command, path = dec.approval_subject(request.tool, request.args)
-        resolved = dec.resolve_path(path, project) if command is None else None
-        if command is None and resolved is None:
-            raise _invalid("only a command or a path can be remembered")
-        match = JarvisPrecedentMatch(tool=request.tool, classification="risky",
-                                     command=command, path=resolved)
-        live_text = approval_text(request)
-    else:
-        text, secret = question_text(request)
-        if secret or _GUARDED_QUESTION.search(text):
-            raise _invalid("a secret or guarded question is always the person's to answer")
-        texts, options = dec.question_shape(request.questions)
-        match = JarvisPrecedentMatch(fingerprint=dec.question_fingerprint(request.questions),
-                                     optionsDigest=dec.options_digest(request.questions),
-                                     questions=texts, options=options)
-        live_text = text
-    refusal = precedent_refusal(service, kind, match, text=live_text)
-    if refusal is not None:
-        raise _invalid(refusal)
+    try:
+        match, project = _remember_subject(core, kind, request)
+    except _NotRememberable as exc:
+        raise _invalid(str(exc)) from exc
     if remember.scope == "session":
         target: str | None = request.sessionId
     elif remember.scope == "project":
@@ -1466,6 +1510,8 @@ __all__ = [
     "prepare_remember",
     "prepare_remember_as",
     "question_fp",
+    "remember_failure",
+    "remember_refusal",
     "stats",
     "tools",
     "literal_slice",

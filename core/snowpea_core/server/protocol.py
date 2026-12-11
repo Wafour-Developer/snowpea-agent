@@ -2823,8 +2823,10 @@ class JarvisRemember(Payload):
     the person's answer also becomes a decision record Jarvis may cite for similar
     requests.  Only a person's own answer makes one; a remote web login may not make a
     'global' one (jarvis_person_only).  An approval is remembered only when the engine
-    judged it 'risky' (never a guarded or never-delegable one); refused (invalid_params)
-    before anything is answered otherwise.
+    judged it 'risky' (never a guarded or never-delegable one).  A ``remember`` that may
+    not be kept never stops the answer (hotfix 0.2.113): the answer is applied, no record
+    is made, and the result's ``rememberRefused`` says why.  The request's
+    ``rememberable`` says up front whether one would be kept.
     """
 
     scope: JarvisPrecedentScope = Field(
@@ -2838,6 +2840,16 @@ class JarvisRemember(Payload):
     never: bool = Field(
         default=False, description="No expiry, chosen explicitly by the person."
     )
+
+
+class RememberRefusal(Payload):
+    """Why a ``remember`` was skipped while the answer itself went out (hotfix 0.2.113)."""
+
+    code: str = Field(
+        description="The error code the remember alone earned: 'invalid_params' or "
+        "'jarvis_person_only'."
+    )
+    reason: str = Field(description="Why no decision record was made, for the person.")
 
 #: The buttons a proposal card may carry besides confirm/decline (M90 §3.1).
 ProposalActionId = Literal[
@@ -3166,6 +3178,17 @@ class ApprovalRequest(Payload):
             "Null otherwise."
         ),
     )
+    rememberable: bool | None = Field(
+        default=None,
+        description=(
+            "M90 (jarvisPrecedents, hotfix 0.2.113): whether a person's answer may also be "
+            "remembered as a decision record (the same check respond's remember makes). "
+            "False for a person-only, guarded or secret request, a browser session's or "
+            "Jarvis's own, an approval the engine does not judge 'risky', or one matching "
+            "the person's alwaysAsk patterns: offer no \"Remember\" step then. Null from "
+            "an older daemon or when it could not tell; a client then uses its own rules."
+        ),
+    )
 
 
 class ApprovalAskParams(Payload):
@@ -3490,6 +3513,18 @@ class QuestionRequest(Payload):
         default=None,
         description="As ApprovalRequest.jarvisRecommendation (M90, jarvisPrecedents).",
     )
+    rememberable: bool | None = Field(
+        default=None,
+        description=(
+            "As ApprovalRequest.rememberable (M90, hotfix 0.2.113): whether a person's "
+            "answer may also be remembered as a decision record (the same check respond's "
+            "remember makes). False for a person-only, guarded or secret request, a "
+            "browser session's or Jarvis's own, an approval the engine does not judge "
+            "'risky', or one matching the person's alwaysAsk patterns: offer no "
+            "\"Remember\" step then. Null from an older daemon or when it could not tell; "
+            "a client then uses its own rules."
+        ),
+    )
 
 
 class QuestionListResult(Payload):
@@ -3525,9 +3560,22 @@ class QuestionRespondParams(Payload):
         default=None,
         description=(
             "M90 (jarvisPrecedents): as ApprovalRespondParams.remember — the answer becomes "
-            "a decision record Jarvis may cite when the same question comes again. Refused "
-            "(invalid_params) before answering for an empty answer, a secret question or "
-            "one that mentions a guarded action."
+            "a decision record Jarvis may cite when the same question comes again. Never "
+            "kept for an empty answer, a secret question or one that mentions a guarded "
+            "action; the answer is still applied and the result's rememberRefused says why "
+            "(hotfix 0.2.113)."
+        ),
+    )
+
+
+class QuestionRespondResult(Ok):
+    """``question.respond``'s result (hotfix 0.2.113: ``rememberRefused``)."""
+
+    rememberRefused: RememberRefusal | None = Field(
+        default=None,
+        description=(
+            "Set when the call carried a remember the daemon did not keep; the answer was "
+            "still applied. Null otherwise."
         ),
     )
 
@@ -8355,6 +8403,10 @@ class ApprovalRespondResult(Ok):
             "The scope that applies to this answer (as ApprovalResolvedNotification.scope); "
             "null for a deny or when the request had already been answered."
         ),
+    )
+    rememberRefused: RememberRefusal | None = Field(
+        default=None,
+        description="As QuestionRespondResult.rememberRefused (hotfix 0.2.113).",
     )
 
 
@@ -14905,7 +14957,7 @@ METHODS: dict[str, RpcMethod] = {
         _m(
             "question.respond",
             QuestionRespondParams,
-            Ok,
+            QuestionRespondResult,
             "Answer a pending question and unblock the turn.",
         ),
         _m(

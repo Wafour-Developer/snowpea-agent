@@ -414,33 +414,32 @@ async def test_remember_is_a_persons_and_never_for_the_never_list(tmp_path: Path
     try:
         worker = await rig.worker()
         push = await rig.approval(worker, "git push origin main")
-        with pytest.raises(RpcError) as refused:
-            await approval_respond_handler(_conn(), ApprovalRespondParams(
-                requestId=push.requestId, decision="allow",
-                remember=JarvisRemember(scope="project")), rig.core)
-        assert refused.value.code == "invalid_params"
-        # Refused before anything was answered.
-        assert rig.core.approvals.get(push.requestId) is not None
-        await rig.core.approvals.respond(push.requestId, "deny")
+        # Hotfix 0.2.113: the remember is skipped (rememberRefused), never the answer.
+        result = await approval_respond_handler(_conn(), ApprovalRespondParams(
+            requestId=push.requestId, decision="deny",
+            remember=JarvisRemember(scope="project")), rig.core)
+        assert result.rememberRefused is not None
+        assert result.rememberRefused.code == "invalid_params"
 
+        # A browser host cannot answer this approval at all (its own rule, not remember's);
+        # a remote login cannot make a global record, but its answer goes out.
         build = await rig.approval(worker, "make build")
-        # A browser host cannot make one; a remote login cannot make a global one.
-        for conn, scope in ((_conn("browser"), "project"), (_conn("web", remote=True), "global")):
-            with pytest.raises(RpcError) as refused:
-                await approval_respond_handler(conn, ApprovalRespondParams(
-                    requestId=build.requestId, decision="allow",
-                    remember=JarvisRemember(scope=scope)), rig.core)
-            assert refused.value.code == "jarvis_person_only"
-        assert rig.core.approvals.get(build.requestId) is not None
+        with pytest.raises(RpcError):
+            await approval_respond_handler(_conn("browser"), ApprovalRespondParams(
+                requestId=build.requestId, decision="deny",
+                remember=JarvisRemember(scope="project")), rig.core)
+        result = await approval_respond_handler(_conn("web", remote=True), ApprovalRespondParams(
+            requestId=build.requestId, decision="deny",
+            remember=JarvisRemember(scope="global")), rig.core)
+        assert result.rememberRefused is not None
+        assert result.rememberRefused.code == "jarvis_person_only"
         assert answering.decisions_of(rig.service).list() == []
-        await rig.core.approvals.respond(build.requestId, "deny")
 
         secret = await rig.question(worker, "Which API token should I use?")
-        with pytest.raises(RpcError):
-            await question_respond_handler(_conn(), QuestionRespondParams(
-                requestId=secret.requestId, answers=[{"text": "none"}],  # type: ignore[list-item]
-                remember=JarvisRemember()), rig.core)
-        await rig.core.questions.respond(secret.requestId, [{"text": "n"}])
+        result = await question_respond_handler(_conn(), QuestionRespondParams(
+            requestId=secret.requestId, answers=[{"text": "none"}],  # type: ignore[list-item]
+            remember=JarvisRemember()), rig.core)
+        assert result.rememberRefused is not None
         assert answering.decisions_of(rig.service).list() == []
     finally:
         await rig.stop()

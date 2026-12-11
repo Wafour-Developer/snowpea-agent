@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -292,6 +293,12 @@ class JarvisService:
             sessions.summary_extras = self.summary_fields
             # 1.56.0: a new session's switch (default, inherited, or Jarvis's own).
             sessions.on_created = self.session_created
+        # Hotfix 0.2.113: every request says whether its answer may be remembered
+        # (jarvisPrecedents works with Jarvis mode on or off).
+        for queue_name, kind in (("approvals", "approval"), ("questions", "question")):
+            queue = getattr(core, queue_name, None)
+            if queue is not None and hasattr(queue, "remember_check"):
+                queue.remember_check = functools.partial(self.rememberable, kind)
         from snowpea_core.tools.host_tools import HOST_TOOLS
 
         # A Jarvis browser session ends when its browser host goes away.
@@ -1312,6 +1319,12 @@ class JarvisService:
 
     def classified(self, request_id: str) -> tuple[ClassifyRequest, str | None] | None:
         return self._classified.get(request_id)
+
+    def rememberable(self, kind: str, request: Any, session: Any) -> bool:
+        """``rememberable`` for a new request: the check ``remember`` makes on respond."""
+        from snowpea_core.jarvis.answering import remember_refusal
+
+        return remember_refusal(self.core, kind, request, session, service=self) is None
 
     def route_question(
         self, request: QuestionRequest | dict[str, Any], session: Any, interactive: bool = False

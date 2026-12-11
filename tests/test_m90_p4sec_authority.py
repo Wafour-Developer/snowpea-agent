@@ -232,13 +232,15 @@ async def test_remember_never_saves_an_always_ask_request(tmp_path: Path) -> Non
         worker = await rig.worker()
         build = await rig.approval(worker, "make build")
         assert build.route == "person"
-        with pytest.raises(RpcError) as refused:
-            await approval_respond_handler(_conn(), ApprovalRespondParams(
-                requestId=build.requestId, decision="allow",
-                remember=JarvisRemember(scope="project")), rig.core)
-        assert refused.value.code == "invalid_params" and "alwaysAsk" in refused.value.message
+        assert build.rememberable is False
+        # Hotfix 0.2.113: the answer goes out, only the record is skipped.
+        result = await approval_respond_handler(_conn(), ApprovalRespondParams(
+            requestId=build.requestId, decision="deny",
+            remember=JarvisRemember(scope="project")), rig.core)
+        assert result.rememberRefused is not None
+        assert (result.rememberRefused.code == "invalid_params"
+                and "alwaysAsk" in result.rememberRefused.reason)
         assert answering.decisions_of(rig.service).list() == []
-        await rig.core.approvals.respond(build.requestId, "deny")
         # A proposal for it is refused as well ...
         jarvis = rig.service.session()
         _person_turn(jarvis, "from now on make build is always fine")

@@ -8,7 +8,7 @@ import { render } from "ink";
 import { describe, expect, it } from "vitest";
 
 import { App } from "../src/app.js";
-import { EXPIRIES, rememberOffered, rememberParam, rememberScopes } from "../src/slash/remember.js";
+import { EXPIRIES, rememberOffered, rememberParam, rememberRefusedNote, rememberScopes } from "../src/slash/remember.js";
 import type { ApprovalRequestParams, ApprovalResponse, QuestionRequestParams } from "../src/rpc/sdk.js";
 import { fakeStdin, fakeStdout, sleep } from "./tty.js";
 
@@ -23,6 +23,21 @@ describe("rules", () => {
     expect(rememberOffered({ capabilities: caps, empty: true })).toBe(false);
   });
 
+  it("follows the request's rememberable when the daemon sends it (hotfix 0.2.113)", () => {
+    expect(rememberOffered({ capabilities: caps, rememberable: false })).toBe(false);
+    expect(rememberOffered({ capabilities: caps, rememberable: true })).toBe(true);
+    expect(rememberOffered({ capabilities: caps, rememberable: null })).toBe(true);
+    // Still never without the capability or for an empty answer.
+    expect(rememberOffered({ capabilities: [], rememberable: true })).toBe(false);
+    expect(rememberOffered({ capabilities: caps, rememberable: true, empty: true })).toBe(false);
+  });
+
+  it("says when the daemon answered but did not remember", () => {
+    expect(rememberRefusedNote({ ok: true })).toBeNull();
+    expect(rememberRefusedNote(undefined)).toBeNull();
+    expect(rememberRefusedNote({ ok: true, rememberRefused: { code: "invalid_params", reason: "guarded" } })).toBe("Answered, but not remembered: guarded.");
+  });
+
   it("everywhere only for a local person; 30 days first; at most 180 days; or never", () => {
     expect(rememberScopes(true)).toEqual(["session", "project", "global"]);
     expect(rememberScopes(false)).toEqual(["session", "project"]);
@@ -34,11 +49,23 @@ describe("rules", () => {
   });
 });
 
-function fakeClient(capabilities: string[]) {
+/** How the fake daemon answers question.respond / approval.respond with a remember. */
+type RespondMode = "ok" | "refusedRemember" | "oldCoreRejects";
+
+const OLD_CORE_ERROR = new Error("a secret or guarded question is always the person's to answer");
+
+function fakeClient(capabilities: string[], respond: RespondMode = "ok") {
   let onApproval: ((request: ApprovalRequestParams) => Promise<ApprovalResponse>) | undefined;
   let onQuestion: ((request: QuestionRequestParams) => Promise<unknown>) | undefined;
   const approvals: Array<{ requestId: string; decision: string; scope: string; remember?: any }> = [];
   const questions: Array<{ requestId: string; answers: any; remember?: any }> = [];
+  const result = (remember: any): unknown => {
+    if (remember && respond === "oldCoreRejects") throw OLD_CORE_ERROR;
+    if (remember && respond === "refusedRemember") {
+      return { ok: true, rememberRefused: { code: "invalid_params", reason: "a secret or guarded question is always the person's to answer" } };
+    }
+    return { ok: true };
+  };
   return {
     approvals,
     questions,
@@ -58,9 +85,11 @@ function fakeClient(capabilities: string[]) {
     interrupt: async () => undefined,
     respondApproval: async (requestId: string, decision: string, scope: string, _reason?: string, _proposal?: unknown, remember?: any) => {
       approvals.push({ requestId, decision, scope, remember });
+      return result(remember);
     },
     respondQuestion: async (requestId: string, answers: any, remember?: any) => {
       questions.push({ requestId, answers, remember });
+      return result(remember);
     },
     ask(extra: Record<string, unknown> = {}): Promise<ApprovalResponse> {
       return onApproval!({ requestId: "req-1", tool: "shell", risk: "high", args: { command: "git push origin main" }, ...extra } as ApprovalRequestParams);
@@ -164,5 +193,110 @@ describe("question prompt", () => {
     instance.unmount();
     expect(client.questions).toHaveLength(1);
     expect(client.questions[0]!.remember.scope).toBe("session");
+  });
+});
+
+/** Pick the first option and submit; true when the remember step showed. */
+async function answerFirst(stdin: { write: (s: string) => void }, stdout: { text: () => string }): Promise<boolean> {
+  await key(stdin, "1");
+  await key(stdin, "\r");
+  let text = stdout.text();
+  for (let i = 0; i < 4 && !text.includes("Remember this answer"); i += 1) {
+    if (text.includes("Remember this answer")) break;
+    await key(stdin, "\r");
+    text = stdout.text();
+  }
+  return text.includes("Remember this answer");
+}
+
+describe("question prompt: the answer always goes out (hotfix 0.2.113)", () => {
+  const tagQuestion = {
+    requestId: "q-tag",
+    questions: [{ question: "Which tag?", header: "Tag", options: [{ label: "v0.2.112", description: "latest stable tag" }, { label: "main", description: "" }] }],
+  };
+
+  it("offers no remember step when the request is not rememberable", async () => {
+    const client = fakeClient(["jarvisPrecedents"]);
+    const { stdin, stdout, instance } = await open(client);
+    const answer = client.askQuestion({ ...tagQuestion, rememberable: false });
+    await sleep(300);
+    const offered = await answerFirst(stdin, stdout);
+    instance.unmount();
+    expect(offered).toBe(false);
+    await expect(answer).resolves.toMatchObject({ answers: [{ selected: ["v0.2.112"] }] });
+    expect(client.questions).toEqual([]);
+  });
+
+  it("'no, just this once' sends no remember", async () => {
+    const client = fakeClient(["jarvisPrecedents"]);
+    const { stdin, stdout, instance } = await open(client);
+    const answer = client.askQuestion();
+    await sleep(300);
+    expect(await answerFirst(stdin, stdout)).toBe(true);
+    await key(stdin, "n");
+    instance.unmount();
+    await expect(answer).resolves.toMatchObject({ answers: [{ selected: ["Postgres"] }] });
+    expect(client.questions).toEqual([]);
+  });
+
+  it("shows a note when the daemon answered but skipped the remember", async () => {
+    const client = fakeClient(["jarvisPrecedents"], "refusedRemember");
+    const { stdin, stdout, instance } = await open(client);
+    void client.askQuestion(tagQuestion);
+    await sleep(300);
+    expect(await answerFirst(stdin, stdout)).toBe(true);
+    await key(stdin, "1");
+    await key(stdin, "1");
+    await sleep(100);
+    const text = stdout.text();
+    instance.unmount();
+    expect(client.questions).toHaveLength(1);
+    expect(text).toContain("not remembered");
+  });
+
+  it("still answers when an older daemon refuses the whole call for the remember", async () => {
+    const client = fakeClient(["jarvisPrecedents"], "oldCoreRejects");
+    const { stdin, stdout, instance } = await open(client);
+    const answer = client.askQuestion(tagQuestion);
+    await sleep(300);
+    expect(await answerFirst(stdin, stdout)).toBe(true);
+    await key(stdin, "1");
+    await key(stdin, "1");
+    await sleep(100);
+    const text = stdout.text();
+    instance.unmount();
+    expect(client.questions).toHaveLength(1);
+    // The plain reply carries the person's answer; the agent is not left waiting.
+    await expect(Promise.race([answer, sleep(500).then(() => "still waiting")])).resolves.toMatchObject({ answers: [{ selected: ["v0.2.112"] }] });
+    expect(text).toContain("not remembered");
+    expect(text).not.toContain("RpcError");
+  });
+});
+
+describe("approval prompt: the answer always goes out (hotfix 0.2.113)", () => {
+  it("offers no remember step when the request is not rememberable", async () => {
+    const client = fakeClient(["jarvisPrecedents"]);
+    const { stdin, stdout, instance } = await open(client);
+    const answer = client.ask({ rememberable: false });
+    await sleep(300);
+    await key(stdin, "y");
+    const text = stdout.text();
+    instance.unmount();
+    expect(text).not.toContain("Remember this answer");
+    await expect(answer).resolves.toMatchObject({ decision: "allow" });
+  });
+
+  it("still answers when an older daemon refuses the whole call for the remember", async () => {
+    const client = fakeClient(["jarvisPrecedents"], "oldCoreRejects");
+    const { stdin, instance } = await open(client);
+    const answer = client.ask();
+    await sleep(300);
+    await key(stdin, "y");
+    await key(stdin, "2");
+    await key(stdin, "1");
+    await sleep(100);
+    instance.unmount();
+    expect(client.approvals).toHaveLength(1);
+    await expect(Promise.race([answer, sleep(500).then(() => "still waiting")])).resolves.toMatchObject({ decision: "allow" });
   });
 });

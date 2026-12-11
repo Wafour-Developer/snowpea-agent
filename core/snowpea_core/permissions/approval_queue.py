@@ -578,6 +578,9 @@ class ApprovalQueue:
         #: interactive)`` returns ``ApprovalRequest.route`` before the request
         #: goes on the wire, or ``None`` (Jarvis mode off).  Must not block.
         self.router: Any = None
+        #: ``remember_check(request, session)`` -> ``ApprovalRequest.rememberable``
+        #: (hotfix 0.2.113; set by the Jarvis service).  Must not block.
+        self.remember_check: Any = None
         #: The daemon's core (set by ``app_server``): the security lists read the
         #: registered projects and Jarvis's ledger through it.
         self.core: Any = None
@@ -1084,6 +1087,14 @@ class ApprovalQueue:
                 route = "person"
             if route is not None:
                 request = request.model_copy(update={"route": route})
+        if self.remember_check is not None:
+            try:
+                rememberable = self.remember_check(request, session)
+            except Exception:  # noqa: BLE001 - unknown: the client uses its own rules
+                log.debug("no rememberable for %s", request.requestId, exc_info=True)
+                rememberable = None
+            if rememberable is not None:
+                request = request.model_copy(update={"rememberable": bool(rememberable)})
         loop = asyncio.get_running_loop()
         entry = _Pending(
             request=request,

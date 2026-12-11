@@ -77,6 +77,8 @@ from snowpea_core.server.protocol import (
     ProviderVisionResetResult,
     QuestionListResult,
     QuestionRespondParams,
+    QuestionRespondResult,
+    RememberRefusal,
     SessionCompactParams,
     SessionCompactResult,
     SessionCreateParams,
@@ -1413,13 +1415,7 @@ async def approval_list_handler(
 async def approval_respond_handler(
     conn: RpcConnection, params: ApprovalRespondParams, core: Core
 ) -> ApprovalRespondResult:
-    plan = None
-    if params.remember is not None:
-        # M90 §18.5: checked before the answer goes out, so a refusal answers nothing.
-        from snowpea_core.jarvis import answering
-
-        plan = answering.prepare_remember(core, conn, "approval", params.requestId,
-                                          params.remember)
+    plan, refused = _prepare_remember(core, conn, "approval", params.requestId, params.remember)
     applied = await core.approvals.respond(
         params.requestId,
         params.decision,
@@ -1435,9 +1431,32 @@ async def approval_respond_handler(
         action=params.action,
     )
     if plan is not None and applied is not None:
+        from snowpea_core.jarvis import answering
+
         answering.apply_remember(core, plan, decision=applied.decision, reason=params.reason)
     scope = applied.scope if applied is not None and applied.allowed else None
-    return ApprovalRespondResult(ok=True, scope=scope)  # type: ignore[arg-type]
+    return ApprovalRespondResult(ok=True, scope=scope,  # type: ignore[arg-type]
+                                 rememberRefused=refused)
+
+
+def _prepare_remember(core: Core, conn: RpcConnection, kind: str, request_id: str,
+                      remember: Any) -> tuple[Any, RememberRefusal | None]:
+    """M90 §18.5 ``remember``, checked before the answer goes out.
+
+    Hotfix 0.2.113: a ``remember`` the daemon may not keep (a guarded or secret
+    question, a person-only request, a caller that is not a person, …) never
+    stops the answer: the person can always answer their own request. Only the
+    record is skipped, and ``rememberRefused`` says why.
+    """
+    if remember is None:
+        return None, None
+    from snowpea_core.jarvis import answering
+
+    try:
+        return answering.prepare_remember(core, conn, kind, request_id, remember), None
+    except RpcError as exc:
+        log.info("not remembering the answer to %s %s: %s", kind, request_id, exc.message)
+        return None, RememberRefusal.model_validate(answering.remember_failure(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -1459,7 +1478,7 @@ async def question_list_handler(
 
 async def question_respond_handler(
     conn: RpcConnection, params: QuestionRespondParams, core: Core
-) -> Ok:
+) -> QuestionRespondResult:
     """Answer a batch from any person's surface; a question carries no authority.
 
     A browser or connector answers its own sessions' questions, another
@@ -1472,13 +1491,7 @@ async def question_respond_handler(
         answer_refusal(conn, core.sessions.get(pending.request.sessionId), params.requestId,
                        "question", origin_conn=pending.origin_conn, actor=params.actor,
                        route=pending.request.route)
-    plan = None
-    if params.remember is not None:
-        # M90 §18.5: checked before the answer goes out, so a refusal answers nothing.
-        from snowpea_core.jarvis import answering
-
-        plan = answering.prepare_remember(core, conn, "question", params.requestId,
-                                          params.remember)
+    plan, refused = _prepare_remember(core, conn, "question", params.requestId, params.remember)
     answers = [answer.model_dump(mode="json") for answer in params.answers]
     applied = await core.questions.respond(
         params.requestId,
@@ -1488,8 +1501,10 @@ async def question_respond_handler(
         actor=params.actor,
     )
     if plan is not None and applied:
+        from snowpea_core.jarvis import answering
+
         answering.apply_remember(core, plan, answers=answers)
-    return Ok(ok=True)
+    return QuestionRespondResult(ok=True, rememberRefused=refused)
 
 
 async def provider_list_handler(

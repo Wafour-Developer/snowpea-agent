@@ -25,7 +25,14 @@ export function rememberOffered(input: {
   guard?: string | null;
   secret?: boolean;
   empty?: boolean;
+  /**
+   * The request's own `rememberable` (core 0.2.113+): false means the daemon would
+   * not keep it (a guarded or secret question, an approval not judged risky, an
+   * alwaysAsk match …), so the step is not offered. Absent: the rules above.
+   */
+  rememberable?: boolean | null;
 }): boolean {
+  if (input.rememberable === false) return false;
   return (
     input.capabilities.includes(REMEMBER_CAPABILITY) &&
     input.personOnly !== true &&
@@ -33,6 +40,16 @@ export function rememberOffered(input: {
     input.secret !== true &&
     input.empty !== true
   );
+}
+
+/**
+ * The note for an answer that went out while its `remember` did not
+ * (`rememberRefused` on the respond result, core 0.2.113+), or null.
+ */
+export function rememberRefusedNote(result: unknown): string | null {
+  const refused = (result as { rememberRefused?: { reason?: string } | null } | null | undefined)?.rememberRefused;
+  if (!refused) return null;
+  return `Answered, but not remembered: ${refused.reason || "the daemon keeps no record for this request"}.`;
 }
 
 /** Scopes a person may pick: everywhere only for a local person. */

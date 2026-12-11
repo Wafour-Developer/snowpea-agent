@@ -69,7 +69,7 @@ import { runDecisionsCommand } from "./hooks/decisions.js";
 import { ordersSubCommands, parseOrdersCommand } from "./slash/orders.js";
 import { runOrdersCommand } from "./hooks/orders.js";
 import { RememberStep } from "./components/RememberStep.js";
-import { rememberOffered, type Remember } from "./slash/remember.js";
+import { rememberOffered, rememberRefusedNote, type Remember } from "./slash/remember.js";
 import { WebScreen } from "./components/WebScreen.js";
 import { useWebScreen, type WebScreenHook } from "./hooks/useWebScreen.js";
 import { webRemoteSupported } from "./state/web-remote.js";
@@ -3458,17 +3458,28 @@ export function App({
         // back to the model as the tool's refusal (M15b §1).
         const { decision, scope } = answer;
         if (requestId) rememberChosenScope(requestId, decision, scope);
+        const reply = (): void => resolve?.(reason ? { decision, scope, reason } : { decision, scope });
         if (requestId && remember) {
           // The interactive reply cannot carry `remember`: answer through approval.respond, like a proposal's press.
+          // Hotfix 0.2.113: the person's answer always goes out. Core 0.2.113+ skips a
+          // remember it may not keep (rememberRefused); an older core refused the whole
+          // call before answering, so the answer then goes out as the plain reply.
           void client
             .respondApproval(requestId, decision, scope, reason, undefined, remember)
-            .catch((error: unknown) => dispatch({ type: "error", message: rpcErrorText(error) }));
+            .then((result: unknown) => {
+              const note = rememberRefusedNote(result);
+              if (note) dispatch({ type: "note", text: note });
+            })
+            .catch((error: unknown) => {
+              reply();
+              dispatch({ type: "note", text: `Answered, but not remembered: ${rpcErrorText(error)}` });
+            });
           return;
         }
-        resolve?.(reason ? { decision, scope, reason } : { decision, scope });
+        reply();
       };
       // M90 §18.5: offer "remember this answer" before the answer goes out.
-      if (entry && rememberOffered({ capabilities: client.serverCapabilities?.() ?? [], personOnly: entry.personOnly === true, guard: (entry as { guard?: string | null }).guard ?? null })) {
+      if (entry && rememberOffered({ capabilities: client.serverCapabilities?.() ?? [], personOnly: entry.personOnly === true, guard: (entry as { guard?: string | null }).guard ?? null, rememberable: (entry as { rememberable?: boolean | null }).rememberable ?? null })) {
         setRememberAsk({
           done: (remember) => {
             setRememberAsk(null);
@@ -3523,13 +3534,25 @@ export function App({
         if (requestId) dispatch({ type: "question/resolved", requestId });
         if (requestId && remember) {
           // The interactive reply cannot carry `remember`: answer through question.respond.
-          void client.respondQuestion(requestId, answers, remember).catch((error: unknown) => dispatch({ type: "error", message: rpcErrorText(error) }));
+          // Hotfix 0.2.113: the person's answer always goes out (see decideApproval):
+          // a skipped remember is a note, and an older core's refusal of the whole
+          // call (a guarded or secret question) falls back to the plain reply.
+          void client
+            .respondQuestion(requestId, answers, remember)
+            .then((result: unknown) => {
+              const note = rememberRefusedNote(result);
+              if (note) dispatch({ type: "note", text: note });
+            })
+            .catch((error: unknown) => {
+              resolve?.({ answers });
+              dispatch({ type: "note", text: `Answered, but not remembered: ${rpcErrorText(error)}` });
+            });
           return;
         }
         resolve?.({ answers });
       };
       // M90 §18.5: not for a person-only batch, a secret answer or a declined (empty) one.
-      const q = entry as { personOnly?: boolean; neverDelegable?: boolean; kind?: string | null; questions?: Array<{ secret?: boolean }> } | null;
+      const q = entry as { personOnly?: boolean; neverDelegable?: boolean; kind?: string | null; questions?: Array<{ secret?: boolean }>; rememberable?: boolean | null } | null;
       if (
         entry &&
         rememberOffered({
@@ -3537,6 +3560,7 @@ export function App({
           personOnly: q?.personOnly === true || q?.neverDelegable === true || q?.kind === "mode",
           secret: (q?.questions ?? []).some((question) => question.secret === true),
           empty: answers.length === 0,
+          rememberable: q?.rememberable ?? null,
         })
       ) {
         setRememberAsk({
@@ -3566,10 +3590,21 @@ export function App({
             // Core kept an allow narrower than chosen: the result's scope says what applies.
             const line = respondResultNote(requestId, result as { scope?: string | null } | null, known);
             if (line) dispatch({ type: "note", text: line });
+            const note = rememberRefusedNote(result);
+            if (note) dispatch({ type: "note", text: note });
           })
-          .catch((error: unknown) => dispatch({ type: "error", message: rpcErrorText(error) }));
+          .catch((error: unknown) => {
+            if (!remember) {
+              dispatch({ type: "error", message: rpcErrorText(error) });
+              return;
+            }
+            // Hotfix 0.2.113: an older core refused the whole call for the remember
+            // alone; the answer still goes out, without it.
+            dispatch({ type: "note", text: `Answered, but not remembered: ${rpcErrorText(error)}` });
+            send(null);
+          });
       };
-      if (rememberOffered({ capabilities: client.serverCapabilities?.() ?? [], personOnly, guard: (known as { guard?: string | null } | undefined)?.guard ?? null })) {
+      if (rememberOffered({ capabilities: client.serverCapabilities?.() ?? [], personOnly, guard: (known as { guard?: string | null } | undefined)?.guard ?? null, rememberable: (known as { rememberable?: boolean | null } | undefined)?.rememberable ?? null })) {
         setRememberAsk({
           done: (remember) => {
             setRememberAsk(null);
