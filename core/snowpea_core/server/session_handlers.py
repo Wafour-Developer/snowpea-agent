@@ -1409,6 +1409,10 @@ async def approval_list_handler(
                                       person_only=bool(r.personOnly), route=r.route,
                                       request=r, lookup=core.sessions.get)
     ]
+    # 0.2.113: rememberable as it is now (Jarvis on, the session shared), never stale.
+    from snowpea_core.jarvis.answering import with_rememberable
+
+    requests = [with_rememberable(core, "approval", r) for r in requests]
     return ApprovalListResult(requests=requests)
 
 
@@ -1473,6 +1477,9 @@ async def question_list_handler(
     requests = [r for r in requests
                 if settings_gate.list_visible(_conn, core.sessions.get(r.sessionId),
                                               route=r.route)]
+    from snowpea_core.jarvis.answering import with_rememberable
+
+    requests = [with_rememberable(core, "question", r) for r in requests]
     return QuestionListResult(requests=requests)
 
 

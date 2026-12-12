@@ -20,12 +20,15 @@ from snowpea_core.jarvis import answering
 from snowpea_core.server.protocol import (
     ApprovalRespondParams,
     JarvisRemember,
+    OptionalSessionParams,
     QuestionItem,
     QuestionOption,
     QuestionRespondParams,
 )
 from snowpea_core.server.session_handlers import (
+    approval_list_handler,
     approval_respond_handler,
+    question_list_handler,
     question_respond_handler,
 )
 
@@ -160,5 +163,78 @@ async def test_a_remote_global_remember_is_skipped_not_the_answer(tmp_path: Path
         assert (await asyncio.wait_for(asked, 5)).decision == "deny"
         assert rig.core.approvals.get(build.requestId) is None
         assert answering.decisions_of(rig.service).list() == []
+    finally:
+        await rig.stop()
+
+
+# -- owner rule: nothing is remembered that Jarvis could not use -------------------------
+
+
+async def test_jarvis_off_nothing_is_rememberable(tmp_path: Path) -> None:
+    rig = await _rig(tmp_path)
+    try:
+        await rig.service.disable()
+        assert rig.service.running is False
+        worker = await rig.worker()
+        db = await rig.question(worker, "Which db for tests?", ["sqlite", "postgres"])
+        build = await rig.approval(worker, "make build")
+        assert db.rememberable is False
+        assert build.rememberable is False
+        asked = rig.tasks[-2]
+        result = await question_respond_handler(_conn(), QuestionRespondParams(
+            requestId=db.requestId, answers=[{"selected": ["sqlite"]}],  # type: ignore[list-item]
+            remember=JarvisRemember(scope="session")), rig.core)
+        assert result.rememberRefused is not None
+        assert result.rememberRefused.code == "jarvis_off"
+        answers = await asyncio.wait_for(asked, 5)
+        assert answers[0].selected == ["sqlite"]
+        assert answering.decisions_of(rig.service).list() == []
+    finally:
+        await rig.stop()
+
+
+async def test_a_session_not_shared_with_jarvis_is_not_rememberable(tmp_path: Path) -> None:
+    rig = await _rig(tmp_path)
+    try:
+        worker = await rig.worker()
+        rig.service.engine.set_switch(worker.id, False, by="person")
+        assert not rig.service.sees(worker)
+        db = await rig.question(worker, "Which db for tests?", ["sqlite", "postgres"])
+        assert db.rememberable is False
+        asked = rig.tasks[-1]
+        result = await question_respond_handler(_conn(), QuestionRespondParams(
+            requestId=db.requestId, answers=[{"selected": ["postgres"]}],  # type: ignore[list-item]
+            remember=JarvisRemember(scope="session")), rig.core)
+        assert result.rememberRefused is not None
+        assert result.rememberRefused.code == "not_shared"
+        assert (await asyncio.wait_for(asked, 5))[0].selected == ["postgres"]
+        assert answering.decisions_of(rig.service).list() == []
+    finally:
+        await rig.stop()
+
+
+async def test_shared_and_eligible_is_rememberable_and_kept_current(tmp_path: Path) -> None:
+    rig = await _rig(tmp_path)
+    try:
+        worker = await rig.worker()
+        assert rig.service.running and rig.service.sees(worker)
+        db = await rig.question(worker, "Which db for tests?", ["sqlite", "postgres"])
+        build = await rig.approval(worker, "make build")
+        assert db.rememberable is True and build.rememberable is True
+        # The session's switch goes off while both wait: the flags follow, and the
+        # listings say so too, so no surface offers a step Jarvis could not use.
+        rig.service.engine.set_switch(worker.id, False, by="person")
+        await asyncio.sleep(0.1)
+        assert rig.core.questions.get(db.requestId).rememberable is False
+        assert rig.core.approvals.get(build.requestId).rememberable is False
+        listed_q = await question_list_handler(_conn(), OptionalSessionParams(), rig.core)
+        listed_a = await approval_list_handler(_conn(), OptionalSessionParams(), rig.core)
+        assert [r.rememberable for r in listed_q.requests if r.requestId == db.requestId] == [False]
+        assert [r.rememberable for r in listed_a.requests
+                if r.requestId == build.requestId] == [False]
+        # ... and back on.
+        rig.service.engine.set_switch(worker.id, True, by="person")
+        await asyncio.sleep(0.1)
+        assert rig.core.questions.get(db.requestId).rememberable is True
     finally:
         await rig.stop()

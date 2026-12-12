@@ -599,6 +599,7 @@ class JarvisService:
                 if live.status == "connected":
                     self._soon(ensure(mid))
         self.running = True
+        self._refresh_rememberable()
         self.core.approvals.router = self.route_approval
         self.core.questions.router = self.route_question
         self._tick_task = asyncio.ensure_future(self._tick_loop())
@@ -658,6 +659,7 @@ class JarvisService:
         if self.intake is not None:
             self.intake.detach()
         self.running = False
+        self._refresh_rememberable()
         # M90 §18.11: the sync jobs only exist while Jarvis runs.
         await self.sync_agenda()
         # M90 §3: open proposals are withdrawn (their cards close; nothing changes).
@@ -1320,11 +1322,19 @@ class JarvisService:
     def classified(self, request_id: str) -> tuple[ClassifyRequest, str | None] | None:
         return self._classified.get(request_id)
 
-    def rememberable(self, kind: str, request: Any, session: Any) -> bool:
-        """``rememberable`` for a new request: the check ``remember`` makes on respond."""
-        from snowpea_core.jarvis.answering import remember_refusal
+    def rememberable(self, kind: str, request: Any, session: Any) -> bool | None:
+        """``rememberable`` for a new request: the check ``remember`` makes on respond
+        (false while Jarvis mode is off or the session is not shared with Jarvis)."""
+        from snowpea_core.jarvis.answering import rememberable
 
-        return remember_refusal(self.core, kind, request, session, service=self) is None
+        return rememberable(self.core, kind, request, session, service=self)
+
+    def _refresh_rememberable(self) -> None:
+        """Jarvis started or stopped, or a switch changed: pending requests follow."""
+        from snowpea_core.jarvis.answering import refresh_rememberable
+
+        with contextlib.suppress(Exception):
+            refresh_rememberable(self.core, service=self)
 
     def route_question(
         self, request: QuestionRequest | dict[str, Any], session: Any, interactive: bool = False
@@ -1795,6 +1805,7 @@ class JarvisService:
         ).model_dump(mode="json")
         with contextlib.suppress(Exception):
             await self.core.hub.notify("jarvis.session.changed", payload)
+        self._refresh_rememberable()
         if not self.running or self.intake is None:
             return
         if not enabled:

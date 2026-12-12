@@ -508,7 +508,7 @@ export interface ApprovalListResult {
         sha256: string;
       })[] | null;
     } | null;
-    /** M90 (jarvisPrecedents, hotfix 0.2.113): whether a person's answer may also be remembered as a decision record (the same check respond's remember makes). False for a person-only, guarded or secret request, a browser session's or Jarvis's own, an approval the engine does not judge 'risky', or one matching the person's alwaysAsk patterns: offer no "Remember" step then. Null from an older daemon or when it could not tell; a client then uses its own rules. */
+    /** M90 (jarvisPrecedents, hotfix 0.2.113): whether a person's answer may also be remembered as a decision record (the same check respond's remember makes). False while Jarvis mode is off or the session is not shared with Jarvis (Jarvis could not use the record), and for a person-only, guarded or secret request, a browser session's or Jarvis's own, an approval the engine does not judge 'risky', or one matching the person's alwaysAsk patterns: offer no "Remember" step then. Kept current while the request waits (approval.list / question.list work it out when listed). Null from an older daemon or when it could not tell; a client then uses its own rules and Jarvis's state. */
     rememberable?: boolean | null;
     /** Id to answer with approval.respond. */
     requestId: string;
@@ -686,7 +686,7 @@ export interface ApprovalRequestParams {
       sha256: string;
     })[] | null;
   } | null;
-  /** M90 (jarvisPrecedents, hotfix 0.2.113): whether a person's answer may also be remembered as a decision record (the same check respond's remember makes). False for a person-only, guarded or secret request, a browser session's or Jarvis's own, an approval the engine does not judge 'risky', or one matching the person's alwaysAsk patterns: offer no "Remember" step then. Null from an older daemon or when it could not tell; a client then uses its own rules. */
+  /** M90 (jarvisPrecedents, hotfix 0.2.113): whether a person's answer may also be remembered as a decision record (the same check respond's remember makes). False while Jarvis mode is off or the session is not shared with Jarvis (Jarvis could not use the record), and for a person-only, guarded or secret request, a browser session's or Jarvis's own, an approval the engine does not judge 'risky', or one matching the person's alwaysAsk patterns: offer no "Remember" step then. Kept current while the request waits (approval.list / question.list work it out when listed). Null from an older daemon or when it could not tell; a client then uses its own rules and Jarvis's state. */
   rememberable?: boolean | null;
   /** Id to answer with approval.respond. */
   requestId: string;
@@ -772,7 +772,7 @@ export interface ApprovalRespondResult {
   ok?: boolean;
   /** As QuestionRespondResult.rememberRefused (hotfix 0.2.113). */
   rememberRefused?: {
-    /** The error code the remember alone earned: 'invalid_params' or 'jarvis_person_only'. */
+    /** Why the remember alone was skipped: 'jarvis_off' (Jarvis mode is not running), 'not_shared' (the session is not shared with Jarvis), 'invalid_params' (the request is never remembered) or 'jarvis_person_only' (the caller may not make this record). */
     code: string;
     /** Why no decision record was made, for the person. */
     reason: string;
@@ -8424,7 +8424,7 @@ export interface QuestionListResult {
       /** The free-text answer is a credential. A surface MUST mask it while it is typed, MUST NOT echo it into the transcript, and MUST NOT log it. Set for API keys and tokens; a URL or a project id is asked in the clear. */
       secret?: boolean;
     })[];
-    /** As ApprovalRequest.rememberable (M90, hotfix 0.2.113): whether a person's answer may also be remembered as a decision record (the same check respond's remember makes). False for a person-only, guarded or secret request, a browser session's or Jarvis's own, an approval the engine does not judge 'risky', or one matching the person's alwaysAsk patterns: offer no "Remember" step then. Null from an older daemon or when it could not tell; a client then uses its own rules. */
+    /** As ApprovalRequest.rememberable (M90, hotfix 0.2.113): whether a person's answer may also be remembered as a decision record (the same check respond's remember makes). False while Jarvis mode is off or the session is not shared with Jarvis, and for a person-only, guarded or secret request, a browser session's or Jarvis's own, an approval the engine does not judge 'risky', or one matching the person's alwaysAsk patterns: offer no "Remember" step then. Null from an older daemon or when it could not tell; a client then uses its own rules. */
     rememberable?: boolean | null;
     /** Id to answer with question.respond. */
     requestId: string;
@@ -8485,7 +8485,7 @@ export interface QuestionRequestParams {
     /** The free-text answer is a credential. A surface MUST mask it while it is typed, MUST NOT echo it into the transcript, and MUST NOT log it. Set for API keys and tokens; a URL or a project id is asked in the clear. */
     secret?: boolean;
   })[];
-  /** As ApprovalRequest.rememberable (M90, hotfix 0.2.113): whether a person's answer may also be remembered as a decision record (the same check respond's remember makes). False for a person-only, guarded or secret request, a browser session's or Jarvis's own, an approval the engine does not judge 'risky', or one matching the person's alwaysAsk patterns: offer no "Remember" step then. Null from an older daemon or when it could not tell; a client then uses its own rules. */
+  /** As ApprovalRequest.rememberable (M90, hotfix 0.2.113): whether a person's answer may also be remembered as a decision record (the same check respond's remember makes). False while Jarvis mode is off or the session is not shared with Jarvis, and for a person-only, guarded or secret request, a browser session's or Jarvis's own, an approval the engine does not judge 'risky', or one matching the person's alwaysAsk patterns: offer no "Remember" step then. Null from an older daemon or when it could not tell; a client then uses its own rules. */
   rememberable?: boolean | null;
   /** Id to answer with question.respond. */
   requestId: string;
@@ -8538,7 +8538,7 @@ export interface QuestionRespondResult {
   ok?: boolean;
   /** Set when the call carried a remember the daemon did not keep; the answer was still applied. Null otherwise. */
   rememberRefused?: {
-    /** The error code the remember alone earned: 'invalid_params' or 'jarvis_person_only'. */
+    /** Why the remember alone was skipped: 'jarvis_off' (Jarvis mode is not running), 'not_shared' (the session is not shared with Jarvis), 'invalid_params' (the request is never remembered) or 'jarvis_person_only' (the caller may not make this record). */
     code: string;
     /** Why no decision record was made, for the person. */
     reason: string;
@@ -13906,7 +13906,7 @@ export interface ApprovalPendingPayload {
         sha256: string;
       })[] | null;
     } | null;
-    /** M90 (jarvisPrecedents, hotfix 0.2.113): whether a person's answer may also be remembered as a decision record (the same check respond's remember makes). False for a person-only, guarded or secret request, a browser session's or Jarvis's own, an approval the engine does not judge 'risky', or one matching the person's alwaysAsk patterns: offer no "Remember" step then. Null from an older daemon or when it could not tell; a client then uses its own rules. */
+    /** M90 (jarvisPrecedents, hotfix 0.2.113): whether a person's answer may also be remembered as a decision record (the same check respond's remember makes). False while Jarvis mode is off or the session is not shared with Jarvis (Jarvis could not use the record), and for a person-only, guarded or secret request, a browser session's or Jarvis's own, an approval the engine does not judge 'risky', or one matching the person's alwaysAsk patterns: offer no "Remember" step then. Kept current while the request waits (approval.list / question.list work it out when listed). Null from an older daemon or when it could not tell; a client then uses its own rules and Jarvis's state. */
     rememberable?: boolean | null;
     /** Id to answer with approval.respond. */
     requestId: string;
@@ -15010,7 +15010,7 @@ export interface QuestionPendingPayload {
       /** The free-text answer is a credential. A surface MUST mask it while it is typed, MUST NOT echo it into the transcript, and MUST NOT log it. Set for API keys and tokens; a URL or a project id is asked in the clear. */
       secret?: boolean;
     })[];
-    /** As ApprovalRequest.rememberable (M90, hotfix 0.2.113): whether a person's answer may also be remembered as a decision record (the same check respond's remember makes). False for a person-only, guarded or secret request, a browser session's or Jarvis's own, an approval the engine does not judge 'risky', or one matching the person's alwaysAsk patterns: offer no "Remember" step then. Null from an older daemon or when it could not tell; a client then uses its own rules. */
+    /** As ApprovalRequest.rememberable (M90, hotfix 0.2.113): whether a person's answer may also be remembered as a decision record (the same check respond's remember makes). False while Jarvis mode is off or the session is not shared with Jarvis, and for a person-only, guarded or secret request, a browser session's or Jarvis's own, an approval the engine does not judge 'risky', or one matching the person's alwaysAsk patterns: offer no "Remember" step then. Null from an older daemon or when it could not tell; a client then uses its own rules. */
     rememberable?: boolean | null;
     /** Id to answer with question.respond. */
     requestId: string;

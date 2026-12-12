@@ -1114,7 +1114,20 @@ def _invalid(message: str) -> Exception:
 
 
 class _NotRememberable(Exception):
-    """Why this request's answer may never become a decision record."""
+    """Why this request's answer may never become a decision record.
+
+    ``code`` is what ``rememberRefused.code`` says: ``jarvis_off`` (Jarvis mode is
+    not running), ``not_shared`` (Jarvis does not see the session) or
+    ``invalid_params`` (the request itself may never be remembered)."""
+
+    def __init__(self, message: str, code: str = "invalid_params") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+#: ``rememberRefused.code`` values beyond the RPC error codes (owner rule, 0.2.113).
+REMEMBER_JARVIS_OFF = "jarvis_off"
+REMEMBER_NOT_SHARED = "not_shared"
 
 
 def _remember_subject(core: Any, kind: str, request: Any, session: Any = None, *,
@@ -1127,6 +1140,12 @@ def _remember_subject(core: Any, kind: str, request: Any, session: Any = None, *
 
     if service is None:
         service = service_of(core)
+    # Owner rule (0.2.113): a record is only worth keeping when Jarvis could use it —
+    # Jarvis mode runs and sees this session (its switch is on, or a person's grant
+    # turned it on). Otherwise no surface asks "remember this?" at all.
+    if not getattr(service, "running", False):
+        raise _NotRememberable("Jarvis mode is off, so nothing would use the answer",
+                               REMEMBER_JARVIS_OFF)
     if getattr(request, "personOnly", None):
         raise _NotRememberable("a person-only request is never remembered for Jarvis")
     if session is None:
@@ -1136,6 +1155,12 @@ def _remember_subject(core: Any, kind: str, request: Any, session: Any = None, *
                                 or service.in_jarvis_family(session)):
         raise _NotRememberable(
             "a browser session's or Jarvis's own requests are never remembered")
+    external = getattr(request, "external", None)
+    shared = (service.sees(session, external=external) if session is not None
+              else service.sees_ids(request.sessionId, external))
+    if not shared:
+        raise _NotRememberable("this session is not shared with Jarvis, so nothing would "
+                               "use the answer", REMEMBER_NOT_SHARED)
     project = canonical(session.workdir) if session is not None else None
     if kind == "approval":
         classified = (service.classified(request.requestId)
@@ -1183,6 +1208,43 @@ def remember_refusal(core: Any, kind: str, request: Any, session: Any = None, *,
     return None
 
 
+def rememberable(core: Any, kind: str, request: Any, session: Any = None, *,
+                 service: Any = None) -> bool | None:
+    """``rememberable`` for ``request`` now; ``None`` when it cannot be told."""
+    try:
+        return remember_refusal(core, kind, request, session, service=service) is None
+    except Exception:  # noqa: BLE001 - unknown: the client uses its own rules
+        log.debug("no rememberable for %s", getattr(request, "requestId", "?"), exc_info=True)
+        return None
+
+
+def with_rememberable(core: Any, kind: str, request: Any) -> Any:
+    """``request`` with ``rememberable`` worked out now (listed lazily, never stale)."""
+    if not hasattr(request, "rememberable"):
+        return request
+    value = rememberable(core, kind, request)
+    if value is None or value == request.rememberable:
+        return request
+    return request.model_copy(update={"rememberable": value})
+
+
+def refresh_rememberable(core: Any, *, session_id: str | None = None,
+                         service: Any = None) -> None:
+    """Jarvis started or stopped, or a session's switch changed: pending requests'
+    ``rememberable`` follows (``session_id`` narrows it to one session)."""
+    for kind, queue in (("approval", getattr(core, "approvals", None)),
+                        ("question", getattr(core, "questions", None))):
+        for entry in list((getattr(queue, "_pending", None) or {}).values()):
+            request = getattr(entry, "request", None)
+            if request is None or not hasattr(request, "rememberable"):
+                continue
+            if session_id is not None and request.sessionId != session_id:
+                continue
+            value = rememberable(core, kind, request, service=service)
+            if value is not None and value != request.rememberable:
+                entry.request = request.model_copy(update={"rememberable": value})
+
+
 def remember_failure(exc: Exception) -> dict[str, str]:
     """``rememberRefused`` for a ``remember`` the daemon skipped: the answer still went out."""
     code = str(getattr(exc, "code", "") or "invalid_params")
@@ -1213,9 +1275,11 @@ def prepare_remember_as(core: Any, caller: Caller, kind: str, request_id: str,
     if request is None:
         raise _invalid(f"no pending {kind} {request_id}")
     try:
-        match, project = _remember_subject(core, kind, request)
+        match, project = _remember_subject(core, kind, request, service=service)
     except _NotRememberable as exc:
-        raise _invalid(str(exc)) from exc
+        from snowpea_core.server.errors import RpcError
+
+        raise RpcError(exc.code, str(exc)) from exc
     if remember.scope == "session":
         target: str | None = request.sessionId
     elif remember.scope == "project":
@@ -1510,8 +1574,13 @@ __all__ = [
     "prepare_remember",
     "prepare_remember_as",
     "question_fp",
+    "REMEMBER_JARVIS_OFF",
+    "REMEMBER_NOT_SHARED",
+    "refresh_rememberable",
     "remember_failure",
     "remember_refusal",
+    "rememberable",
+    "with_rememberable",
     "stats",
     "tools",
     "literal_slice",

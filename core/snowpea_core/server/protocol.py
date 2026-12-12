@@ -2846,8 +2846,10 @@ class RememberRefusal(Payload):
     """Why a ``remember`` was skipped while the answer itself went out (hotfix 0.2.113)."""
 
     code: str = Field(
-        description="The error code the remember alone earned: 'invalid_params' or "
-        "'jarvis_person_only'."
+        description="Why the remember alone was skipped: 'jarvis_off' (Jarvis mode is not "
+        "running), 'not_shared' (the session is not shared with Jarvis), 'invalid_params' "
+        "(the request is never remembered) or 'jarvis_person_only' (the caller may not "
+        "make this record)."
     )
     reason: str = Field(description="Why no decision record was made, for the person.")
 
@@ -3183,10 +3185,13 @@ class ApprovalRequest(Payload):
         description=(
             "M90 (jarvisPrecedents, hotfix 0.2.113): whether a person's answer may also be "
             "remembered as a decision record (the same check respond's remember makes). "
-            "False for a person-only, guarded or secret request, a browser session's or "
-            "Jarvis's own, an approval the engine does not judge 'risky', or one matching "
-            "the person's alwaysAsk patterns: offer no \"Remember\" step then. Null from "
-            "an older daemon or when it could not tell; a client then uses its own rules."
+            "False while Jarvis mode is off or the session is not shared with Jarvis (Jarvis "
+            "could not use the record), and for a person-only, guarded or secret request, a "
+            "browser session's or Jarvis's own, an approval the engine does not judge "
+            "'risky', or one matching the person's alwaysAsk patterns: offer no "
+            "\"Remember\" step then. Kept current while the request waits (approval.list / "
+            "question.list work it out when listed). Null from an older daemon or when it "
+            "could not tell; a client then uses its own rules and Jarvis's state."
         ),
     )
 
@@ -3518,7 +3523,8 @@ class QuestionRequest(Payload):
         description=(
             "As ApprovalRequest.rememberable (M90, hotfix 0.2.113): whether a person's "
             "answer may also be remembered as a decision record (the same check respond's "
-            "remember makes). False for a person-only, guarded or secret request, a "
+            "remember makes). False while Jarvis mode is off or the session is not shared "
+            "with Jarvis, and for a person-only, guarded or secret request, a "
             "browser session's or Jarvis's own, an approval the engine does not judge "
             "'risky', or one matching the person's alwaysAsk patterns: offer no "
             "\"Remember\" step then. Null from an older daemon or when it could not tell; "
