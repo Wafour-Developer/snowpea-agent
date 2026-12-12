@@ -33831,7 +33831,7 @@ import { basename as basename2, isAbsolute, join as join3, resolve } from "node:
 var import_react67 = __toESM(require_react(), 1);
 
 // ../sdk/dist/protocol.js
-var PROTOCOL_VERSION = "1.86.0";
+var PROTOCOL_VERSION = "1.87.0";
 var WS_PATH = "/ws";
 
 // ../sdk/dist/client.js
@@ -36744,8 +36744,11 @@ function resultNoun(call) {
   if (/(^|_)(delegate|agent|task)/.test(name)) return "delegate's report";
   return `${clip(call.name, 24)} result`;
 }
-function derivePhase(state2, { runningCommand = null } = {}) {
-  if (state2.pendingApproval || state2.approvalQueue.length > 0) return { kind: "approval" };
+function derivePhase(state2, {
+  runningCommand = null,
+  queued = state2.approvalQueue.length
+} = {}) {
+  if (state2.pendingApproval || queued > 0) return { kind: "approval" };
   if (state2.compacting) return { kind: "compacting", reason: state2.compacting.reason };
   if (!state2.turnActive) return { kind: "idle" };
   const running = state2.toolCalls.filter((call) => call.state === "running");
@@ -42851,6 +42854,19 @@ var ACTION_KEYS = {
   open_window: "o",
   open_remote: ""
 };
+var FOLLOWS_THE_PERSON = /* @__PURE__ */ new Set(["credential_confirm"]);
+function proposalElsewhere(entry, sessionId) {
+  if (!entry || !sessionId) return false;
+  const card = proposalOf(entry);
+  if (!card) return false;
+  if (!entry.sessionId || entry.sessionId === sessionId) return false;
+  return !FOLLOWS_THE_PERSON.has(card.kind);
+}
+function proposalsElsewhereLine(count3) {
+  if (count3 <= 0) return null;
+  const what = count3 === 1 ? "a proposal" : `${count3} proposals`;
+  return `Jarvis has ${what} waiting for you \u2014 Ctrl+W or /jarvis waiting to answer`;
+}
 function offeredActions(card) {
   return card.actions.filter((action) => action.id !== "open_remote");
 }
@@ -45679,7 +45695,13 @@ var import_react38 = __toESM(require_react(), 1);
 // src/slash/remember.ts
 var REMEMBER_CAPABILITY = "jarvisPrecedents";
 function rememberOffered(input) {
+  if (input.rememberable === false) return false;
   return input.capabilities.includes(REMEMBER_CAPABILITY) && input.personOnly !== true && !input.guard && input.secret !== true && input.empty !== true;
+}
+function rememberRefusedNote(result) {
+  const refused = result?.rememberRefused;
+  if (!refused) return null;
+  return `Answered, but not remembered: ${refused.reason || "the daemon keeps no record for this request"}.`;
 }
 function rememberScopes(local) {
   return local ? ["session", "project", "global"] : ["session", "project"];
@@ -46764,7 +46786,7 @@ function FeedbackScreen({
 var import_react45 = __toESM(require_react(), 1);
 
 // src/version.ts
-var TUI_VERSION = "0.2.112";
+var TUI_VERSION = "0.2.113";
 
 // src/hooks/useFeedback.ts
 function useFeedback(deps) {
@@ -51619,6 +51641,9 @@ function App2({
     ...state2.pendingApproval ? [state2.pendingApproval] : [],
     ...state2.approvalQueue
   ];
+  const proposalsAway = state2.approvalQueue.filter((entry) => proposalElsewhere(entry, sessionId));
+  const localQueue = proposalsAway.length === 0 ? state2.approvalQueue : state2.approvalQueue.filter((entry) => !proposalsAway.includes(entry));
+  const proposalsAwayLine = proposalsElsewhereLine(proposalsAway.length);
   const [reconnectAttempt, setReconnectAttempt] = (0, import_react67.useState)(null);
   const [daemonGone, setDaemonGone] = (0, import_react67.useState)(false);
   const disconnectTimer = (0, import_react67.useRef)(null);
@@ -52143,8 +52168,8 @@ function App2({
     if (!state2.turnActive) setRunningCommand(null);
   }, [state2.turnActive]);
   (0, import_react67.useEffect)(() => {
-    if (state2.approvalQueue.length === 0 && queueFocused) setQueueFocused(false);
-  }, [state2.approvalQueue.length, queueFocused]);
+    if (localQueue.length === 0 && queueFocused) setQueueFocused(false);
+  }, [localQueue.length, queueFocused]);
   (0, import_react67.useEffect)(() => {
     const timer = setTimeout(() => setModeHintVisible(false), 6e3);
     return () => clearTimeout(timer);
@@ -52387,7 +52412,7 @@ function App2({
       sessionMs: sessionElapsedMs,
       daemonPid: daemon.pid,
       daemonSummary: daemon.summary,
-      pendingApprovals: state2.approvalQueue.length,
+      pendingApprovals: localQueue.length,
       runningCommand,
       turnActive: state2.turnActive,
       toast: modeToast && modeToast.length <= TOAST_INLINE_MAX ? modeToast : null,
@@ -52423,7 +52448,7 @@ function App2({
       sessionElapsedMs,
       daemon.pid,
       daemon.summary,
-      state2.approvalQueue.length,
+      localQueue.length,
       runningCommand,
       state2.turnActive,
       modeToast,
@@ -52477,7 +52502,7 @@ function App2({
     () => externalState ? screenTranscriptLines(externalState, contentWidth - 4) : openAgent && state2.children[openAgent.sessionId] ? screenTranscriptLines(state2.children[openAgent.sessionId], contentWidth - 4) : [],
     [externalState, openAgent, state2.children, contentWidth]
   );
-  const phase = derivePhase(state2, { runningCommand });
+  const phase = derivePhase(state2, { runningCommand, queued: localQueue.length });
   const spinnerFrame = useSpinner(
     voice.recording || phase.kind !== "idle" && phase.kind !== "approval"
   );
@@ -52526,7 +52551,7 @@ function App2({
   const openRefusal = state2.refusals[state2.pendingQuestion?.requestId ?? state2.pendingApproval?.requestId ?? ""];
   const approvalLabel = requestLabel(state2.pendingApproval, screens.jarvis.rows, sessionId);
   const screenQuestionLabel = requestLabel(state2.pendingQuestion, screens.jarvis.rows, sessionId);
-  const proposalEntry = proposalOf(state2.pendingApproval) ? state2.pendingApproval : state2.pendingApproval || state2.pendingQuestion ? null : state2.approvalQueue.find((entry) => proposalOf(entry) !== null) ?? null;
+  const proposalEntry = proposalOf(state2.pendingApproval) ? state2.pendingApproval : state2.pendingApproval || state2.pendingQuestion ? null : localQueue.find((entry) => proposalOf(entry) !== null) ?? null;
   const proposalCard = proposalOf(proposalEntry);
   const proposalRequest = state2.pendingApproval && !proposalOf(state2.pendingApproval) ? personOnlyView(state2.pendingApproval, screens.now) : null;
   const layout2 = computeLayout({
@@ -52549,7 +52574,7 @@ function App2({
       inputRows: draftRows,
       paletteCommands: draft.startsWith("/") ? completions.length : 0,
       approvalArgs: state2.pendingApproval ? Object.keys(state2.pendingApproval.args ?? {}).length : null,
-      queueRequests: state2.approvalQueue.length,
+      queueRequests: localQueue.length - (proposalEntry?.source === "queue" ? 1 : 0),
       questionRows: state2.pendingQuestion ? questionPromptRows(state2.pendingQuestion, contentWidth) : 0,
       queueFocused,
       errorVisible: state2.errors.length > 0,
@@ -52560,7 +52585,7 @@ function App2({
       attachmentRows: attachmentChipRows(attachments.length),
       skillChipVisible: skillChip !== null,
       skillHintVisible: skillHint,
-      extraRows: jarvisPanelLines.length + overlayRows + (openRefusal ? 2 : 0) + (state2.pendingQuestion && screenQuestionLabel ? 1 : 0) + (proposalCard ? proposalCardRows(proposalCard, screens.now, Math.max(10, contentWidth - 4)) - (state2.pendingApproval ? approvalPromptRows(Object.keys(state2.pendingApproval.args ?? {}).length) : 0) : proposalRequest ? delegationConfirmRows(proposalRequest) - approvalPromptRows(Object.keys(state2.pendingApproval?.args ?? {}).length) : 0)
+      extraRows: jarvisPanelLines.length + overlayRows + (proposalsAwayLine ? 1 : 0) + (openRefusal ? 2 : 0) + (state2.pendingQuestion && screenQuestionLabel ? 1 : 0) + (proposalCard ? proposalCardRows(proposalCard, screens.now, Math.max(10, contentWidth - 4)) - (state2.pendingApproval ? approvalPromptRows(Object.keys(state2.pendingApproval.args ?? {}).length) : 0) : proposalRequest ? delegationConfirmRows(proposalRequest) - approvalPromptRows(Object.keys(state2.pendingApproval?.args ?? {}).length) : 0)
     })
   });
   const externalNoteLine = externalOpen ? [
@@ -53634,13 +53659,20 @@ ${lines2.join("\n")}` : `${engine}: no voices listed`
         if (requestId) dispatch({ type: "approval/resolved", requestId });
         const { decision, scope } = answer;
         if (requestId) rememberChosenScope(requestId, decision, scope);
+        const reply = () => resolve2?.(reason ? { decision, scope, reason } : { decision, scope });
         if (requestId && remember) {
-          void client.respondApproval(requestId, decision, scope, reason, void 0, remember).catch((error) => dispatch({ type: "error", message: rpcErrorText(error) }));
+          void client.respondApproval(requestId, decision, scope, reason, void 0, remember).then((result) => {
+            const note2 = rememberRefusedNote(result);
+            if (note2) dispatch({ type: "note", text: note2 });
+          }).catch((error) => {
+            reply();
+            dispatch({ type: "note", text: `Answered, but not remembered: ${rpcErrorText(error)}` });
+          });
           return;
         }
-        resolve2?.(reason ? { decision, scope, reason } : { decision, scope });
+        reply();
       };
-      if (entry && rememberOffered({ capabilities: client.serverCapabilities?.() ?? [], personOnly: entry.personOnly === true, guard: entry.guard ?? null })) {
+      if (entry && rememberOffered({ capabilities: client.serverCapabilities?.() ?? [], personOnly: entry.personOnly === true, guard: entry.guard ?? null, rememberable: entry.rememberable ?? null })) {
         setRememberAsk({
           done: (remember) => {
             setRememberAsk(null);
@@ -53683,7 +53715,13 @@ ${lines2.join("\n")}` : `${engine}: no voices listed`
         if (requestId) questionResolvers.current.delete(requestId);
         if (requestId) dispatch({ type: "question/resolved", requestId });
         if (requestId && remember) {
-          void client.respondQuestion(requestId, answers, remember).catch((error) => dispatch({ type: "error", message: rpcErrorText(error) }));
+          void client.respondQuestion(requestId, answers, remember).then((result) => {
+            const note2 = rememberRefusedNote(result);
+            if (note2) dispatch({ type: "note", text: note2 });
+          }).catch((error) => {
+            resolve2?.({ answers });
+            dispatch({ type: "note", text: `Answered, but not remembered: ${rpcErrorText(error)}` });
+          });
           return;
         }
         resolve2?.({ answers });
@@ -53693,7 +53731,8 @@ ${lines2.join("\n")}` : `${engine}: no voices listed`
         capabilities: client.serverCapabilities?.() ?? [],
         personOnly: q?.personOnly === true || q?.neverDelegable === true || q?.kind === "mode",
         secret: (q?.questions ?? []).some((question) => question.secret === true),
-        empty: answers.length === 0
+        empty: answers.length === 0,
+        rememberable: q?.rememberable ?? null
       })) {
         setRememberAsk({
           done: (remember) => {
@@ -53717,9 +53756,18 @@ ${lines2.join("\n")}` : `${engine}: no voices listed`
         void client.respondApproval(requestId, decision, personOnly ? "once" : scope, reason, void 0, remember).then((result) => {
           const line = respondResultNote(requestId, result, known);
           if (line) dispatch({ type: "note", text: line });
-        }).catch((error) => dispatch({ type: "error", message: rpcErrorText(error) }));
+          const note2 = rememberRefusedNote(result);
+          if (note2) dispatch({ type: "note", text: note2 });
+        }).catch((error) => {
+          if (!remember) {
+            dispatch({ type: "error", message: rpcErrorText(error) });
+            return;
+          }
+          dispatch({ type: "note", text: `Answered, but not remembered: ${rpcErrorText(error)}` });
+          send(null);
+        });
       };
-      if (rememberOffered({ capabilities: client.serverCapabilities?.() ?? [], personOnly, guard: known?.guard ?? null })) {
+      if (rememberOffered({ capabilities: client.serverCapabilities?.() ?? [], personOnly, guard: known?.guard ?? null, rememberable: known?.rememberable ?? null })) {
         setRememberAsk({
           done: (remember) => {
             setRememberAsk(null);
@@ -53850,7 +53898,7 @@ ${lines2.join("\n")}` : `${engine}: no voices listed`
       return;
     }
     if (key.ctrl && input === "r") {
-      setQueueFocused((focused) => !focused && state2.approvalQueue.length > 0);
+      setQueueFocused((focused) => !focused && localQueue.length > 0);
       return;
     }
     if (key.ctrl && input === "w") {
@@ -54091,12 +54139,13 @@ ${lines2.join("\n")}` : `${engine}: no voices listed`
     /* @__PURE__ */ (0, import_jsx_runtime52.jsx)(
       ApprovalQueue,
       {
-        requests: proposalEntry && proposalEntry.source === "queue" ? state2.approvalQueue.filter((entry) => entry !== proposalEntry) : state2.approvalQueue,
+        requests: proposalEntry && proposalEntry.source === "queue" ? localQueue.filter((entry) => entry !== proposalEntry) : localQueue,
         onRespond: respondQueued,
         isActive: queueFocused && state2.pendingApproval === null && state2.pendingQuestion === null && rememberAsk === null,
         onBlur: () => setQueueFocused(false)
       }
     ),
+    proposalsAwayLine ? /* @__PURE__ */ (0, import_jsx_runtime52.jsx)(Text, { dimColor: true, wrap: "truncate-end", children: proposalsAwayLine }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime52.jsx)(JarvisPanel, { lines: jarvisPanelLines }),
     rememberAsk !== null ? /* @__PURE__ */ (0, import_jsx_runtime52.jsx)(RememberStep, { local: true, onDone: rememberAsk.done }) : state2.pendingQuestion ? /* @__PURE__ */ (0, import_jsx_runtime52.jsx)(QuestionPrompt, { request: state2.pendingQuestion, onAnswer: answerQuestion, label: screenQuestionLabel, refusal: openRefusal }) : proposalEntry && proposalCard ? (
       // A Jarvis proposal (M90): its facts, a picker and one key per button.
