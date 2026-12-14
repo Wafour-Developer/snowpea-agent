@@ -21,6 +21,7 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 
 import { App, type AppProps } from "./app.js";
 import { OscEmitter, oscEnabled } from "./util/osc-status.js";
+import { HerdrReporter } from "./util/herdr.js";
 import { captureClipboardImage, type CommandRunner } from "./util/clipboard.js";
 import { createLocalAudio, type LocalProcess, type Spawner } from "./util/audio-tools.js";
 import { createEditorRunner } from "./util/editor.js";
@@ -416,6 +417,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     },
     oscEnabled(process.stdout),
   );
+  // The remote launcher does not expose a reconnect command to the TUI.
+  const herdr = HerdrReporter.fromEnv(process.env, args.remote === undefined
+    ? { cwd: args.cwd, home: process.env.SNOWPEA_HOME, inline: !args.fullscreen }
+    : undefined);
 
   splitKeypresses(process.stdin);
   let restart = false;
@@ -426,6 +431,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       initialDelegation={delegation}
       attached={attached}
       osc={osc}
+      herdr={herdr}
       mode={args.mode ?? "accept"}
       workdir={args.cwd}
       remote={args.remote}
@@ -474,11 +480,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     await instance.waitUntilExit();
   } finally {
     osc.clear();
+    const releaseHerdr = herdr?.release();
     // Closing the session is best-effort: the daemon reaps orphans anyway.
     // An attached session is someone else's to keep: leave it open.
     if (!args.session) await client.closeSession(sessionId).catch(() => undefined);
     await client.close().catch(() => undefined);
     screen?.restore();
+    await releaseHerdr;
   }
   return restart ? RESTART_EXIT_CODE : 0;
 }

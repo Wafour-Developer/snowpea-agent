@@ -120,6 +120,7 @@ import {
   waitingPrompts,
 } from "./state/store.js";
 import type { OscEmitter } from "./util/osc-status.js";
+import type { HerdrReporter } from "./util/herdr.js";
 import { derivePhase, queuedLabel, turnSummaryLine, workingLine, estimateTokens } from "./state/working.js";
 import { cycleMode } from "./state/mode.js";
 import { useTerminalSize } from "./hooks/useTerminalSize.js";
@@ -441,6 +442,7 @@ export interface AppProps {
   };
   /** OSC 7501 status emitter (terminal sessions); absent in plain terminals. */
   osc?: OscEmitter;
+  herdr?: HerdrReporter;
   /**
    * Draw as a full-screen app on the alternate screen buffer. `index.tsx`
    * turns this off for `--no-fullscreen` and `SNOWPEA_TUI_INLINE=1`, which
@@ -637,6 +639,7 @@ export function App({
   initialDelegation,
   attached,
   osc,
+  herdr,
   fullscreen = false,
   onRestart,
   history,
@@ -1004,14 +1007,6 @@ export function App({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  useEffect(() => {
-    osc?.update({
-      turnActive: state.turnActive,
-      permissionPending: state.pendingApproval !== null,
-      questionPending: state.pendingQuestion !== null,
-    });
-  }, [osc, state.turnActive, state.pendingApproval, state.pendingQuestion]);
 
   const refreshApprovals = useCallback(() => {
     // 1.68.0 (jobApprovals): the whole shared queue, not this session's
@@ -1720,6 +1715,22 @@ export function App({
   });
   webRef.current = web;
   const trust = useTrustScreen({ client, workdir, note, warn, showToast });
+  const trustPending = trust.gate !== null;
+  const rememberPending = rememberAsk !== null;
+  useEffect(() => {
+    const status = {
+      turnActive: state.turnActive,
+      permissionPending: state.pendingApproval !== null,
+      questionPending: state.pendingQuestion !== null,
+    };
+    osc?.update(status);
+    if (state.sessionId === sessionId) herdr?.update(sessionId, {
+      ...status,
+      permissionPending: status.permissionPending || trustPending,
+      questionPending: status.questionPending || rememberPending,
+    });
+  }, [herdr, osc, sessionId, state.sessionId, state.turnActive, state.pendingApproval,
+    state.pendingQuestion, trustPending, rememberPending]);
   trustRef.current = trust;
   const feedback = useFeedback({ client, sessionId, note, showToast });
   feedbackRef.current = feedback;
