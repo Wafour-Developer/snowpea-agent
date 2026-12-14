@@ -46786,7 +46786,7 @@ function FeedbackScreen({
 var import_react45 = __toESM(require_react(), 1);
 
 // src/version.ts
-var TUI_VERSION = "0.2.113";
+var TUI_VERSION = "0.2.114";
 
 // src/hooks/useFeedback.ts
 function useFeedback(deps) {
@@ -51614,6 +51614,7 @@ function App2({
   initialDelegation,
   attached,
   osc,
+  herdr,
   fullscreen = false,
   onRestart,
   history,
@@ -51806,13 +51807,6 @@ function App2({
       dispatch({ type: "mode", mode: attached.mode, autoAfterPlan: attached.autoAfterPlan === true });
     }
   }, []);
-  (0, import_react67.useEffect)(() => {
-    osc?.update({
-      turnActive: state2.turnActive,
-      permissionPending: state2.pendingApproval !== null,
-      questionPending: state2.pendingQuestion !== null
-    });
-  }, [osc, state2.turnActive, state2.pendingApproval, state2.pendingQuestion]);
   const refreshApprovals = (0, import_react67.useCallback)(() => {
     void client.listApprovals().then((result) => dispatch({ type: "approval/list", requests: result.requests ?? [] })).catch(() => {
     });
@@ -52356,6 +52350,31 @@ function App2({
   });
   webRef.current = web;
   const trust = useTrustScreen({ client, workdir, note, warn, showToast });
+  const trustPending = trust.gate !== null;
+  const rememberPending = rememberAsk !== null;
+  (0, import_react67.useEffect)(() => {
+    const status = {
+      turnActive: state2.turnActive,
+      permissionPending: state2.pendingApproval !== null,
+      questionPending: state2.pendingQuestion !== null
+    };
+    osc?.update(status);
+    if (state2.sessionId === sessionId) herdr?.update(sessionId, {
+      ...status,
+      permissionPending: status.permissionPending || trustPending,
+      questionPending: status.questionPending || rememberPending
+    });
+  }, [
+    herdr,
+    osc,
+    sessionId,
+    state2.sessionId,
+    state2.turnActive,
+    state2.pendingApproval,
+    state2.pendingQuestion,
+    trustPending,
+    rememberPending
+  ]);
   trustRef.current = trust;
   const feedback = useFeedback({ client, sessionId, note, showToast });
   feedbackRef.current = feedback;
@@ -54629,6 +54648,91 @@ var OscEmitter = class {
   }
 };
 
+// src/util/herdr.ts
+import { execFile } from "node:child_process";
+var AGENT = "snowpea";
+var SOURCE = "custom:snowpea";
+var REPORT_TIMEOUT_MS = 750;
+var runHerdr = (bin, argv) => new Promise((resolve2, reject) => {
+  execFile(bin, argv, { timeout: REPORT_TIMEOUT_MS, killSignal: "SIGKILL", windowsHide: true }, (error) => {
+    if (error) reject(error);
+    else resolve2();
+  });
+});
+function resumeArgs(sessionId, options) {
+  const argv = ["snowpea", "--session", sessionId, "--cwd", options.cwd];
+  if (options.home) argv.push("--home", options.home);
+  if (options.inline) argv.push("--inline");
+  const hasInvalidArg = argv.some(
+    (arg) => [...arg].some((char) => char === "'" || char.charCodeAt(0) < 32 || char.charCodeAt(0) >= 127 && char.charCodeAt(0) <= 159)
+  );
+  const bytes = argv.reduce((total, arg) => total + Buffer.byteLength(arg) + 1, 0);
+  return !hasInvalidArg && bytes <= 8192 ? ["--", ...argv] : [];
+}
+var HerdrReporter = class _HerdrReporter {
+  constructor(bin, pane, resume, run) {
+    this.bin = bin;
+    this.pane = pane;
+    this.resume = resume;
+    this.run = run;
+  }
+  static fromEnv(env3, resume, run = runHerdr) {
+    if (env3.HERDR_ENV !== "1" || !env3.HERDR_BIN_PATH || !env3.HERDR_PANE_ID) return;
+    return new _HerdrReporter(env3.HERDR_BIN_PATH, env3.HERDR_PANE_ID, resume, run);
+  }
+  seq = 0;
+  last = null;
+  pending = null;
+  inFlight = null;
+  closed = false;
+  args(command2) {
+    this.seq = Math.max(this.seq + 1, Date.now() * 1e3);
+    return ["pane", command2, this.pane, "--source", SOURCE, "--agent", AGENT, "--seq", String(this.seq)];
+  }
+  async send(argv) {
+    try {
+      await this.run(this.bin, argv);
+    } catch {
+    }
+  }
+  flush() {
+    if (this.inFlight || !this.pending) return;
+    const argv = this.pending;
+    this.pending = null;
+    this.inFlight = this.send(argv).finally(() => {
+      this.inFlight = null;
+      this.flush();
+    });
+  }
+  update(sessionId, input) {
+    if (this.closed) return;
+    const status = deriveStatus(input, null);
+    const message = status.kind === "permission" ? "Approval required" : status.kind === "question" ? "Answer required" : void 0;
+    const key = JSON.stringify([sessionId, status.state, message]);
+    if (key === this.last) return;
+    this.last = key;
+    const argv = [
+      ...this.args("report-agent"),
+      "--state",
+      status.state,
+      "--agent-session-id",
+      sessionId
+    ];
+    if (message) argv.push("--message", message);
+    if (this.resume) argv.push(...resumeArgs(sessionId, this.resume));
+    this.pending = argv;
+    this.flush();
+  }
+  async release() {
+    if (this.closed) return;
+    this.closed = true;
+    this.pending = null;
+    if (this.last === null) return;
+    await this.inFlight;
+    await this.send(this.args("release-agent"));
+  }
+};
+
 // src/util/clipboard.ts
 var CLIPBOARD_COMMANDS = [
   {
@@ -55416,6 +55520,7 @@ async function main(argv = process.argv.slice(2)) {
     },
     oscEnabled(process.stdout)
   );
+  const herdr = HerdrReporter.fromEnv(process.env, args.remote === void 0 ? { cwd: args.cwd, home: process.env.SNOWPEA_HOME, inline: !args.fullscreen } : void 0);
   splitKeypresses(process.stdin);
   let restart = false;
   const instance = render_default(
@@ -55427,6 +55532,7 @@ async function main(argv = process.argv.slice(2)) {
         initialDelegation: delegation,
         attached,
         osc,
+        herdr,
         mode: args.mode ?? "accept",
         workdir: args.cwd,
         remote: args.remote,
@@ -55470,9 +55576,11 @@ async function main(argv = process.argv.slice(2)) {
     await instance.waitUntilExit();
   } finally {
     osc.clear();
+    const releaseHerdr = herdr?.release();
     if (!args.session) await client.closeSession(sessionId).catch(() => void 0);
     await client.close().catch(() => void 0);
     screen?.restore();
+    await releaseHerdr;
   }
   return restart ? RESTART_EXIT_CODE : 0;
 }
