@@ -37711,6 +37711,9 @@ function reducer(state2, action) {
       };
     case "delegation":
       return { ...state2, delegation: action.on };
+    case "model/snapshot":
+      if (state2.sessionId !== action.sessionId || action.seq < state2.lastSeq) return state2;
+      return { ...state2, provider: action.provider, model: action.model };
     case "status":
       return { ...state2, status: action.status };
     case "mode":
@@ -46786,7 +46789,7 @@ function FeedbackScreen({
 var import_react45 = __toESM(require_react(), 1);
 
 // src/version.ts
-var TUI_VERSION = "0.2.114";
+var TUI_VERSION = "0.2.115";
 
 // src/hooks/useFeedback.ts
 function useFeedback(deps) {
@@ -51617,6 +51620,7 @@ function App2({
   herdr,
   fullscreen = false,
   onRestart,
+  onInterruptedExit,
   history,
   sessions,
   priorSession: priorSession2 = null,
@@ -52027,6 +52031,17 @@ function App2({
     void client.call("session.list", {}).then((result) => {
       const sessions2 = Array.isArray(result?.sessions) ? result.sessions : [];
       const mine = sessions2.find((entry) => entry?.sessionId === sessionId);
+      const provider2 = typeof mine?.provider === "string" ? mine.provider : null;
+      const model2 = typeof mine?.model === "string" ? mine.model : null;
+      if (provider2 || model2) {
+        dispatch({
+          type: "model/snapshot",
+          sessionId,
+          seq: typeof mine.seq === "number" ? mine.seq : 0,
+          provider: provider2,
+          model: model2
+        });
+      }
       setSessionModelSource(modelSource(mine));
       setSessionAgent(agentOfSession(mine));
     }).catch(() => {
@@ -53801,6 +53816,9 @@ ${lines2.join("\n")}` : `${engine}: no voices listed`
   );
   use_input_default((input, key) => {
     if (key.ctrl && input === "c") {
+      if (sessionId === initialSessionId && (state2.turnActive || state2.lastTurnReason === "interrupted")) {
+        onInterruptedExit?.(state2.turnActive);
+      }
       exit();
       return;
     }
@@ -55080,6 +55098,7 @@ var TuiClient = class {
       port: this.options.port,
       token: this.options.token,
       clientVersion: this.options.clientVersion,
+      clientKind: "tui",
       ...locale ? { locale } : {},
       ...this.options.remote ? { resolveEndpoint: () => ({ port: this.options.port, token: this.options.token }) } : {}
     });
@@ -55523,6 +55542,7 @@ async function main(argv = process.argv.slice(2)) {
   const herdr = HerdrReporter.fromEnv(process.env, args.remote === void 0 ? { cwd: args.cwd, home: process.env.SNOWPEA_HOME, inline: !args.fullscreen } : void 0);
   splitKeypresses(process.stdin);
   let restart = false;
+  let interruptedExit;
   const instance = render_default(
     /* @__PURE__ */ (0, import_jsx_runtime53.jsx)(
       App2,
@@ -55548,6 +55568,9 @@ async function main(argv = process.argv.slice(2)) {
         recordingPath,
         onRestart: () => {
           restart = true;
+        },
+        onInterruptedExit: (active) => {
+          if (!args.session && args.remote === void 0) interruptedExit = { active };
         },
         startDaemon: () => {
           if (args.remote !== void 0) return;
@@ -55577,7 +55600,11 @@ async function main(argv = process.argv.slice(2)) {
   } finally {
     osc.clear();
     const releaseHerdr = herdr?.release();
-    if (!args.session) await client.closeSession(sessionId).catch(() => void 0);
+    if (interruptedExit) {
+      if (interruptedExit.active) await client.interrupt(sessionId).catch(() => void 0);
+    } else if (!args.session) {
+      await client.closeSession(sessionId).catch(() => void 0);
+    }
     await client.close().catch(() => void 0);
     screen?.restore();
     await releaseHerdr;
