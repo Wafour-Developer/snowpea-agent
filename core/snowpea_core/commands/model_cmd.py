@@ -27,6 +27,7 @@ from snowpea_core.commands.registry import Command, CommandContext
 from snowpea_core.config.model_routing import ModelRoute, model_config_for, resolve_reference
 from snowpea_core.providers.base import ProviderError
 from snowpea_core.session import events
+from snowpea_core.session.model_memory import remember_model
 
 ARGS_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -133,6 +134,7 @@ async def _set_default(ctx: CommandContext, profile_id: str) -> None:
     settings.set_section("models")
     settings.save(ctx.core.paths)
     ctx.core.mark_settings_saved()
+    await remember_model(ctx.core, ctx.who, None)
     await ctx.say(f"default model profile is now {profile_id}")
 
 
@@ -177,6 +179,7 @@ async def cmd_model(ctx: CommandContext, args: str) -> None:
             await ctx.core.store.update_model(ctx.session.id, vendor, wanted)
         _persist(ctx, vendor, wanted)
         route = ModelRoute(vendor, wanted)
+    await remember_model(ctx.core, ctx.who, route if wanted != "inherit" else None)
     from snowpea_core.server.session_handlers import effort_state, refresh_session_context
 
     effort, source, efforts = effort_state(ctx.core, ctx.session)

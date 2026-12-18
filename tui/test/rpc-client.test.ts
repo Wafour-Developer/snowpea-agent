@@ -10,7 +10,10 @@ describe("SDK receiver binding", () => {
       close() { return Promise.resolve(); }
     }
     const client = new TuiClient({ port: 1234, token: "test", clientVersion: "test",
-      connectFn: async () => new Sdk() as any });
+      connectFn: async (options) => {
+        expect(options.clientKind).toBe("tui");
+        return new Sdk() as any;
+      } });
     await client.connect();
     expect(await client.createSession({ workdir: "/tmp" })).toBe("connected");
     await client.close();

@@ -20,7 +20,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import aiohttp
 import pytest
+from _support import RpcClient, make_daemon
 
 from snowpea_core.config.model_routing import ModelRoute, model_config_for, route_for
 from snowpea_core.config.paths import Paths
@@ -276,6 +278,78 @@ async def test_clearing_the_pin_goes_back_to_the_configured_routing(tmp_path: Pa
     await manager.set_model(session, "deep")
     cleared = await manager.set_model(session, "inherit")
     assert cleared.model == "gpt-slow"
+
+
+@pytest.mark.asyncio
+async def test_tui_starts_new_sessions_with_its_last_explicit_model(tmp_path: Path) -> None:
+    from snowpea_core.providers.fake import FakeProvider
+    from snowpea_core.server.protocol import PROTOCOL_VERSION
+
+    home = tmp_path / "home"
+    workdir = tmp_path / "project"
+    workdir.mkdir()
+    daemon = await make_daemon(home, GLOBAL)
+
+    async def open_client(http: aiohttp.ClientSession, kind: str) -> RpcClient:
+        ws = await http.ws_connect(f"http://127.0.0.1:{daemon.port}/ws")
+        client = RpcClient(ws)
+        client.start()
+        await client.ok("system.hello", {
+            "token": daemon.token, "clientVersion": "test",
+            "protocolVersion": PROTOCOL_VERSION, "clientKind": kind,
+        })
+        return client
+
+    async def create(client: RpcClient, surface: str = "tui", **options: str) -> str:
+        result = await client.ok("session.create", {
+            "workdir": str(workdir), "originSurface": surface, **options,
+        })
+        return result["sessionId"]
+
+    async def model_of(client: RpcClient, session_id: str) -> str:
+        result = await client.ok("session.resume", {"sessionId": session_id})
+        return result["model"]
+
+    def register_providers() -> None:
+        assert daemon.core is not None
+        for vendor in ("openai", "anthropic"):
+            daemon.core.providers.register(vendor, FakeProvider({}))
+
+    try:
+        register_providers()
+        async with aiohttp.ClientSession() as http:
+            tui = await open_client(http, "tui")
+            ide = await open_client(http, "ide")
+            original = await create(tui)
+            assert await model_of(tui, original) == "gpt-slow"
+            await tui.ok("session.setModel", {"sessionId": original, "model": "deep"})
+            assert await model_of(tui, await create(tui)) == "claude-deep"
+            explicit = await create(tui, provider="openai", model="custom")
+            assert await model_of(tui, explicit) == "custom"
+            ide_session = await create(ide, "ide")
+            assert await model_of(ide, ide_session) == "gpt-slow"
+            await ide.ok("session.setModel", {"sessionId": ide_session, "model": "fast"})
+            await tui.stop()
+            await ide.stop()
+
+        await daemon.stop()
+        daemon = await make_daemon(home)
+        register_providers()
+        async with aiohttp.ClientSession() as http:
+            tui = await open_client(http, "tui")
+            fresh = await create(tui)
+            assert await model_of(tui, fresh) == "claude-deep"
+            turn = await tui.ok(
+                "command.run", {"sessionId": fresh, "name": "model", "args": "fast"},
+            )
+            assert await tui.wait_turn(turn["turnId"]) == "complete"
+            assert await model_of(tui, await create(tui)) == "gpt-fast"
+            assert await model_of(tui, original) == "claude-deep"
+            await tui.ok("session.setModel", {"sessionId": fresh, "model": None})
+            assert await model_of(tui, await create(tui)) == "gpt-slow"
+            await tui.stop()
+    finally:
+        await daemon.stop()
 
 
 @pytest.mark.asyncio

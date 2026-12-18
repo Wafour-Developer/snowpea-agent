@@ -341,17 +341,30 @@ async def session_create_handler(
     admit_home_project(core, conn, params.workdir)
     require_project(core, params.workdir, dot=False)
     await _refresh_settings(core)
+    from snowpea_core.session.model_memory import is_tui_person, load_model
+
+    origin_surface = origin_surface_for(conn, params.originSurface)
+    remembered_model = (
+        await load_model(core)
+        if origin_surface == "tui"
+        and is_tui_person(conn)
+        and params.provider is None
+        and params.model is None
+        and params.agent is None
+        else None
+    )
     session = await core.sessions.create(
         workdir=params.workdir,
         mode=params.mode,
         provider=params.provider,
         model=params.model,
+        session_pin=remembered_model,
         agent=params.agent,
         effort=params.effort,
         max_concurrent=params.maxConcurrent,
         # Security review 7, Low 6: the server names the origin (a browser's
         # session is "browser", nobody's is a reserved one), not the params.
-        origin_surface=origin_surface_for(conn, params.originSurface),
+        origin_surface=origin_surface,
         origin_conn=conn,
         deny_exec=bool(params.denyExec),
         caller=ModeCaller.from_conn(conn, params.actor),
@@ -1225,7 +1238,7 @@ async def session_set_mode_handler(
 
 
 async def session_set_model_handler(
-    _conn: RpcConnection, params: SessionSetModelParams, core: Core
+    conn: RpcConnection, params: SessionSetModelParams, core: Core
 ) -> SessionSetModelResult:
     """``session.setModel`` — the RPC half of ``/model <ref>``.
 
@@ -1237,6 +1250,10 @@ async def session_set_model_handler(
         route = await core.sessions.set_model(session, params.model)
     except ValueError as exc:
         raise RpcError(errors.INVALID_PARAMS, str(exc)) from exc
+    from snowpea_core.session.model_memory import remember_model
+
+    pinned = (params.model or "").strip() not in ("", "inherit")
+    await remember_model(core, conn, route if pinned else None)
     effective, source, efforts = effort_state(core, session)
     await core.hub.emit_event(
         session.id,
@@ -1246,7 +1263,7 @@ async def session_set_model_handler(
     return SessionSetModelResult(
         provider=route.provider,
         model=route.model,
-        pinned=bool((params.model or "").strip() not in ("", "inherit")),
+        pinned=pinned,
     )
 
 

@@ -208,6 +208,7 @@ export class TuiClient {
       port: this.options.port,
       token: this.options.token,
       clientVersion: this.options.clientVersion,
+      clientKind: "tui",
       ...(locale ? { locale } : {}),
       ...(this.options.remote
         ? { resolveEndpoint: () => ({ port: this.options.port, token: this.options.token }) }

@@ -424,6 +424,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
 
   splitKeypresses(process.stdin);
   let restart = false;
+  let interruptedExit: { active: boolean } | undefined;
   const instance = render(
     <App
       client={client}
@@ -447,6 +448,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       recordingPath={recordingPath}
       onRestart={() => {
         restart = true;
+      }}
+      onInterruptedExit={(active) => {
+        if (!args.session && args.remote === undefined) interruptedExit = { active };
       }}
       startDaemon={() => {
         // A remote daemon is not ours to start: the ssh tunnel brings it back.
@@ -481,9 +485,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   } finally {
     osc.clear();
     const releaseHerdr = herdr?.release();
-    // Closing the session is best-effort: the daemon reaps orphans anyway.
-    // An attached session is someone else's to keep: leave it open.
-    if (!args.session) await client.closeSession(sessionId).catch(() => undefined);
+    if (interruptedExit) {
+      // Closing would discard the in-memory request history, including reasoning
+      // replay, and change the prompt prefix when this session is resumed.
+      if (interruptedExit.active) await client.interrupt(sessionId).catch(() => undefined);
+    } else if (!args.session) {
+      await client.closeSession(sessionId).catch(() => undefined);
+    }
     await client.close().catch(() => undefined);
     screen?.restore();
     await releaseHerdr;

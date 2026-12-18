@@ -430,6 +430,7 @@ export type Action =
       delegation?: boolean;
     }
   | { type: "delegation"; on: boolean }
+  | { type: "model/snapshot"; sessionId: string; seq: number; provider: string | null; model: string | null }
   | { type: "status"; status: ConnectionStatus }
   | { type: "mode"; mode: Mode; autoAfterPlan?: boolean }
   | { type: "commands"; commands: CommandInfo[] }
@@ -1512,6 +1513,10 @@ export function reducer(state: State, action: Action): State {
 
     case "delegation":
       return { ...state, delegation: action.on };
+
+    case "model/snapshot":
+      if (state.sessionId !== action.sessionId || action.seq < state.lastSeq) return state;
+      return { ...state, provider: action.provider, model: action.model };
 
     case "status":
       return { ...state, status: action.status };

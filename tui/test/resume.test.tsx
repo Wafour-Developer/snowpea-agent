@@ -127,6 +127,13 @@ describe("session resume", () => {
   });
   it("opens a fresh session with /new and sends the next prompt to it", async () => {
     const client = fakeClient() as any;
+    const call = client.call;
+    client.call = async (method: string, params: unknown) => {
+      if (method === "session.list") {
+        return { sessions: [{ sessionId: "fresh-session", provider: "local", model: "remembered-model" }] };
+      }
+      return call(method, params);
+    };
     const created: any[] = [];
     client.createSessionInfo = async (options: any) => {
       created.push(options);
@@ -145,6 +152,7 @@ describe("session resume", () => {
       stdin.write("\r");
       await sleep(200);
       expect(created).toEqual([{ workdir: "/tmp/project", mode: "accept", originSurface: "tui" }]);
+      expect(stdout.text()).toContain("remembered-model");
       stdin.write("hello");
       await sleep(60);
       stdin.write("\r");

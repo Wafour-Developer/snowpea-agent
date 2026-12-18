@@ -103,7 +103,7 @@ _GUARDED_QUESTION = re.compile(
 )
 
 #: Client kinds (``system.hello`` ``clientKind``) a person sits behind.  The
-#: desktop app and the TUI send none.  Anything else — a browser host, the
+#: desktop app sends none.  Anything else — a browser host, the
 #: remote connector, an unknown client — may not change delegation.
 HUMAN_CLIENT_KINDS: frozenset[str | None] = frozenset(
     {None, "", "ide", "desktop", "tui", "cli", "web", "app"}

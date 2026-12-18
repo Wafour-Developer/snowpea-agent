@@ -345,11 +345,15 @@ class Store:
             return None
         return str(rows[0]["value"]) if rows else None
 
-    def meta_set(self, key: str, value: str) -> None:
-        """Record a fact once (an existing value is kept); never raises."""
+    def meta_set(self, key: str, value: str, *, replace: bool = False) -> None:
+        """Record a fact, keeping an existing value by default; never raises."""
         try:
-            self._execute("INSERT OR IGNORE INTO daemon_meta (key, value) VALUES (?, ?)",
-                          (str(key), str(value)))
+            statement = (
+                "INSERT OR REPLACE INTO daemon_meta (key, value) VALUES (?, ?)"
+                if replace
+                else "INSERT OR IGNORE INTO daemon_meta (key, value) VALUES (?, ?)"
+            )
+            self._execute(statement, (str(key), str(value)))
         except (StoreClosed, sqlite3.Error):
             log.warning("could not record %s in the session store", key, exc_info=True)
 

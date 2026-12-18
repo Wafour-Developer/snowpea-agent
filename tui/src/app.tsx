@@ -454,6 +454,8 @@ export interface AppProps {
    * `TUI_RESTART_EXIT` (75) and let `cli/main.py` re-exec `snowpea`.
    */
   onRestart?: () => void;
+  /** Keep the interrupted launch session available for a warm resume. */
+  onInterruptedExit?: (active: boolean) => void;
   /** Prompt history on disk; absent in tests, which need no files. */
   history?: TuiHistory;
   /** What was last open in this directory, and where to record this one. */
@@ -642,6 +644,7 @@ export function App({
   herdr,
   fullscreen = false,
   onRestart,
+  onInterruptedExit,
   history,
   sessions,
   priorSession = null,
@@ -1272,12 +1275,23 @@ export function App({
       },
     });
 
-    // Where the model came from, when the daemon reports it.
+    // The initial model.changed may have arrived before this view subscribed.
     void client
       .call("session.list", {})
       .then((result) => {
         const sessions = Array.isArray(result?.sessions) ? result.sessions : [];
         const mine = sessions.find((entry: any) => entry?.sessionId === sessionId);
+        const provider = typeof mine?.provider === "string" ? mine.provider : null;
+        const model = typeof mine?.model === "string" ? mine.model : null;
+        if (provider || model) {
+          dispatch({
+            type: "model/snapshot",
+            sessionId,
+            seq: typeof mine.seq === "number" ? mine.seq : 0,
+            provider,
+            model,
+          });
+        }
         setSessionModelSource(modelSource(mine));
         setSessionAgent(agentOfSession(mine));
       })
@@ -3638,6 +3652,9 @@ export function App({
 
   useInput((input, key) => {
     if (key.ctrl && input === "c") {
+      if (sessionId === initialSessionId && (state.turnActive || state.lastTurnReason === "interrupted")) {
+        onInterruptedExit?.(state.turnActive);
+      }
       exit();
       return;
     }
