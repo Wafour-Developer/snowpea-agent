@@ -223,6 +223,7 @@ class LocalBackend:
         env: dict[str, str] | None = None,
         on_chunk: ChunkSink | None = None,
         yield_when: Callable[[], bool] | None = None,
+        full_output: bool = False,
     ) -> ExecResult:
         """Run ``command``, reporting output to ``on_chunk`` as it arrives.
 
@@ -237,6 +238,8 @@ class LocalBackend:
         :data:`FLUSH_INTERVAL` seconds — a chatty command must not turn into
         one event per line.  With no ``on_chunk`` the behaviour, the captured
         output and the timeout result are exactly what ``communicate()`` gave.
+        ``full_output`` lets shell callers save the complete captured text before
+        shortening it for the model. It also retains partial output on timeout.
         """
         workdir = self.resolve(cwd) if cwd else self._cwd
         merged = child_env(env)
@@ -255,6 +258,11 @@ class LocalBackend:
         winproc.attach(process)
         captured: dict[str, list[str]] = {"stdout": [], "stderr": []}
         waiting: dict[str, str] = {"stdout": "", "stderr": ""}
+        streaming = on_chunk is not None
+
+        def output(name: str) -> str:
+            text = "".join(captured[name])
+            return text if full_output else _truncate(text)
 
         async def pump(reader: asyncio.StreamReader | None, name: str) -> None:
             if reader is None:
@@ -268,7 +276,8 @@ class LocalBackend:
                 text = decoder.decode(data, not data)
                 if text:
                     captured[name].append(text)
-                    waiting[name] += text
+                    if streaming:
+                        waiting[name] += text
                 if not data:
                     return
 
@@ -309,6 +318,7 @@ class LocalBackend:
 
         flusher = asyncio.ensure_future(ticker()) if on_chunk is not None else None
         drain_task: asyncio.Task[int] | None = None
+        timed_out = False
         try:
             drain_task = asyncio.ensure_future(drain())
             if yield_when is None:
@@ -326,20 +336,31 @@ class LocalBackend:
                         break
                     if yield_when():
                         await flush()
+                        streaming = False
                         return ExecResult(
                             exit_code=-1,
-                            stdout=_truncate("".join(captured["stdout"])),
-                            stderr=_truncate("".join(captured["stderr"])),
+                            stdout=output("stdout"),
+                            stderr=output("stderr"),
                             yielded=True,
                             detached=Detached(process, drain_task, captured),
                         )
         except TimeoutError:
             await _terminate_process_group(process)
-            return ExecResult(
-                exit_code=124,
-                stderr=f"command timed out after {timeout:g}s",
-                timed_out=True,
-            )
+            if drain_task is not None and not drain_task.done():
+                drain_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await drain_task
+            if not full_output:
+                return ExecResult(
+                    exit_code=124,
+                    stderr=f"command timed out after {timeout:g}s",
+                    timed_out=True,
+                )
+            if captured["stderr"]:
+                captured["stderr"].append("\n")
+            captured["stderr"].append(f"command timed out after {timeout:g}s")
+            exit_code = 124
+            timed_out = True
         except asyncio.CancelledError:
             await _terminate_process_group(process)
             if drain_task is not None:
@@ -358,8 +379,9 @@ class LocalBackend:
         await flush()
         return ExecResult(
             exit_code=exit_code,
-            stdout=_truncate("".join(captured["stdout"])),
-            stderr=_truncate("".join(captured["stderr"])),
+            stdout=output("stdout"),
+            stderr=output("stderr"),
+            timed_out=timed_out,
         )
 
     async def read_file(self, path: str) -> str:

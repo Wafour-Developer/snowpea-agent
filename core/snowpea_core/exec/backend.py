@@ -73,6 +73,7 @@ class StreamingBackend(Protocol):
         env: dict[str, str] | None = None,
         on_chunk: ChunkSink | None = None,
         yield_when: Callable[[], bool] | None = None,
+        full_output: bool = False,
     ) -> ExecResult: ...
 
 

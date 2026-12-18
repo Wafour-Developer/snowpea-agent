@@ -32,14 +32,22 @@ async def test_a_long_command_moves_to_the_background_when_the_user_speaks(
 ) -> None:
     ctx = _ctx(tmp_path)
     started = time.monotonic()
+    command = (
+        "echo first; printf '%9000s\\n' middle; echo before-yield; "
+        "sleep 3; echo second"
+    )
     running = asyncio.ensure_future(
-        shell(ctx, {"command": "echo first; sleep 3; echo second", "timeout": 30})
+        shell(ctx, {"command": command, "timeout": 30})
     )
     await asyncio.sleep(1.3)
     ctx.session.user_waiting.set()
     result = await asyncio.wait_for(running, 5)
     assert time.monotonic() - started < 2.5
     assert result.ok and "first" in result.output and "still running" in result.output
+    assert "before-yield" in result.output and len(result.output) < 6000
+    assert result.meta is not None
+    captured = await ctx.backend.read_file(result.meta["outputPath"])
+    assert "middle" in captured and "before-yield" in captured and "second" not in captured
     [entry] = process_tools.REGISTRY.list("s-yield")
     assert entry.id in result.output
 

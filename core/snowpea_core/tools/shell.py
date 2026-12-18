@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 from collections.abc import Callable
@@ -11,10 +12,14 @@ from snowpea_core.exec import winproc
 from snowpea_core.exec.backend import DEFAULT_TIMEOUT, ExecResult, StreamingBackend
 from snowpea_core.prompts import tool_descriptions as descriptions
 from snowpea_core.tools import process as process_tools
+from snowpea_core.tools.output_spill import Spilled, spill_chars
 from snowpea_core.tools.registry import Tool, ToolContext, ToolResult
 from snowpea_core.vendor.hermes.tools.ansi_strip import strip_ansi
 
 MAX_TIMEOUT = 3600.0
+SPILL_THRESHOLD_CHARS = 8192
+PREVIEW_HEAD_CHARS = 4096
+PREVIEW_TAIL_CHARS = 1024
 
 #: Ceiling on what one command may stream as ``tool.progress``, in bytes.
 #: A live tail is a courtesy, not a transport: past this the surface is told
@@ -30,6 +35,28 @@ def _format(exit_code: int, stdout: str, stderr: str) -> str:
         parts.append(f"[stderr]\n{stderr.rstrip(chr(10))}")
     parts.append(f"[exit {exit_code}]")
     return "\n".join(parts)
+
+
+async def _preview(ctx: ToolContext, output: str) -> Spilled:
+    # The streaming backend runs on the daemon's filesystem, so the same
+    # session can fetch its cached output with grep or read_file.
+    if len(output) <= SPILL_THRESHOLD_CHARS or not isinstance(ctx.backend, StreamingBackend):
+        return Spilled(output)
+    preview = await asyncio.to_thread(
+        spill_chars,
+        output,
+        max_chars=PREVIEW_HEAD_CHARS + PREVIEW_TAIL_CHARS,
+        head_chars=PREVIEW_HEAD_CHARS,
+        kind="shell",
+        home=ctx.core.paths.home,
+    )
+    if preview.trimmed:
+        return preview
+    return Spilled(
+        output[:PREVIEW_HEAD_CHARS]
+        + "\n[… output omitted; could not save the complete log]\n"
+        + output[-PREVIEW_TAIL_CHARS:]
+    )
 
 
 #: A command at least this old moves to the background when the user speaks.
@@ -67,7 +94,7 @@ async def _run(ctx: ToolContext, command: str, *, cwd: str | None, timeout: floa
         return await backend.run(command, cwd=cwd, timeout=timeout)
     if sink is None:
         return await backend.run_stream(
-            command, cwd=cwd, timeout=timeout, yield_when=_user_spoke(ctx)
+            command, cwd=cwd, timeout=timeout, yield_when=_user_spoke(ctx), full_output=True
         )
 
     streamed = 0
@@ -86,7 +113,8 @@ async def _run(ctx: ToolContext, command: str, *, cwd: str | None, timeout: floa
         await sink.emit(stream, chunk)
 
     return await backend.run_stream(
-        command, cwd=cwd, timeout=timeout, on_chunk=on_chunk, yield_when=_user_spoke(ctx)
+        command, cwd=cwd, timeout=timeout, on_chunk=on_chunk, yield_when=_user_spoke(ctx),
+        full_output=True,
     )
 
 
@@ -179,24 +207,31 @@ async def shell(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     if result.yielded:
         entry = process_tools.adopt(ctx, command, result.detached)
         stderr = f"\n[stderr]\n{result.stderr}" if result.stderr else ""
-        so_far = strip_ansi(result.stdout + stderr)
+        preview = await _preview(ctx, strip_ansi(result.stdout + stderr))
         return ToolResult(
             ok=True,
             output=(
-                f"{so_far.rstrip()}\n[still running: moved to the background as {entry.id} "
+                f"{preview.text.rstrip()}\n[still running: moved to the background as {entry.id} "
                 f"(pid {entry.pid}) because the user sent a message. Answer them first; "
                 f"read the rest with process_output {entry.id}, stop it with process_kill.]"
             ).lstrip(),
+            meta={"outputPath": str(preview.path)} if preview.path else None,
         )
     output = _format(result.exit_code, strip_ansi(result.stdout), strip_ansi(result.stderr))
+    preview = await _preview(ctx, output)
+    output = preview.text
     note = _window_note(ctx, command)
     if note:
         output = f"{output}\n{note}"
+    error = None
     if result.timed_out:
-        return ToolResult(ok=False, output=output, error=result.stderr or "command timed out")
-    if result.exit_code != 0:
-        return ToolResult(ok=False, output=output, error=f"command exited with {result.exit_code}")
-    return ToolResult(ok=True, output=output)
+        error = f"command timed out after {timeout:g}s"
+    elif result.exit_code != 0:
+        error = f"command exited with {result.exit_code}"
+    return ToolResult(
+        ok=error is None, output=output, error=error,
+        meta={"outputPath": str(preview.path)} if preview.path else None,
+    )
 
 
 TOOLS: tuple[Tool, ...] = (
