@@ -325,16 +325,27 @@ class ToolRegistry:
         return asks_user_mod.stamp_tools(self.active(session), session, self.settings)
 
     def specs(self, session: Any | None = None) -> ToolSpecs:
-        """Tool descriptions for the provider: eager plus already-loaded ones.
+        """Tool descriptions used to build the system prompt.
 
-        A deferred tool is named in the prompt but its schema is not sent, so
-        it must not be in the provider request either (CORE-round-cost).
-        :meth:`deferred_specs` returns the other half.
+        :meth:`deferred_specs` returns the tools named without full schemas.
         """
         from snowpea_core.tools import deferred as deferred_tools
 
         keep, _ = deferred_tools.split(self.all_specs(session), session, self.settings)
         return keep
+
+    def request_specs(self, specs: ToolSpecs, session: Any | None = None) -> ToolSpecs:
+        """Expose loaded tools to the provider without rebuilding the system prompt."""
+        if not specs or not getattr(session, "fixed_tool_list", False):
+            return specs
+        from snowpea_core.tools.deferred import loaded
+
+        loaded_names = loaded(session) - {spec.name for spec in specs}
+        if not loaded_names:
+            return specs
+        # Read the current session view so a removed tool or one outside the
+        # session's allowlist cannot be restored from an old search result.
+        return [*specs, *(spec for spec in self.all_specs(session) if spec.name in loaded_names)]
 
     def deferred_specs(self, session: Any | None = None) -> ToolSpecs:
         """The active tools this round names but does not describe."""

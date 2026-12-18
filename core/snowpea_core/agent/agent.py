@@ -299,13 +299,13 @@ class PromptPlan:
     key: tuple[Any, ...]
     own_identity: bool = False
     describe_tools: bool = False
-    #: ``tools.agentDeferred`` on and a fixed tool list: ``deferred`` applies.
+    #: ``tools.agentDeferred`` on for a local-style provider: ``deferred`` applies.
     agent_deferred: bool = False
-    #: The provider keeps one tool list for the session (``is_local_style``): a
+    #: A local-style provider keeps the prompt's tool descriptions stable. A
     #: definition's own ``deferredTools`` applies without the global switch.
     fixed_list: bool = False
     #: Deferred tools already loaded with ``tool_search`` when this plan was
-    #: made (a fixed tool list only): their full text is repeated in the tools
+    #: made (local-style providers only): their full text is repeated in the tools
     #: block, so what a tool's description says (a browser tool's safety rules)
     #: outlives the compaction that dropped the tool result carrying it.
     loaded: tuple[str, ...] = ()
@@ -571,10 +571,7 @@ def build_system_prompt(
 
         persona = persona.replace(
             DEFERRED_NOTE_VARIABLE,
-            deferred_note(
-                [spec for spec in deferred_specs if spec.name not in plan.loaded],
-                fixed=plan.fixed_list,
-            ),
+            deferred_note([spec for spec in deferred_specs if spec.name not in plan.loaded]),
         )
     if session.team_agents:
         team_rule = (

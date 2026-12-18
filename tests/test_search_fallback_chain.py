@@ -8,15 +8,79 @@ from __future__ import annotations
 
 import asyncio
 import os
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
 
+from snowpea_core import browser_agents
 from snowpea_core.config.settings import Settings
 from snowpea_core.server.protocol import WebSearchParams
 from snowpea_core.server.web_handlers import web_search_handler
 from snowpea_core.tools import search_providers, web
+from snowpea_core.tools.host_tools import HOST_TOOLS
+from snowpea_core.tools.registry import ToolResult
 from snowpea_core.tools.search_providers.base import SearchHit, SearchProviderUnavailable
+
+
+@pytest.mark.parametrize(
+    "warm,forced,google_ok,expected",
+    [
+        (True, "", True, "snowpea_google"),
+        (True, "", False, "exa_free"),
+        (False, "", True, "exa_free"),
+        (True, "exa_free", True, "exa_free"),
+    ],
+)
+async def test_web_search_reuses_only_the_sessions_headless_profile(
+    monkeypatch, tmp_path, warm, forced, google_ok, expected,
+) -> None:
+    session = SimpleNamespace(id="s-test", origin_surface="tui")
+    settings = Settings()
+    settings.search.provider = "exa_free"
+    ctx = SimpleNamespace(session=session, core=SimpleNamespace(
+        paths=SimpleNamespace(home=tmp_path), settings=settings,
+    ))
+    key = browser_agents.key_of(session.id)
+    if warm:
+        prefs = browser_agents.profile_dir(tmp_path, "agents", key) / "Default" / "Preferences"
+        prefs.parent.mkdir(parents=True)
+        prefs.write_text("{}")
+    calls = []
+
+    async def ensure(role, profile_key, *, session_id):
+        assert (role, profile_key, session_id) == ("agents", key, session.id)
+        return "headless-test"
+
+    async def google(call_ctx, args):
+        assert call_ctx is ctx and args == {"query": "검색어", "num": 3}
+        calls.append("google")
+        if google_ok:
+            return ToolResult(ok=True, output='<search-results source="google.com" untrusted>')
+        return ToolResult(ok=False, error="Google showed its bot check")
+
+    async def exa(settings, query, limit, forced):
+        calls.append("exa")
+        return web.SearchOutcome(
+            preferred="exa_free", provider="exa_free",
+            hits=[SearchHit("Result", "https://example.org/", "snippet")],
+        )
+
+    service = SimpleNamespace(ensure=ensure, lease=lambda *args: nullcontext())
+    monkeypatch.setattr(browser_agents, "service_of", lambda core: service)
+    monkeypatch.setattr(HOST_TOOLS, "tool_on", lambda surface, name: SimpleNamespace(run=google))
+    monkeypatch.setattr(web, "search_chain", exa)
+
+    result = await web.web_search(ctx, {"query": "검색어", "limit": 3, "provider": forced})
+
+    assert result.ok and result.meta["provider"] == expected
+    if warm and not forced:
+        assert calls == (["google"] if google_ok else ["google", "exa"])
+        if not google_ok:
+            assert result.meta["fallback_from"] == "snowpea_google"
+            assert "Google showed its bot check" in result.output
+    else:
+        assert calls == ["exa"]
 
 
 @pytest.mark.parametrize("preferred,backup", [("ddgs", "exa_free"), ("exa_free", "ddgs")])

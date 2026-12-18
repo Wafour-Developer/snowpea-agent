@@ -10,7 +10,7 @@ from typing import Any
 from _support import Recorder, make_daemon
 
 from snowpea_core.agent import loop as agent_loop
-from snowpea_core.providers.base import ChatMessage, StreamEvent, ToolSpec, Usage
+from snowpea_core.providers.base import ChatMessage, StreamEvent, ToolCall, ToolSpec, Usage
 from snowpea_core.providers.normalize import OpenAIStreamNormalizer, messages_to_openai
 from snowpea_core.providers.presets import PRESETS
 from snowpea_core.providers.text_tool_calls import _split_prose_tail, recover_from_text
@@ -324,11 +324,11 @@ def test_replay_shape_on_next_request() -> None:
     assert assistant["tool_calls"][0]["function"]["name"] == "process_output"
 
 
-async def test_loop_runs_recovered_call(tmp_path: Any) -> None:
+async def test_loop_search_exposes_tool_for_text_recovery_on_local_provider(tmp_path: Any) -> None:
     markup = f"Fetching.\n{QWEN_TAIL}"
 
     class _MarkupProvider:
-        vendor = "fake"
+        vendor = "local"
         model = "fake-1"
 
         def __init__(self) -> None:
@@ -337,9 +337,22 @@ async def test_loop_runs_recovered_call(tmp_path: Any) -> None:
         async def stream(self, messages: list[ChatMessage], tools: list[Any], **_: Any) -> Any:
             self.n += 1
             if self.n == 1:
+                assert "process_output" not in {tool.name for tool in tools}
+                yield StreamEvent(
+                    kind="tool_call",
+                    tool_call=ToolCall(
+                        id="call_search",
+                        name="tool_search",
+                        arguments={"query": "select:process_output"},
+                    ),
+                )
+                yield StreamEvent(kind="done", stop_reason="tool_use")
+                return
+            if self.n == 2:
+                assert "process_output" in {tool.name for tool in tools}
                 for event in drain_chunks(
                     [{"choices": [{"message": {"content": markup}, "finish_reason": "stop"}]}],
-                    [PROCESS_OUTPUT],
+                    tools,
                 ):
                     yield event
                 return
@@ -366,16 +379,16 @@ async def test_loop_runs_recovered_call(tmp_path: Any) -> None:
         )
         workdir = tmp_path / "w"
         workdir.mkdir()
-        session = await core.sessions.create(workdir, mode="auto")
+        session = await core.sessions.create(workdir, mode="auto", provider="local", model="fake-1")
         recorder = Recorder()
         core.hub.subscribe(recorder, session.id)
         agent_loop.start_turn(core, session, "check bg-1")
         await asyncio.wait_for(session.turn_task, timeout=60)
 
         called = recorder.of_kind("tool.call")
-        assert called and called[0]["payload"]["name"] == "process_output"
+        assert [event["payload"]["name"] for event in called] == ["tool_search", "process_output"]
         results = recorder.of_kind("tool.result")
-        assert results and "saw bg-1" in results[0]["payload"].get("output", "")
+        assert "saw bg-1" in results[1]["payload"].get("output", "")
         assert recorder.of_kind("message.done")[-1]["payload"]["text"] == "finished"
     finally:
         await daemon.stop()

@@ -197,7 +197,7 @@ SCRIPT = {
 }
 
 
-async def test_loading_a_deferred_tool_never_rewrites_the_prefix(
+async def test_loading_a_deferred_tool_extends_request_tools_and_keeps_messages_stable(
     daemon: Daemon, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("SNOWPEA_AGENT_DEFERRED", "1")
@@ -208,11 +208,13 @@ async def test_loading_a_deferred_tool_never_rewrites_the_prefix(
     await run_turn(core, session, "find it")
     assert len(fake.requests) == 3
     tools = [json.loads(request[0]) for request in fake.requests]
-    assert all(t == tools[0] for t in tools)
     assert "grep" not in {t["function"]["name"] for t in tools[0]}
+    assert tools[1][:-1] == tools[0]
+    assert tools[1][-1]["function"]["name"] == "grep"
+    assert tools[2] == tools[1]
     for n in range(1, len(fake.requests)):
         before, after = fake.requests[n - 1], fake.requests[n]
-        assert after[: len(before)] == before
+        assert after[1:len(before)] == before[1:]
 
 
 def test_an_unnamed_delegation_from_a_plugin_agent_stays_in_its_plugin() -> None:

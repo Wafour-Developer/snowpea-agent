@@ -96,6 +96,36 @@ def test_a_named_tool_can_be_forced_eager(core: Core, session: Session) -> None:
     assert "web_extract" not in names(core.tools.specs(session))
 
 
+def test_fixed_tool_list_exposes_builtin_browser_schemas(core: Core, session: Session) -> None:
+    session.fixed_tool_list = True
+    sent = names(core.tools.specs(session))
+    assert {"browser_navigate", "browser_snapshot", "browser_screenshot", "web_search"} <= sent
+    assert "web_extract" not in sent
+    deferred.load(session, ["browser_navigate"])
+    assert names(core.tools.specs(session)) == sent
+
+    session.allowed_tools = {"browser_navigate"}
+    narrowed = names(core.tools.specs(session))
+    assert "browser_navigate" in narrowed
+    assert "browser_screenshot" not in narrowed
+
+
+def test_fixed_prompt_only_adds_active_allowed_loaded_tools_to_request(
+    core: Core, session: Session
+) -> None:
+    session.fixed_tool_list = True
+    session.is_subagent = True
+    session.allowed_tools = {"read_file", "git_status", "git_diff"}
+    initial = core.tools.specs(session)
+    assert not {"git_status", "git_diff"} & names(initial)
+
+    deferred.load(session, ["git_status", "git_commit", "missing_tool"])
+
+    assert names(core.tools.specs(session)) == names(initial)
+    assert names(core.tools.request_specs(initial, session)) == names(initial) | {"git_status"}
+    assert core.tools.request_specs([], session) == []
+
+
 # ---------------------------------------------------------------------------
 # the grouped line
 # ---------------------------------------------------------------------------

@@ -164,7 +164,7 @@ def is_readonly_child(session: Any) -> bool:
 
 
 def eager_names(session: Any = None, extra: Iterable[str] = ()) -> frozenset[str]:
-    """Every tool whose full schema this session's next round carries.
+    """Every tool described in full in this session's system prompt.
 
     A session narrowed by a skill's ``allowed-tools`` or an agent definition is
     already paying for a short list, so all of it stays eager — except a
@@ -199,8 +199,7 @@ def held_back(session: Any) -> Any:
     ``deferredTools`` patterns and host specs marked ``deferred`` keep even
     allowed, host or always-allowed tools behind ``tool_search``.  Only when
     the session's prompt plan switched it on (``tools.agentDeferred``) and only
-    on a provider whose tool list stays fixed for the session: elsewhere a
-    loaded tool joins the list and rewrites the cached prefix.  A definition's
+    on a provider whose system prompt keeps the tool descriptions fixed. A definition's
     own ``deferredTools`` is its explicit opt-in, so it applies on such a
     provider without the global switch; the hosts' ``deferred`` hints still
     need the switch.
@@ -243,7 +242,18 @@ def split(
         for spec in specs:
             spec.deferred = False
         return list(specs), []
-    eager = eager_names(session, forced_eager(settings))
+    extra = forced_eager(settings)
+    if getattr(session, "fixed_tool_list", False):
+        # Some compatible servers only emit native calls for names declared in
+        # the request's tools array. Built-in browser tools are used directly
+        # from the first round of a local session.
+        extra |= {
+            spec.name
+            for spec in specs
+            if spec.source == "builtin"
+            and (spec.category == "browser" or spec.name == "web_search")
+        }
+    eager = eager_names(session, extra)
     keep: list[ToolSpec] = []
     hidden: list[ToolSpec] = []
     for spec in specs:
@@ -301,25 +311,19 @@ def _grouped(specs: Sequence[Any]) -> list[str]:
     return parts
 
 
-def deferred_note(specs: Sequence[Any], *, fixed: bool = False) -> str:
+def deferred_note(specs: Sequence[Any]) -> str:
     """``{{deferred_tools_note}}`` for an agent prompt (1.55.0): the real deferred state.
 
-    Empty when nothing is deferred, so a prompt never tells the model to
-    search for tools it already has.  ``fixed``: the session's tool list does
-    not change (a local-style server), so a loaded tool is called by name and
-    never joins the list.
+    Empty when nothing is deferred, so a prompt never advertises a search
+    catalogue that does not exist.
     """
     if not specs:
         return ""
-    after = (
-        "they stay callable for the rest of the session but are not added to your tool list"
-        if fixed
-        else "they join your tool list from the next round on"
-    )
     return (
         "Some of your tools are named but not loaded: "
         f"{'; '.join(_grouped(specs))}. Load one with tool_search "
-        f"(\"select:name\") before you call it; {after}."
+        "(\"select:name\") before you call it. "
+        "Loaded tools join your tool list from the next round on."
     )
 
 

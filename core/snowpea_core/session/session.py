@@ -235,10 +235,8 @@ class Session:
     #: ``tool_search`` or by calling one of them outright.  They join the tool
     #: list from the next round on and stay there (CORE-round-cost).
     loaded_tools: set[str] = field(default_factory=set)
-    #: True while this session talks to a self-hosted server (set per turn by
-    #: the loop): a loaded tool is then called by name from its tool_search
-    #: schema and never joins the tool list, because a chat template renders
-    #: the tools first and a changed list re-prefills the whole conversation.
+    #: True on a self-hosted round: keep the system prompt's tool descriptions
+    #: stable when a tool is loaded. The API tool list still carries its schema.
     fixed_tool_list: bool = False
     #: ``((vendor, model), provider)`` built for a planning round on
     #: ``models.categories.deep`` (1.33.0), rebuilt only when the pair changes.

@@ -257,9 +257,9 @@ def _spec(name: str, category: str = "git") -> ToolSpec:
 
 def test_deferred_note_is_empty_without_deferred_tools() -> None:
     assert deferred.deferred_note([]) == ""
-    text = deferred.deferred_note([_spec("git_diff"), _spec("git_log")], fixed=True)
-    assert "git: git_diff, git_log" in text and "not added to your tool list" in text
-    assert "join your tool list" in deferred.deferred_note([_spec("git_diff")])
+    text = deferred.deferred_note([_spec("git_diff"), _spec("git_log")])
+    assert "git: git_diff, git_log" in text
+    assert "join your tool list" in text
 
 
 def test_the_agent_prompt_variable_renders_the_real_state(core: Core, tmp_path: Path) -> None:

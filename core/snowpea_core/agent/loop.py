@@ -1735,6 +1735,7 @@ async def _model_turn(
     * something visible -> resume it, at most :data:`MAX_CONTINUATIONS` times,
       and join the pieces.
     """
+    specs = core.tools.request_specs(specs, session)
     attempt = await _stream_once(
         core,
         session,
@@ -4330,7 +4331,7 @@ async def _run_started_call(
         except Exception:  # noqa: BLE001 - checkpoints must never break a tool
             log.warning("could not finish checkpoint observation for %s", call.name, exc_info=True)
     await plugin_hooks.post_tool_use(core, session, call.name, dict(call.arguments))
-    # Listeners see the whole result before it is trimmed (M16 P1.4).
+    # Let listeners decide what reaches the model before applying general result limits.
     result = await result_hooks.POST_EXECUTE.run(ctx, call.name, dict(call.arguments), result)
     result = _spill_long_result(
         core, call.name, result, host=str(getattr(tool, "source", "")).startswith("host:")
@@ -4386,12 +4387,15 @@ async def _run_started_call(
             session.id, events.diff(result.path or "", result.diff, call_id=call.id)
         )
     verify_gate.observe(session, call.name, dict(call.arguments), result)
+    model_output = result.output if result.ok else (result.error or "tool failed")
+    if not result.ok and call.name == "shell" and result.output and (result.meta or {}).get(
+        "outputPath"
+    ):
+        model_output = f"{model_output}\n{result.output}"
     session.history.append(
         ChatMessage(
             role="tool",
-            content=_with_plan_auto_note(
-                session, result.output if result.ok else (result.error or "tool failed")
-            ),
+            content=_with_plan_auto_note(session, model_output),
             tool_call_id=call.id,
             name=call.name,
             sensitive=sensitive,
@@ -4426,6 +4430,8 @@ def _spill_long_result(
     result carries a ``read_file`` pointer to it (M15 §A4), so nothing is lost
     and the conversation stops paying for the middle on every later turn.
     """
+    if name == "shell" and (result.meta or {}).get("outputPath"):
+        return result  # The preview already points directly at the complete log.
     if name.startswith("mcp__") and result.ok and result.output:
         # An MCP server decides how much it returns, and some return 80 KB of
         # JSON: every later request would carry it, and a local model spends

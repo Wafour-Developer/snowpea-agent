@@ -1,7 +1,8 @@
 """``web_search`` and ``web_extract``.
 
-``web_search`` asks the configured provider first and then walks the fallback
-chain.  When the configured provider could not answer, the result says so in
+``web_search`` can reuse the session's headless browser for Google. Otherwise
+it asks the configured provider first and then walks the fallback chain.
+When the preferred search could not answer, the result says so in
 three places rather than pretending the search went as asked:
 
 * the text handed to the model starts with a concrete fallback reason, for
@@ -37,6 +38,7 @@ log = logging.getLogger("snowpea.tools.web")
 DEFAULT_LIMIT = 5
 MAX_LIMIT = 25
 DEFAULT_MAX_OUTPUT_CHARS = 20_000
+HEADLESS_GOOGLE = "snowpea_google"
 
 #: Returned when no provider in the chain could answer.
 SEARCH_UNAVAILABLE = "search_provider_unavailable"
@@ -171,6 +173,41 @@ async def search_chain(settings: Any, query: str, limit: int, forced: str = "") 
     return outcome
 
 
+async def _headless_google(ctx: ToolContext, query: str, limit: int) -> ToolResult | None:
+    """Use the current session's established agent profile when it has one."""
+    from snowpea_core import browser_agents
+    from snowpea_core.tools import browser_providers
+    from snowpea_core.tools.host_tools import HOST_TOOLS
+
+    core, session = ctx.core, ctx.session
+    paths = getattr(core, "paths", None)
+    if paths is None or session is None or browser_providers.browser_locked(session):
+        return None
+    if browser_providers.resolve_for_session(core.settings, session).meta.id != "snowpea":
+        return None
+    choice = getattr(session, "agent_browser", None)
+    if browser_agents.jarvis_worker(core, session) or choice == "chromium":
+        return None
+
+    key = await browser_agents.profile_key_for(core, session)
+    profile = browser_agents.profile_dir(paths.home, "agents", key)
+    preferences = profile / "Default" / "Preferences"
+    if choice != "module" and not await asyncio.to_thread(preferences.is_file):
+        return None
+
+    service = browser_agents.service_of(core)
+    try:
+        surface = await service.ensure("agents", key, session_id=session.id)
+    except browser_agents.BrowserUnavailable as exc:
+        log.info("web_search headless browser unavailable: %s", exc)
+        return None
+    tool = HOST_TOOLS.tool_on(surface, "google_search")
+    if tool is None:
+        return None
+    with service.lease("agents", key):
+        return await tool.run(ctx, {"query": query, "num": min(limit, 20)})
+
+
 async def web_search(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     query = str(args.get("query", "")).strip()
     if not query:
@@ -183,11 +220,25 @@ async def web_search(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
 
     settings = getattr(ctx.core, "settings", None)
     forced = str(args.get("provider") or "").strip()
+    google = await _headless_google(ctx, query, limit) if not forced else None
+    if google is not None and google.ok:
+        return ToolResult(
+            ok=True,
+            output=http_util.truncate(
+                f"[search via {HEADLESS_GOOGLE}]\n{google.output}", max_output_chars(ctx),
+            ),
+            meta={"provider": HEADLESS_GOOGLE, "fallback_from": None, "reason": None},
+        )
+    if google is not None and (google.error or "").startswith("SensitiveActionDenied:"):
+        return google
     outcome = await search_chain(settings, query, limit, forced)
     reason = outcome.reason
 
     if outcome.provider:
         pid, hits, fallback_from = outcome.provider, outcome.hits, outcome.fallback_from
+        if google is not None:
+            fallback_from = HEADLESS_GOOGLE
+            reason = google.error or "Google search could not return results"
         # A provider that simply found nothing for this query is not an outage:
         # the answer came from the next one and the result header says so, so
         # the session is not given a red "unavailable" line for it.
@@ -210,11 +261,18 @@ async def web_search(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         )
 
     detail = outcome.detail
+    if google is not None:
+        detail = f"{HEADLESS_GOOGLE}: {google.error or 'no results'}; {detail}"
+        reason = detail
     await _warn_once(ctx, f"web_search found no usable provider ({detail})")
     return ToolResult(
         ok=False,
         error=f"{SEARCH_UNAVAILABLE}: every provider in the chain declined ({detail})",
-        meta={"provider": None, "fallback_from": outcome.preferred, "reason": reason or detail},
+        meta={
+            "provider": None,
+            "fallback_from": HEADLESS_GOOGLE if google is not None else outcome.preferred,
+            "reason": reason or detail,
+        },
     )
 
 
@@ -303,9 +361,9 @@ TOOLS: tuple[Tool, ...] = (
         name="web_search",
         category="web",
         description=(
-            "Search the web and return titles, urls and snippets. Uses the configured "
-            "provider; if it is not usable the result says which provider answered "
-            "instead and why."
+            "Search the web and return titles, urls and snippets. Reuses the session's "
+            "established Snowpea headless browser for Google search when available. "
+            "Otherwise uses the configured search provider and reports who answered."
         ),
         input_schema={
             "type": "object",
@@ -317,7 +375,7 @@ TOOLS: tuple[Tool, ...] = (
                 },
                 "provider": {
                     "type": "string",
-                    "description": "Force one provider id instead of the configured default.",
+                    "description": "Choose a search provider directly, skipping headless Google.",
                 },
             },
             "required": ["query"],

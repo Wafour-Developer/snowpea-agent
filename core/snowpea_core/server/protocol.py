@@ -2186,8 +2186,8 @@ class HostToolSpec(Payload):
         default=False,
         description=(
             "Name it in the prompt and send its schema only after tool_search loads it, "
-            "when the daemon has tools.agentDeferred on and the session's provider keeps a "
-            "fixed tool list (1.21.0). Calling it by name still works."
+            "when the daemon has tools.agentDeferred on for a local-style provider "
+            "(1.21.0). Calling it by name still works."
         ),
     )
     agents: list[str] | None = Field(
@@ -2397,8 +2397,9 @@ class ToolInvokeModel(Payload):
     )
     localStyle: bool = Field(
         description=(
-            "True for a llama.cpp / vLLM / Ollama-style server: one fixed tool list per "
-            "session and a prefix cache that any change to earlier messages invalidates."
+            "True for a llama.cpp / vLLM / Ollama-style server. Tool descriptions in the "
+            "system prompt stay stable between compactions, and loaded tool schemas are "
+            "sent with model requests."
         )
     )
 
