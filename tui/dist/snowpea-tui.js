@@ -37260,7 +37260,7 @@ function applySessionEvent(state2, event, options = {}) {
     // deltas; when it did not, the settled text `step.done` carries stands in
     // for them, at the same place in the stream — before the step's tool calls.
     case "step.started":
-      return { ...base, stepStreamed: 0 };
+      return { ...base, stepStreamed: 0, compacting: null };
     case "step.done": {
       const text14 = typeof payload.text === "string" ? payload.text : "";
       if (base.stepStreamed > 0 || !text14) return { ...base, stepStreamed: 0 };
@@ -37644,6 +37644,7 @@ function applySessionEvent(state2, event, options = {}) {
         ...flushDeferred({ ...base, messages }),
         toolCalls: settleRunningCalls(base.toolCalls, `stopped: the turn ended (${reason})`),
         promptTexts,
+        compacting: null,
         turnActive: false,
         turnStartedAt: null,
         turnWaited: false,
@@ -46789,7 +46790,7 @@ function FeedbackScreen({
 var import_react45 = __toESM(require_react(), 1);
 
 // src/version.ts
-var TUI_VERSION = "0.2.116";
+var TUI_VERSION = "0.2.117";
 
 // src/hooks/useFeedback.ts
 function useFeedback(deps) {
