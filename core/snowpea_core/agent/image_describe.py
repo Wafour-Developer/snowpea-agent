@@ -49,13 +49,10 @@ MAX_TOKENS = 1024
 DESCRIBE_TIMEOUT_SEC = 60.0
 
 
-def vision_assist(core: Core, session: Any) -> ModelRoute | None:
-    """The route that describes images for ``session``, or ``None`` (today's behaviour).
-
-    ``None`` whenever ``models.categories.vision`` is unset, the session's model
-    is known to see images itself, or neither ``vision`` nor ``standard`` resolves to a
-    model that can.
-    """
+def vision_assist(
+    core: Core, session: Any, *, prefer_configured: bool = False
+) -> ModelRoute | None:
+    """Resolve image assistance, optionally preferring it over native vision."""
     settings = getattr(core, "settings", None)
     categories = getattr(getattr(settings, "models", None), "categories", None) or {}
     if not isinstance(categories, dict) or not str(categories.get("vision") or "").strip():
@@ -65,18 +62,22 @@ def vision_assist(core: Core, session: Any) -> ModelRoute | None:
     # either: the person named a vision model, so it is used instead of spending
     # a request to learn what it would say.
     own_vendor = session.provider or registry.default_vendor()
-    if registry.vision_for(own_vendor, session.model) is True:
+    own_vision = registry.vision_for(own_vendor, session.model) is True
+    if own_vision and not prefer_configured:
         return None
     workdir = getattr(session, "workdir", None)
-    for slot, need_known in (("vision", False), ("standard", True)):
+    slots = ("vision",) if own_vision else ("vision", "standard")
+    for slot in slots:
         route = category_route(settings, slot, workdir=workdir)  # type: ignore[arg-type]
         if not route.resolved():
             continue
         vendor = route.provider or registry.default_vendor()
+        if own_vision and (vendor, route.model) == (own_vendor, session.model):
+            return None
         answer = registry.vision_for(vendor, route.model)
         # The slot named for it may be a local model nobody has probed yet;
         # the standard fallback must be known to see.
-        if answer is True or (answer is None and not need_known):
+        if answer is True or (answer is None and slot == "vision"):
             return route
     return None
 
@@ -211,8 +212,10 @@ def _attachment_of(block: dict[str, Any]) -> Attachment | None:
     return None
 
 
-async def describe_tool_images(core: Core, session: Any, result: ToolResult) -> ToolResult:
-    """``result`` with a description of each image it carries, for a blind model.
+async def describe_tool_images(
+    core: Core, session: Any, result: ToolResult, *, route: ModelRoute | None = None
+) -> ToolResult:
+    """``result`` with descriptions from the supplied route or image assistance.
 
     Unchanged unless :func:`vision_assist` answers, and always for a result
     marked ``sensitive``: what it shows is not handed to a second model.  The
@@ -223,7 +226,8 @@ async def describe_tool_images(core: Core, session: Any, result: ToolResult) -> 
 
     if (result.meta or {}).get("sensitive"):
         return result
-    route = vision_assist(core, session)
+    explicit_route = route is not None
+    route = route or vision_assist(core, session)
     metas = _image_metas(result)
     if route is None:
         if metas and cannot_see(core, session):
@@ -256,6 +260,8 @@ async def describe_tool_images(core: Core, session: Any, result: ToolResult) -> 
         await notify_unseen(
             core, session, "describe_failed", "tool", count=failed, error=last_error
         )
+    if explicit_route and not parts:
+        parts.append("[Image description unavailable from the configured vision model.]")
     if not parts:
         return result
     output = "\n\n".join([result.output, *parts]) if result.output else "\n\n".join(parts)

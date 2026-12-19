@@ -145,10 +145,16 @@ async def test_non_vision_model_gets_error_and_no_image_message(
 
 
 @pytest.mark.asyncio
-async def test_loop_appends_image_user_message_before_next_provider_request(
-    core: Core, workdir: Path
+@pytest.mark.parametrize(
+    ("vision_model", "vision_fails"),
+    [(None, False), ("gpt-4o", False), ("gpt-4o-mini", False), ("gpt-4o-mini", True)],
+)
+async def test_loop_routes_view_image_before_next_provider_request(
+    core: Core, workdir: Path, vision_model: str | None, vision_fails: bool
 ) -> None:
     write_png(workdir / "shot.png")
+    if vision_model:
+        core.settings.models.categories["vision"] = f"openai:{vision_model}"
     session = Session(
         id="s-loop",
         workdir=workdir,
@@ -156,6 +162,7 @@ async def test_loop_appends_image_user_message_before_next_provider_request(
         model="gpt-4o",
     )
     provider_requests: list[list[ChatMessage]] = []
+    vision_requests: list[list[ChatMessage]] = []
 
     class CapturingProvider:
         vendor = "capturing"
@@ -184,7 +191,19 @@ async def test_loop_appends_image_user_message_before_next_provider_request(
                 yield StreamEvent(kind="text_delta", text="I see it")
                 yield StreamEvent(kind="done", stop_reason="end_turn")
 
-    core.providers.get = lambda _provider, _model: CapturingProvider()  # type: ignore[assignment]
+    class VisionProvider:
+        async def stream(
+            self, messages: list[ChatMessage], tools: list[ToolSpec], *, max_tokens: int
+        ) -> AsyncIterator[StreamEvent]:
+            vision_requests.append(messages)
+            if vision_fails:
+                raise RuntimeError("vision unavailable")
+            yield StreamEvent(kind="text_delta", text="A single red pixel.")
+
+    def provider_for(_vendor: str, model: str) -> CapturingProvider | VisionProvider:
+        return VisionProvider() if model == "gpt-4o-mini" else CapturingProvider()
+
+    core.providers.get = provider_for  # type: ignore[assignment]
     await agent_loop.run_turn(core, session, "look at shot.png", unattended=True)
 
     assert len(provider_requests) == 2
@@ -198,4 +217,15 @@ async def test_loop_appends_image_user_message_before_next_provider_request(
         ):
             saw_image = True
             assert "(images from view_image: " in str(blocks[0].get("text", ""))
-    assert saw_image
+    if vision_model == "gpt-4o-mini":
+        assert len(vision_requests) == 1
+        blocks = vision_requests[0][0].content
+        assert isinstance(blocks, list)
+        assert any(block.get("type") == "image" for block in blocks)
+        assert not saw_image
+        tool_message = next(message for message in provider_requests[1] if message.role == "tool")
+        expected = "Image description unavailable" if vision_fails else "A single red pixel."
+        assert expected in str(tool_message.content)
+    else:
+        assert not vision_requests
+        assert saw_image

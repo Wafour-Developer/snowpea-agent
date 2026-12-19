@@ -1,9 +1,8 @@
-"""``/vision`` — the model that looks at images for a model that cannot.
+"""``/vision`` — the model that describes tool images and attachments.
 
-``models.categories.vision`` (1.33.0) names a model whose description of each
-picture joins the stored message as text, for a session whose own model has no
-vision (see :mod:`snowpea_core.agent.image_describe`).  ``/vision`` shows it,
-lists the models that could take the job, sets it and clears it.
+``models.categories.vision`` names the preferred model for ``view_image`` and
+assists with other images when the session model lacks vision. Descriptions
+join the stored message as text. ``/vision`` lists, sets and clears the model.
 
 ``/vision`` lists; ``/vision <profile>|<vendor:model>|<number>`` sets;
 ``/vision off`` clears.  Setting writes the global settings file, so it holds

@@ -4357,9 +4357,13 @@ async def _run_started_call(
             limit=prompt_env.context_file_max_chars(session.context_window, override),
         )
 
+    view_image_route = None
     if result.ok and result.meta and (result.meta.get("image") or result.meta.get("images")):
-        # A blind model reads what the vision model saw (1.33.0); unset, a no-op.
-        result = await image_describe.describe_tool_images(core, session, result)
+        if call.name == "view_image" and not result.meta.get("sensitive"):
+            view_image_route = image_describe.vision_assist(core, session, prefer_configured=True)
+        result = await image_describe.describe_tool_images(
+            core, session, result, route=view_image_route
+        )
     sensitive = bool(result.meta and result.meta.get("sensitive"))
     raw_content = (result.meta or {}).get("content") if not sensitive else None
     event_content = (
@@ -4412,7 +4416,12 @@ async def _run_started_call(
         schedule_persist(core, session)
     if result.concludes_turn:
         session.conclude_turn = True
-    if result.ok and result.meta and (result.meta.get("image") or result.meta.get("images")):
+    if (
+        view_image_route is None
+        and result.ok
+        and result.meta
+        and (result.meta.get("image") or result.meta.get("images"))
+    ):
         session.pending_tool_images.append((call.name, result))
     if was_interrupted or session.interrupt.is_set():
         view_image.flush_tool_image_messages(core, session, append=False)
