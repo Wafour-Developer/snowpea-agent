@@ -182,6 +182,35 @@ describe("compaction.started", () => {
     expect(derivePhase(state)).toEqual({ kind: "idle" });
   });
 
+  it("clears a cancelled compaction both live and after resuming", () => {
+    const events = [
+      event(80182, "compaction.started", { reason: "auto", before: 307_665 }),
+      event(80185, "turn.done", { turnId: "t-1", reason: "interrupted" }),
+    ];
+    const state = { ...initialState, sessionId: "sess-1" };
+    const live = apply(state, ...events);
+    const replayed = reducer(state, { type: "session/replay", events });
+
+    for (const result of [live, replayed]) {
+      expect(derivePhase(result)).toEqual({ kind: "idle" });
+      expect(result.lastTurnReason).toBe("interrupted");
+      expect(result.compactions).toHaveLength(0);
+    }
+  });
+
+  it("clears the indicator when generation resumes after a failed auto-compaction", () => {
+    const state = apply(
+      initialState,
+      started(1),
+      event(2, "compaction.started", { reason: "auto", before: 90_000 }),
+      event(3, "step.started", { turnId: "t-1", step: 2 }),
+    );
+
+    expect(state.compacting).toBeNull();
+    expect(state.turnActive).toBe(true);
+    expect(state.compactions).toHaveLength(0);
+  });
+
   it("outranks a running turn but not a pending approval", () => {
     const state = apply(initialState, started(1), event(2, "compaction.started", { reason: "auto" }));
     expect(derivePhase(state).kind).toBe("compacting");

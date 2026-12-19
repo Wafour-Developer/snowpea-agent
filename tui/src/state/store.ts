@@ -934,7 +934,8 @@ function applySessionEvent(
     // deltas; when it did not, the settled text `step.done` carries stands in
     // for them, at the same place in the stream — before the step's tool calls.
     case "step.started":
-      return { ...base, stepStreamed: 0 };
+      // Automatic compaction can fail and let generation resume without a divider.
+      return { ...base, stepStreamed: 0, compacting: null };
 
     case "step.done": {
       const text = typeof payload.text === "string" ? payload.text : "";
@@ -1420,6 +1421,7 @@ function applySessionEvent(
         ...flushDeferred({ ...base, messages }),
         toolCalls: settleRunningCalls(base.toolCalls, `stopped: the turn ended (${reason})`),
         promptTexts,
+        compacting: null,
         turnActive: false,
         turnStartedAt: null,
         turnWaited: false,
