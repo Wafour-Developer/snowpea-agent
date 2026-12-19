@@ -12,6 +12,7 @@ sees the same tool simply become ``active``.
 from __future__ import annotations
 
 import asyncio
+import math
 import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -38,7 +39,7 @@ from snowpea_core.util.lang import DEFAULT_LANGUAGE, detect_language
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from snowpea_core.session.session import Session
 
-#: Upper bound on ``timeout``, mirroring the ``shell`` tool's own ceiling.
+#: Upper bound on a wait or an explicit execution limit.
 MAX_TIMEOUT = 3600.0
 #: Grace for a cancelled foreground delegation to publish its terminal child event.
 DELEGATE_CANCEL_CLEANUP_TIMEOUT = 5.0
@@ -82,7 +83,7 @@ def _timeout(value: Any) -> float | None:
         seconds = float(value)
     except (TypeError, ValueError):
         return None
-    if seconds <= 0:
+    if not math.isfinite(seconds) or seconds <= 0:
         return None
     return min(MAX_TIMEOUT, seconds)
 
@@ -164,8 +165,8 @@ NEXT_STEPS: dict[str, str] = {
         "this exact task unchanged."
     ),
     "timeout": (
-        "The child ran out of time, so the report is partial (a continue retry "
-        "may already have run). Next: work out from the last calls below how far "
+        "The child reached its execution limit, so the report is partial. "
+        "Next: work out from the last calls below how far "
         "it got, and either finish that part here or delegate a smaller slice."
     ),
     "error": (
@@ -257,8 +258,8 @@ PROFILES = ("default", "fork_self")
 #: ``delegate_task(model_category=…)`` values, resolved via ``models.categories``.
 MODEL_CATEGORIES = ("standard", "fast")
 
-#: Longest ``subagent_wait`` the model may ask for, in seconds.
-MAX_WAIT = 1800.0
+#: Default collection wait, in seconds.
+DEFAULT_WAIT = 1800.0
 
 
 def _category_model(ctx: ToolContext, category: str) -> str | None:
@@ -318,7 +319,7 @@ async def delegate_task(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     manager = get_manager(ctx.core)
     background = bool(args.get("run_in_background", False))
     task_id = f"bg-{uuid.uuid4().hex[:10]}"
-    # A foreground delegation may be detached when the user speaks; its
+    # A foreground delegation can outlive its caller's wait; its
     # progress must then stop landing on a tool call that has already returned.
     progress = None if background or ctx.progress is None else _Detachable(ctx.progress)
     coro = manager.run(
@@ -327,7 +328,7 @@ async def delegate_task(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         agent=agent,
         title=title,
         tools=_tool_list(args.get("tools")),
-        timeout=_timeout(args.get("timeout")),
+        timeout=_timeout(args.get("execution_timeout")),
         model=model,
         force=bool(args.get("force", False)),
         # A delegation can run for minutes with nothing to show; the child's
@@ -352,7 +353,11 @@ async def delegate_task(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     running = asyncio.ensure_future(coro)
     waiting = asyncio.ensure_future(ctx.session.user_waiting.wait())
     try:
-        await asyncio.wait({running, waiting}, return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait(
+            {running, waiting},
+            timeout=_timeout(args.get("timeout")),
+            return_when=asyncio.FIRST_COMPLETED,
+        )
     except asyncio.CancelledError:
         # Parent Stop cancels this tool task first.  The child manager owns the
         # terminal subagent.done event, so give its cancellation cleanup a short
@@ -367,23 +372,32 @@ async def delegate_task(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     finally:
         waiting.cancel()
     if not running.done():
-        # The user said something while the child works.  Leave the child
-        # running and give the turn back, so the lead answers now instead of
-        # after the delegation (Claude Code / Hermes: the lead stays reachable).
+        # End the wait without cancelling or reissuing the live child.
         if progress is not None:
             progress.detach()
         _track(ctx, manager, task_id, title, running)
+        user_spoke = ctx.session.user_waiting.is_set()
+        reason = "user_message" if user_spoke else "wait_timeout"
+        why = (
+            "The user sent a message while this delegation was running."
+            if user_spoke
+            else "The wait expired before this delegation finished."
+        )
+        next_step = (
+            " Read the user's message and answer it now."
+            if user_spoke
+            else " Keep working or await its completion notice. Do not start a duplicate."
+        )
         return ToolResult(
             ok=True,
             output=(
-                f"The user sent a message while this delegation was running. It keeps "
-                f"running in the background as task_id {task_id}"
+                f"{why} It keeps running in the background as task_id {task_id}"
                 + (f" ({title})" if title else "")
-                + ". Read the user's message and answer it now. To pass instructions "
+                + f".{next_step} To pass instructions "
                 "on to the child, call subagent_message with this task_id; to get its "
                 "report, call subagent_wait with this task_id."
             ),
-            meta={"task_id": task_id, "detached": True},
+            meta={"task_id": task_id, "detached": True, "reason": reason},
         )
     result = running.result()
     report = render_report(result)
@@ -409,10 +423,7 @@ async def subagent_wait(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         if run is None or run.parent_session_id != ctx.session.id:
             return ToolResult(ok=False, error=f"no background task {task_id} in this session")
         runs.append(run)
-    try:
-        timeout = min(float(args.get("timeout") or MAX_WAIT), MAX_WAIT)
-    except (TypeError, ValueError):
-        timeout = MAX_WAIT
+    timeout = _timeout(args.get("timeout")) or DEFAULT_WAIT
     pending = [run.task for run in runs if not run.task.done()]
     woken = False
     if pending:
@@ -515,10 +526,9 @@ def _track(
         task_id=task_id, parent_session_id=session.id, title=title, task=task
     )
 
-    async def announce() -> None:
-        await asyncio.sleep(ANNOUNCE_GRACE)
+    def announce() -> None:
         run = manager.background.get(task_id)
-        if run is None or run.collected or getattr(session, "closed_at", None):
+        if run is None or run.collected or session.interrupt.is_set() or session.closed_at:
             return
         label = f"{task_id}" + (f" ({title})" if title else "")
         note = (
@@ -546,7 +556,7 @@ def _track(
 
     def done(_task: asyncio.Future[Any]) -> None:
         if hasattr(core, "sessions"):
-            asyncio.ensure_future(announce())
+            asyncio.get_running_loop().call_later(ANNOUNCE_GRACE, announce)
 
     task.add_done_callback(done)
 
@@ -614,7 +624,19 @@ TOOLS: tuple[Tool, ...] = (
                 },
                 "timeout": {
                     "type": "number",
-                    "description": "Seconds to wait before giving up on the sub-agent.",
+                    "description": (
+                        "Seconds to wait in the foreground (up to 3600). After this the child "
+                        "keeps running and the call returns its task_id. Omit to wait for the "
+                        "report. Has no effect with run_in_background."
+                    ),
+                },
+                "execution_timeout": {
+                    "type": "number",
+                    "description": (
+                        "Optional hard limit in seconds (up to 3600) per execution attempt, "
+                        "after it starts. Stops the child and returns a partial result. "
+                        "Omit unless the work itself must stop by this time."
+                    ),
                 },
                 "model": {
                     "type": "string",
@@ -668,9 +690,8 @@ TOOLS: tuple[Tool, ...] = (
         name="subagent_wait",
         category="delegate",
         description=(
-            "Wait for delegations started with run_in_background and return their "
-            "reports. Returns early when the user interrupts; a task still running "
-            "after the timeout is reported as such."
+            "Wait for background delegations and return their reports. A wait timeout "
+            "or user message can end the wait while the child keeps running."
         ),
         input_schema={
             "type": "object",
@@ -682,7 +703,7 @@ TOOLS: tuple[Tool, ...] = (
                 },
                 "timeout": {
                     "type": "number",
-                    "description": "Seconds to wait at most (default and cap 1800).",
+                    "description": "Seconds to wait (default 1800, maximum 3600).",
                 },
             },
             "required": ["task_ids"],

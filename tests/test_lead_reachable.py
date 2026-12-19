@@ -80,6 +80,49 @@ async def test_foreground_delegation_detaches_when_the_user_speaks(tmp_path: Pat
     assert "report" in collected.output
 
 
+async def test_wait_timeouts_preserve_the_same_delegation(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    ctx = _ctx(tmp_path)
+    manager = get_manager(ctx.core)
+    release = asyncio.Event()
+    announced = asyncio.Event()
+    notices: list[str] = []
+    execution_limits: list[float | None] = []
+
+    def resume_lead(
+        core: Any, session: Session, text: str, *, model_text: str, **kwargs: Any
+    ) -> None:
+        notices.append(model_text)
+        announced.set()
+
+    monkeypatch.setattr(agent_loop, "start_turn", resume_lead)
+
+    async def fake_run(parent: Session, task: str, **kwargs: Any) -> SubagentResult:
+        execution_limits.append(kwargs["timeout"])
+        await release.wait()
+        return SubagentResult(agent_id="a-1", ok=True, summary="final report")
+
+    manager.run = fake_run  # type: ignore[method-assign]
+    result = await delegate.delegate_task(ctx, {"task": "slow job", "timeout": 0.01})
+    assert result.ok and result.meta and result.meta["reason"] == "wait_timeout"
+    task_id = result.meta["task_id"]
+    run = manager.background[task_id]
+    try:
+        pending = await delegate.subagent_wait(ctx, {"task_ids": [task_id], "timeout": 0.01})
+        assert "still running" in pending.output
+        assert not run.task.done() and not run.collected
+    finally:
+        release.set()
+
+    await asyncio.wait_for(announced.wait(), timeout=2)
+    assert task_id in notices[0]
+    collected = await delegate.subagent_wait(ctx, {"task_ids": [task_id], "timeout": 1})
+    assert "final report" in collected.output
+    assert run.collected
+    assert execution_limits == [None]
+
+
 async def test_subagent_wait_collection_clears_live_evidence(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
     manager = get_manager(ctx.core)

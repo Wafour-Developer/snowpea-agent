@@ -18,6 +18,7 @@ import pytest
 import pytest_asyncio
 from _support import OriginConn, Recorder
 
+from snowpea_core.agent import loop as agent_loop
 from snowpea_core.agent.definition import AgentDefinition, write_definition
 from snowpea_core.agent.subagent import (
     DONE,
@@ -35,7 +36,8 @@ from snowpea_core.permissions.approval_queue import Decision
 from snowpea_core.providers.base import StreamEvent, ToolCall
 from snowpea_core.server import errors
 from snowpea_core.server.app_server import Core, Daemon
-from snowpea_core.tools.delegate import render_report
+from snowpea_core.tools.delegate import delegate_task, render_report
+from snowpea_core.tools.registry import ToolContext
 
 FIXTURE = Path(__file__).parent / "fixtures" / "providers" / "fake" / "subagents.json"
 TIMEOUT = 20.0
@@ -74,6 +76,33 @@ def workdir(tmp_path: Path) -> Path:
 async def open_session(core: Core, workdir: Path, **kwargs: Any) -> Any:
     session = await core.sessions.create(workdir, mode="auto", **kwargs)
     return session
+
+
+async def test_delegate_execution_timeout_stops_the_child_once(
+    daemon: Daemon, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    core = daemon.core
+    assert core is not None
+    parent = await open_session(core, workdir)
+    ctx = ToolContext(session=parent, core=core, backend=parent.backend)
+    child_sessions = []
+    cancelled = asyncio.Event()
+
+    async def slow_turn(core: Core, child: Any, text: str, *, unattended: bool) -> None:
+        child_sessions.append(child)
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr(agent_loop, "run_turn", slow_turn)
+    result = await delegate_task(
+        ctx, {"task": "bounded job", "timeout": 5, "execution_timeout": 0.02}
+    )
+
+    assert not result.ok and result.error == "the subagent did not finish within 0.02s"
+    assert cancelled.is_set() and len(child_sessions) == 1
+    assert child_sessions[0].closed_at
 
 
 # ---------------------------------------------------------------------------
