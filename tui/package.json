@@ -1,6 +1,6 @@
 {
   "name": "@snowpea/tui",
-  "version": "0.2.115",
+  "version": "0.2.116",
   "description": "Ink terminal UI for the snowpea agent.",
   "license": "MIT",
   "type": "module",
