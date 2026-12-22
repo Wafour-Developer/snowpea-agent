@@ -274,6 +274,13 @@ class ProviderRegistry:
             ):
                 return configured
             return model_discovery.codex_default_model()
+        if vendor == "gemini" and self.auth_method_for(vendor) == "google_oauth":
+            # Same rule for a Google sign-in, against its Code Assist list.
+            if isinstance(configured, str) and not model_discovery.rejected_for_oauth(
+                vendor, "google_oauth", configured
+            ):
+                return configured
+            return model_discovery.codeassist_default_model()
         if isinstance(configured, str) and configured:
             return configured
         preset = self.preset_or_none(vendor)
@@ -1060,7 +1067,7 @@ class ProviderRegistry:
 
                 model = resolved_model
                 if model_discovery.rejected_for_oauth(vendor, "google_oauth", model):
-                    model = ""
+                    model = model_discovery.codeassist_default_model()
                 return CodeAssistProvider(
                     dict(config),
                     model=model or None,

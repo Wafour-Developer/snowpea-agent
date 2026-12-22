@@ -73,6 +73,21 @@ CLIENT_METADATA: dict[str, str] = {
     "pluginType": "GEMINI",
 }
 
+#: ``listExperiments`` flag ids gemini-cli reads to pick model names
+#: (packages/core/src/code_assist/experiments/flagNames.ts).
+FLAG_GEMINI_3_1_PRO = 45760185
+FLAG_PRO_NO_ACCESS = 45768879
+FLAG_LATEST_FLASH_GA = 45842815
+FLAG_LATEST_FLASH_LITE_GA = 45827489
+
+#: Flash ids and how the flags above rename them (gemini-cli models.ts).
+BASE_FLASH_MODEL = "gemini-3.5-flash"
+LATEST_FLASH_MODEL = "gemini-3.8-flash"
+LEGACY_FLASH_MODEL = "gemini-3-flash"
+FLASH_FAMILY = frozenset({BASE_FLASH_MODEL, LATEST_FLASH_MODEL, LEGACY_FLASH_MODEL})
+BASE_FLASH_LITE_MODEL = "gemini-3.1-flash-lite"
+LATEST_FLASH_LITE_MODEL = "gemini-3.5-flash-lite"
+
 #: Tier used when ``loadCodeAssist`` offers no default of its own.
 FREE_TIER_ID = "free-tier"
 
@@ -341,6 +356,58 @@ class CodeAssistProvider:
             await self._persist()
         return project
 
+    # -- account catalog -----------------------------------------------
+    async def _call_authed(self, method: str, body: dict[str, Any]) -> dict[str, Any]:
+        """:meth:`_call`, renewing a stale or rejected token once."""
+        refreshed = False
+        if google_oauth.is_expired(self.credentials, skew_sec=REFRESH_SKEW_SEC) and (
+            self.credentials.get("refresh_token")
+        ):
+            await self._refresh()
+            refreshed = True
+        while True:
+            try:
+                return await self._call(method, body)
+            except _Unauthorized as exc:
+                if refreshed or not self.credentials.get("refresh_token"):
+                    raise ProviderError(
+                        AUTH_EXPIRED,
+                        f"{self._tag()}: your Google login expired "
+                        f"({exc.detail or 'HTTP 401'}) — run "
+                        f"`snowpea provider login gemini` to sign in again",
+                    ) from exc
+                refreshed = True
+                await self._refresh()
+            except httpx.HTTPError as exc:
+                raise ProviderError(
+                    "internal", f"{self._tag()}: {type(exc).__name__}: {exc}"
+                ) from exc
+
+    async def account_models(self) -> list[str]:
+        """The models this account can use right now, newest first.
+
+        Code Assist publishes no listing; gemini-cli learns the account's
+        models from the per-model quota buckets (``retrieveUserQuota``) and
+        the account's launch flags (``listExperiments``), and so does this.
+        An empty answer means the account told us nothing usable.
+        """
+        project = await self.ensure_project()
+        if not project:
+            raise ProviderError(
+                "internal", f"{self._tag()}: no Code Assist project to list models for"
+            )
+        quota = await self._call_authed("retrieveUserQuota", {"project": project})
+        try:
+            experiments = await self._call_authed(
+                "listExperiments",
+                {"project": project, "metadata": {**CLIENT_METADATA, "duetProject": project}},
+            )
+        except ProviderError as exc:
+            # The flags only refine names; the quota buckets are the listing.
+            log.info("%s: listExperiments failed, using quota buckets as-is: %s", self._tag(), exc)
+            experiments = {}
+        return models_from_quota(quota, experiment_flags(experiments))
+
     # -- streaming -----------------------------------------------------
     def build_request(
         self, messages: list[ChatMessage], tools: list[ToolSpec], *, max_tokens: int = 4096
@@ -455,8 +522,61 @@ def _tier_id(loaded: dict[str, Any]) -> str:
 
 
 def list_models() -> list[str]:
-    """The models an OAuth account may select (the API publishes no listing)."""
+    """The built-in fallback; the live answer is :meth:`CodeAssistProvider.account_models`."""
     return list(CODE_ASSIST_MODELS)
+
+
+def experiment_flags(payload: dict[str, Any]) -> dict[int, bool]:
+    """``flagId -> boolValue`` from a ``listExperiments`` answer."""
+    flags: dict[int, bool] = {}
+    for flag in payload.get("flags") or []:
+        if not isinstance(flag, dict):
+            continue
+        flag_id, value = flag.get("flagId"), flag.get("boolValue")
+        if isinstance(flag_id, int) and isinstance(value, bool):
+            flags[flag_id] = value
+    return flags
+
+
+def _rename_for_flags(model: str, flags: dict[int, bool]) -> str:
+    """The id gemini-cli sends for ``model`` given the account's launch flags."""
+    if model in FLASH_FAMILY:
+        if flags.get(FLAG_LATEST_FLASH_GA):
+            return LATEST_FLASH_MODEL
+        # Code Assist serves 3.5 Flash under its older 3 Flash id.
+        return LEGACY_FLASH_MODEL if model == BASE_FLASH_MODEL else model
+    if model == BASE_FLASH_LITE_MODEL and flags.get(FLAG_LATEST_FLASH_LITE_GA):
+        return LATEST_FLASH_LITE_MODEL
+    if model == "gemini-3-pro-preview" and flags.get(FLAG_GEMINI_3_1_PRO):
+        return "gemini-3.1-pro-preview"
+    return model
+
+
+def models_from_quota(quota: dict[str, Any], flags: dict[int, bool] | None = None) -> list[str]:
+    """Chat models in ``retrieveUserQuota``'s buckets, renamed per flag, newest first.
+
+    A bucket exists for every model the account may call, so new models
+    appear here without a release of ours.  Embedding buckets are left out,
+    and Pro models too when the account carries ``PRO_MODEL_NO_ACCESS``.
+    """
+    from snowpea_core.providers.models import _gemini_rank
+
+    resolved_flags = flags or {}
+    names: list[str] = []
+    for bucket in quota.get("buckets") or []:
+        if not isinstance(bucket, dict):
+            continue
+        model = bucket.get("modelId")
+        if not isinstance(model, str) or not model.startswith("gemini-"):
+            continue
+        if "embedding" in model:
+            continue
+        model = _rename_for_flags(model.strip(), resolved_flags)
+        if resolved_flags.get(FLAG_PRO_NO_ACCESS) and "-pro" in model:
+            continue
+        if model not in names:
+            names.append(model)
+    return sorted(names, key=_gemini_rank)
 
 
 __all__ = [
@@ -470,7 +590,9 @@ __all__ = [
     "ONBOARD_POLL_SEC",
     "ONBOARD_TIMEOUT_SEC",
     "CodeAssistProvider",
+    "experiment_flags",
     "list_models",
+    "models_from_quota",
     "unwrap_chunk",
     "wrap_request",
 ]

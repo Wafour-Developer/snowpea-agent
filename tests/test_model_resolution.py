@@ -354,30 +354,34 @@ async def test_a_chatgpt_account_falls_back_to_the_curated_codex_list(tmp_path: 
     assert listing.models[: len(CODEX_MODELS)] == list(CODEX_MODELS)
 
 
-async def test_google_oauth_uses_the_curated_code_assist_list_without_asking(
+async def test_google_oauth_falls_back_to_the_curated_list_when_code_assist_fails(
     tmp_path: Path,
 ) -> None:
-    """Code Assist publishes no catalog — gemini-cli ships static constants —
-    so nothing is requested and ``curated`` is the honest answer, not a
-    degraded one."""
+    """A Google sign-in is listed from the account's Code Assist quota
+    buckets (see test_codeassist_live_models.py); when that call fails the
+    built-in list is shown, with the reason."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "models.dev":
-            return _json({})
-        raise AssertionError(f"Code Assist has no listing endpoint: {request.url}")
+            raise AssertionError("an OAuth account gets no models.dev extras")
+        return httpx.Response(503, text="unavailable")
 
     listing = await model_discovery.resolve_models(
         "gemini",
         auth_method="google_oauth",
-        credentials={"auth_method": "google_oauth", "access_token": "ya29.x"},
+        credentials={
+            "auth_method": "google_oauth",
+            "access_token": "ya29.x",
+            "project_id": "proj-1",
+        },
         home=tmp_path,
         transport=_transport(handler),
     )
 
     assert listing.source == model_discovery.SOURCE_CURATED
     assert listing.models[: len(CODE_ASSIST_MODELS)] == list(CODE_ASSIST_MODELS)
-    assert "publishes no model listing" in listing.detail
-    assert listing.error is None
+    assert "listing is unavailable" in listing.detail
+    assert listing.error
 
 
 async def test_an_oauth_curated_list_gets_no_models_dev_extras(tmp_path: Path) -> None:

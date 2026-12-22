@@ -172,6 +172,7 @@ def cache_clear() -> None:
     _LISTED_VISION.clear()
     _CODEX_LIVE.clear()
     _CODEX_INFO.clear()
+    _CODEASSIST_LIVE.clear()
 
 
 def cache_get(vendor: str, base_url: str) -> list[str] | None:
@@ -625,6 +626,12 @@ def rejected_for_oauth(vendor: str, auth_method: str | None, model: str) -> bool
             # a model saved from an older fallback (gpt-5-codex) gives way to
             # the live default instead of failing every turn.
             return model not in live
+    if vendor == "gemini" and (auth_method or "") == "google_oauth":
+        live = codeassist_live_models()
+        if live is not None:
+            # As for Codex: the account's own list decides once it has
+            # answered, so a model saved from the old built-in list gives way.
+            return model not in live
     if model in set(oauth_models(vendor, auth_method) or ()):
         return False
     preset = PRESETS_BY_VENDOR.get(vendor)
@@ -1048,6 +1055,92 @@ async def _get_codex(
     return response.status_code, response.headers.get("etag"), body
 
 
+#: How long a Code Assist account's model list is reused before asking again.
+CODEASSIST_CATALOG_TTL_SEC = 600.0
+
+#: ``project -> (expires_at, models newest first)``.
+_CODEASSIST_LIVE: dict[str, tuple[float, list[str]]] = {}
+
+
+def codeassist_live_models() -> list[str] | None:
+    """The newest live Code Assist list; ``None`` if no account has answered."""
+    if not _CODEASSIST_LIVE:
+        return None
+    _expires, models = max(_CODEASSIST_LIVE.values(), key=lambda row: row[0])
+    return list(models)
+
+
+def codeassist_default_model() -> str:
+    """A new Google login's model: the newest live one, else the built-in default."""
+    from snowpea_core.providers.gemini_codeassist_transport import DEFAULT_MODEL
+
+    live = codeassist_live_models()
+    return live[0] if live else DEFAULT_MODEL
+
+
+def _codeassist_project(config: dict[str, Any]) -> str | None:
+    """The project gemini-cli would use: settings, then GOOGLE_CLOUD_PROJECT(_ID)."""
+    return (
+        str(
+            config.get("project_id")
+            or os.environ.get("GOOGLE_CLOUD_PROJECT")
+            or os.environ.get("GOOGLE_CLOUD_PROJECT_ID")
+            or ""
+        )
+        or None
+    )
+
+
+async def codeassist_catalog_result(
+    credentials: dict[str, Any] | None,
+    *,
+    timeout: float = LIST_TIMEOUT,
+    transport: Any = None,
+    on_credentials: Callable[[dict[str, Any]], Any] | None = None,
+    refresh: bool = False,
+) -> tuple[list[str], str | None]:
+    """``(models, error)`` this Google account can use, asked of Code Assist itself.
+
+    See :meth:`CodeAssistProvider.account_models`.  Answers are reused for
+    :data:`CODEASSIST_CATALOG_TTL_SEC`; ``refresh`` asks again at once.  A
+    failure is reported, never cached, and the caller falls back to the
+    built-in list.  The token only ever goes to Google.
+    """
+    from snowpea_core.providers.gemini_codeassist_transport import CodeAssistProvider
+
+    config = dict(credentials or {})
+    if not config.get("access_token"):
+        return [], "no Google session to list with"
+    key = _codeassist_project(config) or str(config.get("email") or "") or "default"
+    cached = _CODEASSIST_LIVE.get(key)
+    if cached is not None and not refresh and cached[0] > time.monotonic():
+        return list(cached[1]), None
+    try:
+        provider = CodeAssistProvider(
+            config,
+            timeout=timeout,
+            project_id=_codeassist_project(config),
+            on_credentials=on_credentials,
+            transport=transport,
+        )
+        models = await provider.account_models()
+    except ProviderError as exc:
+        log.warning("Code Assist model listing failed, using the built-in list: %s", exc)
+        return [], str(exc)
+    except Exception as exc:  # noqa: BLE001 - a listing never breaks a picker
+        log.warning("Code Assist model listing failed, using the built-in list: %s", exc)
+        return [], f"gemini: {type(exc).__name__}: {exc}"
+    if not models:
+        return [], "Google Code Assist reported no models for this account"
+    # Keyed by the project the call resolved, so a free-tier account (no
+    # project in settings) is found again next time.
+    resolved = provider.project_id or key
+    entry = (time.monotonic() + CODEASSIST_CATALOG_TTL_SEC, list(models))
+    _CODEASSIST_LIVE[resolved] = entry
+    _CODEASSIST_LIVE[key] = entry
+    return list(models), None
+
+
 async def _list_ollama(base_url: str, timeout: float, transport: Any) -> list[str]:
     """``GET /api/tags`` — what Ollama serves instead of ``/v1/models``."""
     root = base_url.removesuffix("/v1").rstrip("/")
@@ -1096,7 +1189,15 @@ async def _live_catalog(
             on_credentials=on_credentials,
             refresh=refresh,
         )
-    if vendor == "gemini" and method in {"google_oauth", "google_adc"}:
+    if vendor == "gemini" and method == "google_oauth":
+        return await codeassist_catalog_result(
+            credentials,
+            timeout=timeout,
+            transport=transport,
+            on_credentials=on_credentials,
+            refresh=refresh,
+        )
+    if vendor == "gemini" and method == "google_adc":
         return [], None
     if not api_key and preset.key_required:
         return [], "no credential to list with"
@@ -1131,11 +1232,10 @@ async def _live_catalog(
 def has_live_listing(vendor: str, auth_method: str | None) -> bool:
     """False for a backend that publishes no catalog at all.
 
-    Only Google Code Assist is in that position: gemini-cli reaches it with
-    static constants (``packages/core/src/code_assist`` has no listing call),
-    so "curated" is the *correct* answer there rather than a degraded one.
+    Only Google ADC is in that position now.  A Google sign-in is listed from
+    the account's Code Assist quota buckets (:func:`codeassist_catalog_result`).
     """
-    return not (vendor == "gemini" and (auth_method or "") in {"google_oauth", "google_adc"})
+    return not (vendor == "gemini" and (auth_method or "") == "google_adc")
 
 
 def _describe(
@@ -1155,11 +1255,12 @@ def _describe(
         if has_live_listing(vendor, auth_method)
         else f"{label} publishes no model listing"
     )
-    live = (
-        "from your ChatGPT account"
-        if vendor == "openai" and (auth_method or "") == "chatgpt"
-        else f"from the {label} API"
-    )
+    if vendor == "openai" and (auth_method or "") == "chatgpt":
+        live = "from your ChatGPT account"
+    elif vendor == "gemini" and (auth_method or "") == "google_oauth":
+        live = "from your Google account"
+    else:
+        live = f"from the {label} API"
     return {
         SOURCE_LIVE: live,
         SOURCE_SETTINGS: f"from providers.{vendor} in settings.json",
@@ -1355,6 +1456,9 @@ __all__ = [
     "cache_get",
     "cache_path",
     "cache_put",
+    "codeassist_catalog_result",
+    "codeassist_default_model",
+    "codeassist_live_models",
     "codex_catalog",
     "codex_slugs",
     "curated_models",
