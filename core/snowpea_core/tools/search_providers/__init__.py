@@ -21,6 +21,10 @@ id                           tag                        needs
 ``firecrawl_selfhost``       free · self-hosted         ``FIRECRAWL_URL``
 ===========================  =========================  ===================
 
+One more id, ``provider_model``, sits outside the catalog: a configured
+provider's model searching with its own built-in tools
+(:mod:`.model_search`), set up and probed by ``snowpea search model``.
+
 The ``exa_free`` id is the anonymous, rate-limited hosted Exa MCP.  The other
 product ``*_free`` ids are free *tiers* of keyed APIs, so their catalog tags
 still say ``key required`` rather than silently falling through to ddgs.
@@ -36,6 +40,8 @@ from snowpea_core.tools.search_providers.base import (
     SearchProviderUnavailable,
     credentials_for,
 )
+from snowpea_core.tools.search_providers.model_search import PROVIDER_ID as MODEL_PROVIDER_ID
+from snowpea_core.tools.search_providers.model_search import ModelSearchProvider
 from snowpea_core.tools.search_providers.providers import (
     BraveFreeProvider,
     DdgsProvider,
@@ -66,6 +72,9 @@ PROVIDER_ORDER: tuple[str, ...] = (
     "firecrawl",
     "xai_grok",
 )
+# ``provider_model`` is registered (``get``/``chain`` find it) but kept out of
+# the catalog the setup screens list: it only works after ``snowpea search
+# model`` has probed a model, which those screens do not do yet.
 
 #: Providers ``web_search`` may fall back onto, in order.  Each is still
 #: gated by :meth:`SearchProvider.available`, so the ones that need a key or a
@@ -170,6 +179,7 @@ def _build() -> dict[str, SearchProvider]:
             needs_url=False,
         ),
         XaiGrokProvider(),
+        ModelSearchProvider(),
     ]
     return {provider.meta.id: provider for provider in providers}
 
@@ -207,11 +217,12 @@ def credential_env(provider_id: str) -> str:
     return ""
 
 
-def chain(preferred: str | None) -> list[SearchProvider]:
-    """``preferred`` first, then the fallback chain, each id appearing once."""
+def chain(preferred: str | None, secondary: str | None = None) -> list[SearchProvider]:
+    """``preferred``, then ``secondary``, then the fallback chain, each id once."""
     order: list[str] = []
-    if preferred and preferred in _REGISTRY:
-        order.append(preferred)
+    for pid in (preferred, secondary):
+        if pid and pid in _REGISTRY and pid not in order:
+            order.append(pid)
     for pid in FREE_CHAIN:
         if pid not in order:
             order.append(pid)
@@ -220,6 +231,7 @@ def chain(preferred: str | None) -> list[SearchProvider]:
 
 __all__ = [
     "FREE_CHAIN",
+    "MODEL_PROVIDER_ID",
     "PROVIDER_ORDER",
     "Credentials",
     "SearchHit",

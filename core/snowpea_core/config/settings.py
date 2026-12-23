@@ -588,10 +588,36 @@ class WebSettings(_Model):
     remote: WebRemoteSettings = Field(default_factory=WebRemoteSettings)
 
 
+class SearchModelSettings(_Model):
+    """A configured provider's model used as the ``provider_model`` search engine.
+
+    ``search``/``extract`` record what the last probe (``snowpea search model``)
+    saw the model actually do, so a model that cannot search is skipped with a
+    reason instead of costing a slow failed call on every ``web_search``.
+    """
+
+    #: A key under ``settings.providers`` (e.g. ``alibaba``).
+    provider: str = ""
+    model: str = ""
+    #: The probe saw the model call its built-in web search.
+    search: bool = False
+    #: The probe saw the model's built-in page extractor return page text.
+    extract: bool = False
+    #: ISO time of the last probe.
+    checkedAt: str | None = None
+    #: What the last probe reported when something did not work.
+    detail: str | None = None
+
+
 class SearchSettings(_Model):
     """Which web-search provider ``web_search`` prefers (M2 contract §3)."""
 
+    #: Primary engine.
     provider: str = "ddgs"
+    #: Asked when the primary cannot answer, before the built-in fallback chain.
+    secondary: str | None = None
+    #: The model behind the ``provider_model`` engine, when one was set up.
+    model: SearchModelSettings | None = None
     #: Per-provider credentials, e.g. ``{"brave_free": {"api_key": "..."}}``.
     credentials: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
@@ -1886,6 +1912,7 @@ __all__ = [
     "PlanningSettings",
     "RalphSettings",
     "SchedulerSettings",
+    "SearchModelSettings",
     "SearchSettings",
     "Settings",
     "SkillRegistrySettings",

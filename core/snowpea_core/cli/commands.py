@@ -1570,7 +1570,8 @@ async def search_test(query: str, home: Path | str | None = None, *, as_json: bo
 
     skipped: list[dict[str, str]] = []
     answered: dict[str, Any] | None = None
-    for provider in search_providers.chain(configured):
+    secondary = web.secondary_provider(settings)
+    for provider in search_providers.chain(configured, secondary):
         pid = provider.meta.id
         provider.bind(settings)
         if not provider.available(settings):
@@ -1595,6 +1596,7 @@ async def search_test(query: str, home: Path | str | None = None, *, as_json: bo
     payload = {
         "query": query,
         "configured": configured,
+        "secondary": secondary or None,
         "provider": answered["provider"] if answered else None,
         "fallback_from": (configured if answered and answered["provider"] != configured else None),
         "skipped": skipped,
@@ -1605,6 +1607,8 @@ async def search_test(query: str, home: Path | str | None = None, *, as_json: bo
         return EXIT_OK if answered else EXIT_USAGE
 
     print(f"configured provider: {configured}")
+    if secondary:
+        print(f"secondary provider:  {secondary}")
     for entry in skipped:
         print(f"  skipped {entry['provider']}: {entry['reason']}")
     if not answered:
@@ -1617,6 +1621,132 @@ async def search_test(query: str, home: Path | str | None = None, *, as_json: bo
     for row in answered["results"]:
         print(f"  {row['title']}\n    {row['url']}")
     return EXIT_OK
+
+
+#: ``--secondary`` values that clear the secondary engine.
+_NO_SECONDARY = ("", "none", "off")
+
+
+def _search_payload(settings: Any) -> dict[str, Any]:
+    from snowpea_core.tools import web
+
+    chosen = settings.search.model
+    return {
+        "primary": web.configured_provider(settings),
+        "secondary": web.secondary_provider(settings) or None,
+        "model": chosen.model_dump() if chosen is not None else None,
+    }
+
+
+def _print_search_payload(payload: dict[str, Any]) -> None:
+    print(f"primary:   {payload['primary']}")
+    print(f"secondary: {payload['secondary'] or '(none)'}")
+    chosen = payload.get("model")
+    if chosen:
+        search = "yes" if chosen.get("search") else "no"
+        extract = "yes" if chosen.get("extract") else "no"
+        print(
+            f"model:     {chosen.get('provider')}/{chosen.get('model')}"
+            f"  (web search: {search}, page extract: {extract}, checked {chosen.get('checkedAt')})"
+        )
+        if chosen.get("detail"):
+            print(f"           {chosen['detail']}")
+    print("then the built-in fallback chain (ddgs, exa_free, …)")
+
+
+async def search_set(
+    home: Path | str | None,
+    *,
+    primary: str | None,
+    secondary: str | None,
+    as_json: bool = False,
+) -> int:
+    """``snowpea search set [--primary ID] [--secondary ID|none]``, or show the order."""
+    from snowpea_core.config.settings import Settings
+    from snowpea_core.tools import search_providers
+
+    paths = Paths.create(home)
+    settings = Settings.load(paths)
+    changed = False
+    if primary is not None:
+        if search_providers.get(primary) is None:
+            return _fail(f"unknown search provider: {primary}", EXIT_USAGE)
+        settings.search.provider = primary
+        changed = True
+    if secondary is not None:
+        value = secondary.strip()
+        if value.lower() in _NO_SECONDARY:
+            settings.search.secondary = None
+        elif search_providers.get(value) is None:
+            return _fail(f"unknown search provider: {value}", EXIT_USAGE)
+        else:
+            settings.search.secondary = value
+        changed = True
+    if changed:
+        settings.save(paths)
+    payload = _search_payload(settings)
+    if as_json:
+        _print_json(payload)
+    else:
+        _print_search_payload(payload)
+    return EXIT_OK
+
+
+async def search_model(
+    home: Path | str | None,
+    target: str,
+    *,
+    slot: str | None,
+    check_extract: bool = True,
+    as_json: bool = False,
+) -> int:
+    """``snowpea search model <provider>/<model> [--as primary|secondary]``.
+
+    Probes the model once (one built-in web search, one page read) and saves
+    what it saw under ``search.model``.  ``--as`` also puts ``provider_model``
+    in that slot, but only when the search check passed.
+    """
+    from snowpea_core.config.settings import SearchModelSettings, Settings
+    from snowpea_core.tools.search_providers import model_search
+
+    provider, sep, model = target.partition("/")
+    if not sep or not provider.strip() or not model.strip():
+        return _fail(
+            "usage: snowpea search model <provider>/<model> [--as primary|secondary]", EXIT_USAGE
+        )
+    provider, model = provider.strip(), model.strip()
+    paths = Paths.create(home)
+    settings = Settings.load(paths)
+    if not as_json:
+        print(f"checking {provider}/{model}: one web search and one page read …")
+    result = await model_search.probe(settings, provider, model, check_extract=check_extract)
+    settings.search.model = SearchModelSettings(**result.as_settings())
+    if result.search and slot == "primary":
+        settings.search.provider = model_search.PROVIDER_ID
+    elif result.search and slot == "secondary":
+        settings.search.secondary = model_search.PROVIDER_ID
+    settings.save(paths)
+    payload = {
+        "search": result.search,
+        "extract": result.extract,
+        "detail": result.detail or None,
+        "results": result.hits,
+        **_search_payload(settings),
+    }
+    if as_json:
+        _print_json(payload)
+        return EXIT_OK if result.search else EXIT_USAGE
+    if result.search:
+        print(f"web search:   ok ({result.hits} result(s))")
+        print(f"page extract: {'ok' if result.extract else 'no — pages are fetched directly'}")
+    else:
+        print(f"web search:   not supported — {result.detail}")
+        if slot:
+            print(f"not set as {slot}")
+    if result.detail and result.search:
+        print(f"note: {result.detail}")
+    _print_search_payload(payload)
+    return EXIT_OK if result.search else EXIT_USAGE
 
 
 def setup_command(args: argparse.Namespace, home: Path | str | None = None) -> int:
@@ -3205,6 +3335,36 @@ def add_subparsers(parser: argparse.ArgumentParser) -> argparse._SubParsersActio
     search_test_parser.add_argument(
         "--json", dest="sub_json", action="store_true", help="emit JSON"
     )
+    search_set_parser = search_sub.add_parser(
+        "set", help="choose the primary and secondary engines (no flags: show the order)"
+    )
+    search_set_parser.add_argument("--primary", default=None, help="primary engine id")
+    search_set_parser.add_argument(
+        "--secondary", default=None, help="engine asked when the primary fails; 'none' clears it"
+    )
+    search_set_parser.add_argument("--json", dest="sub_json", action="store_true", help="emit JSON")
+    search_model_parser = search_sub.add_parser(
+        "model", help="check a provider model's built-in web search and use it as provider_model"
+    )
+    search_model_parser.add_argument(
+        "target", help="<provider>/<model>, e.g. alibaba/deepseek-v4.1-flash-1214"
+    )
+    search_model_parser.add_argument(
+        "--as",
+        dest="slot",
+        choices=["primary", "secondary"],
+        default=None,
+        help="also make provider_model the primary or secondary engine when the check passes",
+    )
+    search_model_parser.add_argument(
+        "--no-extract-check",
+        dest="extract_check",
+        action="store_false",
+        help="skip the page-extract check (one fewer paid call)",
+    )
+    search_model_parser.add_argument(
+        "--json", dest="sub_json", action="store_true", help="emit JSON"
+    )
 
     setup_parser = sub.add_parser("setup", help="configure providers, search, tools")
     setup_parser.add_argument(
@@ -3885,8 +4045,27 @@ async def dispatch(args: argparse.Namespace, home: Path | str | None = None) -> 
             return _fail("usage: snowpea tools list [--json]", EXIT_USAGE)
         return await tools_list(home, as_json=as_json)
     if subcommand == "search":
+        if action == "set":
+            return await search_set(
+                home,
+                primary=getattr(args, "primary", None),
+                secondary=getattr(args, "secondary", None),
+                as_json=as_json,
+            )
+        if action == "model":
+            return await search_model(
+                home,
+                str(getattr(args, "target", "") or ""),
+                slot=getattr(args, "slot", None),
+                check_extract=bool(getattr(args, "extract_check", True)),
+                as_json=as_json,
+            )
         if action != "test":
-            return _fail('usage: snowpea search test "<query>" [--json]', EXIT_USAGE)
+            return _fail(
+                'usage: snowpea search test "<query>" | set [--primary ID] [--secondary ID] '
+                "| model <provider>/<model> [--as primary|secondary]",
+                EXIT_USAGE,
+            )
         return await search_test(str(getattr(args, "query", "") or ""), home, as_json=as_json)
     if subcommand == "commands":
         if action != "list":

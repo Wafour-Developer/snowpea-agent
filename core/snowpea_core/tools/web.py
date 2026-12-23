@@ -46,6 +46,8 @@ SEARCH_UNAVAILABLE = "search_provider_unavailable"
 EMPTY_REASON = "it returned no results"
 #: Returned when the SSRF guard or the scheme check rejects a url.
 URL_BLOCKED = "url_blocked"
+#: Tail of the direct fetch's answer for a page with no text (a script-only app).
+NO_READABLE_TEXT = "returned no readable text"
 
 #: Attribute set on a :class:`~snowpea_core.session.session.Session` once the
 #: fallback warning has been emitted for it.
@@ -69,8 +71,19 @@ def configured_provider(settings: Any) -> str:
     return str(value) if value else "ddgs"
 
 
+def secondary_provider(settings: Any) -> str:
+    """The id asked when the primary cannot answer, or ``""``."""
+    value = getattr(getattr(settings, "search", None), "secondary", None)
+    return str(value) if value else ""
+
+
 def unavailable_reason(provider: Any, settings: Any) -> str:
     """Why ``provider`` cannot run right now, in one user-facing sentence."""
+    own = getattr(provider, "unavailable_reason", None)
+    if callable(own):
+        why = own(settings)
+        if why:
+            return str(why)
     meta = provider.meta
     if meta.key == "key required":
         env = search_providers.credential_env(meta.id)
@@ -137,7 +150,10 @@ async def search_chain(settings: Any, query: str, limit: int, forced: str = "") 
     """
     outcome = SearchOutcome(preferred=forced or configured_provider(settings))
     preferred = outcome.preferred
-    for provider in search_providers.chain(preferred):
+    # A provider the caller forced is asked alone before the built-in chain;
+    # the user's secondary only follows their own primary.
+    secondary = "" if forced else secondary_provider(settings)
+    for provider in search_providers.chain(preferred, secondary):
         pid = provider.meta.id
         bind = getattr(provider, "bind", None)
         if callable(bind):
@@ -292,21 +308,54 @@ async def web_extract(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         )
 
     settings = getattr(ctx.core, "settings", None)
-    preferred = getattr(getattr(settings, "search", None), "provider", None)
-    provider = search_providers.get(str(preferred)) if preferred else None
-    if provider is not None and provider.available(settings):
-        bind = getattr(provider, "bind", None)
-        if callable(bind):
-            bind(settings)
-        try:
-            text = await provider.extract(url)
-        except SearchProviderUnavailable:
-            text = None
-        if text and not looks_like_pdf(text):  # raw PDF bytes: fetched and converted below
-            return ToolResult(
-                ok=True, output=http_util.truncate(text, max_output_chars(ctx)), path=url
-            )
+    preferred = configured_provider(settings) if settings is not None else ""
+    secondary = secondary_provider(settings)
 
+    # Order: the primary engine's reader, a direct fetch, then the secondary
+    # engine's reader.  The secondary goes after the direct fetch because a
+    # model-backed reader (provider_model) takes 10–45 s and bills the user,
+    # so it is kept for the pages a plain fetch could not get.
+    text = await _extract_via(settings, preferred, url)
+    if text:
+        return ToolResult(ok=True, output=http_util.truncate(text, max_output_chars(ctx)), path=url)
+
+    fetched = await _fetch_page(ctx, url)
+    empty = fetched.ok and (fetched.output or "").endswith(NO_READABLE_TEXT)
+    if (fetched.ok and not empty) or not secondary or secondary == preferred:
+        return fetched
+    if (fetched.error or "").startswith(URL_BLOCKED):
+        return fetched
+    text = await _extract_via(settings, secondary, url)
+    if text:
+        return ToolResult(ok=True, output=http_util.truncate(text, max_output_chars(ctx)), path=url)
+    return fetched
+
+
+async def _extract_via(settings: Any, pid: str | None, url: str) -> str | None:
+    """``pid``'s own page reader, or ``None`` when it has none or it failed."""
+    provider = search_providers.get(str(pid)) if pid else None
+    if provider is None:
+        return None
+    bind = getattr(provider, "bind", None)
+    if callable(bind):
+        bind(settings)
+    if not provider.available(settings):
+        return None
+    try:
+        text = await provider.extract(url)
+    except SearchProviderUnavailable as exc:
+        log.info("web_extract provider %s unavailable: %s", pid, exc)
+        return None
+    except Exception as exc:  # noqa: BLE001 - a provider client can raise anything
+        log.info("web_extract provider %s failed: %s", pid, exc)
+        return None
+    if not text or looks_like_pdf(text):  # raw PDF bytes: the direct fetch converts them
+        return None
+    return text
+
+
+async def _fetch_page(ctx: ToolContext, url: str) -> ToolResult:
+    """Fetch ``url`` behind the SSRF guard and return its readable text."""
     try:
         async with http_util.new_client(guard_ssrf=True) as client:
             response = await client.get(url)
@@ -325,7 +374,7 @@ async def web_extract(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     body = response.text
     text = http_util.html_to_text(body) if "html" in content_type.lower() else body
     if not text.strip():
-        return ToolResult(ok=True, output=f"{url} returned no readable text", path=url)
+        return ToolResult(ok=True, output=f"{url} {NO_READABLE_TEXT}", path=url)
     header = f"{url} ({response.status_code}, {content_type or 'unknown type'})"
     return ToolResult(
         ok=True,
@@ -350,6 +399,9 @@ def annotate(infos: list[Any], settings: Any) -> list[Any]:
         chain = [p for p in search_providers.chain(configured) if p.meta.id != configured]
         answering = next((p.meta.id for p in chain if p.available(settings)), "none")
         label = f"{configured} → {answering}"
+    secondary = secondary_provider(settings)
+    if secondary and secondary != configured:
+        label = f"{label}, then {secondary}"
     for info in infos:
         if getattr(info, "name", "") in ("web_search", "web_extract"):
             info.provider = label
@@ -411,6 +463,7 @@ __all__ = [
     "max_output_chars",
     "search_chain",
     "search_header",
+    "secondary_provider",
     "unavailable_reason",
     "web_extract",
     "web_search",

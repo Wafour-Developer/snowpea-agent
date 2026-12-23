@@ -276,7 +276,12 @@ PLAIN: dict[str, str] = {
     "questions": "timeoutSec",
     "ralph": "max_iterations",
     "scheduler": "approvalTimeoutSec catchUpSec enabled tickSec",
-    "search": "provider",
+    # search.model names a provider already configured under ``providers``
+    # (its key and URL stay there); the flags record the last probe.
+    "search": (
+        "model.checkedAt model.detail model.extract model.model model.provider model.search "
+        "provider secondary"
+    ),
     "storage": "fragmentRetentionDays maintenanceIntervalHours subagentCompactionDays",
     "security": (
         "blockedCommands.custom blockedCommands.presets enabled protectedPaths.custom.[].level "
