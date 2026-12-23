@@ -2,7 +2,7 @@
 // Produced by scripts/gen_protocol.py from core/snowpea_core/server/protocol.py.
 // Re-run `uv run python scripts/gen_protocol.py` after changing the protocol.
 
-export const PROTOCOL_VERSION = "1.87.0";
+export const PROTOCOL_VERSION = "1.88.0";
 export const WS_PATH = "/ws";
 export const HTTP_ENDPOINTS = {
   health: "/health",
@@ -8545,6 +8545,32 @@ export interface QuestionRespondResult {
   } | null;
 }
 
+/** `search.testModel` params. Check whether a configured provider's model can be the provider_model web search engine (1.88.0, searchModel): one built-in web search and, unless checkExtract is false, one page read, through the provider's saved key. Takes 5-60 s and bills that provider. Saves nothing. */
+export interface SearchTestModelParams {
+  /** Also try one page read with the model's extractor. */
+  checkExtract?: boolean;
+  /** The provider's model id. */
+  model: string;
+  /** A key under settings.providers, e.g. 'alibaba'. */
+  provider: string;
+}
+
+/** `search.testModel` result. */
+export interface SearchTestModelResult {
+  /** UTC ISO time of the probe. */
+  checkedAt: string;
+  /** Why something did not work. */
+  detail?: string | null;
+  /** The model's page extractor returned page text. */
+  extract: boolean;
+  model: string;
+  provider: string;
+  /** Results the test search returned. */
+  results?: number;
+  /** The model called its built-in web search and found results. */
+  search: boolean;
+}
+
 /** `security.check` params. Security lists (1.54.0): judge a command or a path against the lists (or an unsaved draft) without running anything — the 'try it' box. */
 export interface SecurityCheckParams {
   /** With path: judge a change (default) or a read. */
@@ -16515,6 +16541,7 @@ export interface MethodMap {
   "question.list": { params: QuestionListParams; result: QuestionListResult };
   "question.request": { params: QuestionRequestParams; result: QuestionRequestResult };
   "question.respond": { params: QuestionRespondParams; result: QuestionRespondResult };
+  "search.testModel": { params: SearchTestModelParams; result: SearchTestModelResult };
   "security.check": { params: SecurityCheckParams; result: SecurityCheckResult };
   "security.get": { params: SecurityGetParams; result: SecurityGetResult };
   "security.presets.list": { params: SecurityPresetsListParams; result: SecurityPresetsListResult };
@@ -16842,6 +16869,7 @@ export type ClientMethod =
   | "provider.visionReset"
   | "question.list"
   | "question.respond"
+  | "search.testModel"
   | "security.check"
   | "security.get"
   | "security.presets.list"

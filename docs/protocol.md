@@ -2,7 +2,7 @@
 
 # Snowpea protocol
 
-- **Protocol version:** `1.87.0` (semver)
+- **Protocol version:** `1.88.0` (semver)
 - **Source of truth:** `core/snowpea_core/server/protocol.py`
 - **Generator:** `uv run python scripts/gen_protocol.py`
 - **Bindings:** `sdk/src/protocol.ts` (generated alongside this file — never hand-edit)
@@ -32,7 +32,7 @@ Immediately after connecting, the client calls `system.hello` with the daemon to
   "params": {
     "token": "<contents of $SNOWPEA_HOME/token>",
     "clientVersion": "0.1.0",
-    "protocolVersion": "1.87.0"
+    "protocolVersion": "1.88.0"
   }
 }
 ```
@@ -142,6 +142,7 @@ Server capabilities advertised in the `system.hello` result:
 - `remoteMachines`
 - `resumeCoalesce`
 - `resumeLimit`
+- `searchModel`
 - `securityAllProjects`
 - `securityDefaultOff`
 - `securityLists`
@@ -406,6 +407,7 @@ Server capabilities advertised in the `system.hello` result:
 | [`question.list`](#questionlist) | client → server | List questions the agent is still waiting on. |
 | [`question.request`](#questionrequest) | server → client | Ask the client to put a question to the human. |
 | [`question.respond`](#questionrespond) | client → server | Answer a pending question and unblock the turn. |
+| [`search.testModel`](#searchtestmodel) | client → server | Check whether a configured provider's model can be the provider_model web search engine (1.88.0, searchModel): one built-in web search and, unless checkExtract is false, one page read, through the provider's saved key. Takes 5-60 s and bills that provider. Saves nothing. |
 | [`security.check`](#securitycheck) | client → server | Security lists (1.54.0): judge a command or a path against the lists (or an unsaved draft) without running anything — the 'try it' box. |
 | [`security.get`](#securityget) | client → server | Security lists (1.54.0): the stored global lists, a project's additions, the effective lists with presets expanded, and whether this connection may change them (settings.set {scope: 'global', patch: {security: …}}, a local person only; arrays replace). |
 | [`security.presets.list`](#securitypresetslist) | client → server | Security lists (1.54.0): the preset catalog of blocked commands and protected paths, localized (en, ko). People only (not a browser or connector). |
@@ -5277,6 +5279,32 @@ Answer a pending question and unblock the turn.
 |---|---|---|---|
 | `ok` | `boolean` | no | True when the call succeeded. |
 | `rememberRefused` | `{ code: string; reason: string; } \| null` | no | Set when the call carried a remember the daemon did not keep; the answer was still applied. Null otherwise. |
+
+### `search.testModel`
+
+*Direction:* client → server
+
+Check whether a configured provider's model can be the provider_model web search engine (1.88.0, searchModel): one built-in web search and, unless checkExtract is false, one page read, through the provider's saved key. Takes 5-60 s and bills that provider. Saves nothing.
+
+**Params**
+
+| field | type | required | description |
+|---|---|---|---|
+| `checkExtract` | `boolean` | no | Also try one page read with the model's extractor. |
+| `model` | `string` | yes | The provider's model id. |
+| `provider` | `string` | yes | A key under settings.providers, e.g. 'alibaba'. |
+
+**Result**
+
+| field | type | required | description |
+|---|---|---|---|
+| `checkedAt` | `string` | yes | UTC ISO time of the probe. |
+| `detail` | `string \| null` | no | Why something did not work. |
+| `extract` | `boolean` | yes | The model's page extractor returned page text. |
+| `model` | `string` | yes |  |
+| `provider` | `string` | yes |  |
+| `results` | `number` | no | Results the test search returned. |
+| `search` | `boolean` | yes | The model called its built-in web search and found results. |
 
 ### `security.check`
 

@@ -391,3 +391,34 @@ def test_slash_search_kind_and_what_it_persists() -> None:
     assert persists.persists("search", "").level == "session"
     assert persists.persists("search", "test q").level == "session"
     assert persists.persists("search", "secondary provider_model").level == "person"
+
+
+# -- search.testModel (1.88.0, the IDE / web settings screen) -------------------
+
+
+async def test_search_test_model_rpc_probes_and_saves_nothing(monkeypatch) -> None:
+    from snowpea_core.server import protocol
+    from snowpea_core.server.search_handlers import search_test_model_handler
+
+    async def fake_probe(settings, provider, model, *, check_extract=True):
+        assert (provider, model, check_extract) == ("alibaba", MODEL, False)
+        return model_search.ProbeResult(
+            provider,
+            model,
+            search=True,
+            extract=False,
+            hits=4,
+            checked_at="2026-12-23T00:00:00+00:00",
+        )
+
+    monkeypatch.setattr(model_search, "probe", fake_probe)
+    settings = _settings(probed=False)
+    settings.search.secondary = None
+    core = SimpleNamespace(settings=settings)
+    params = protocol.SearchTestModelParams(provider=" alibaba ", model=MODEL, checkExtract=False)
+    result = await search_test_model_handler(SimpleNamespace(), params, core)
+    assert (result.search, result.extract, result.results, result.detail) == (True, False, 4, None)
+    assert result.checkedAt == "2026-12-23T00:00:00+00:00"
+    assert settings.search.secondary is None and settings.search.model.search is False
+    assert "searchModel" in protocol.CAPABILITIES
+    assert "search.testModel" in protocol.IMPLEMENTED_METHODS

@@ -1007,6 +1007,9 @@ def build_dispatcher(core: Core) -> RpcDispatcher:
     from snowpea_core.server.web_handlers import register_web_handlers
 
     register_web_handlers(dispatcher)
+    from snowpea_core.server.search_handlers import register_search_handlers
+
+    register_search_handlers(dispatcher)
     from snowpea_core.server.llm_handlers import register_llm_handlers
 
     register_llm_handlers(dispatcher)

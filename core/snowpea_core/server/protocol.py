@@ -5143,6 +5143,35 @@ class WebSearchResult(Payload):
     provider: str = Field(description="The search provider that answered, e.g. 'ddgs'.")
 
 
+class SearchTestModelParams(Payload):
+    """``search.testModel`` (1.88.0, searchModel)."""
+
+    provider: str = Field(
+        min_length=1, max_length=200, description="A key under settings.providers, e.g. 'alibaba'."
+    )
+    model: str = Field(min_length=1, max_length=200, description="The provider's model id.")
+    checkExtract: bool = Field(
+        default=True, description="Also try one page read with the model's extractor."
+    )
+
+
+class SearchTestModelResult(Payload):
+    """What one probe of a provider model's built-in web tools saw.
+
+    Nothing is saved: a client that keeps the model writes ``search.model.*``
+    (these fields, ``checkedAt`` included) and ``search.provider`` /
+    ``search.secondary`` = ``provider_model`` with ``settings.set``.
+    """
+
+    provider: str
+    model: str
+    search: bool = Field(description="The model called its built-in web search and found results.")
+    extract: bool = Field(description="The model's page extractor returned page text.")
+    results: int = Field(default=0, description="Results the test search returned.")
+    detail: str | None = Field(default=None, description="Why something did not work.")
+    checkedAt: str = Field(description="UTC ISO time of the probe.")
+
+
 class JobHeldRun(Payload):
     """An occurrence held for its host, or one that never got it (addendum 11/12)."""
 
@@ -15265,6 +15294,17 @@ METHODS: dict[str, RpcMethod] = {
             ),
         ),
         _m(
+            "search.testModel",
+            SearchTestModelParams,
+            SearchTestModelResult,
+            (
+                "Check whether a configured provider's model can be the provider_model web "
+                "search engine (1.88.0, searchModel): one built-in web search and, unless "
+                "checkExtract is false, one page read, through the provider's saved key. "
+                "Takes 5-60 s and bills that provider. Saves nothing."
+            ),
+        ),
+        _m(
             "llm.sample",
             LlmSampleParams,
             LlmSampleResult,
@@ -17301,6 +17341,9 @@ CAPABILITIES: list[str] = [
     # credential_request, settings jarvis.vault.*, the browser_login worker tool and
     # session_create credentials.
     "jarvisVault",
+    # 1.88.0: search.testModel, settings search.secondary and search.model.* (the
+    # provider_model engine), the /search command.
+    "searchModel",
 ]
 
 #: M19 capabilities (1.53.0) declared with the contract but not advertised in
@@ -17415,6 +17458,7 @@ IMPLEMENTED_METHODS: frozenset[str] = frozenset(
         "job.schedule",
         "job.preview",
         "web.search",
+        "search.testModel",
         "llm.sample",
         "job.list",
         "job.cancel",
