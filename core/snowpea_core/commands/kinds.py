@@ -74,6 +74,10 @@ def _reading(*subs: str) -> Callable[[str], str]:
     return judge
 
 
+def _search_kind(args: str) -> str:
+    return TURN if _first(args) in ("model", "test") else INSTANT
+
+
 #: Built-in command -> its kind, by its arguments.
 COMMAND_KINDS: dict[str, Callable[[str], str]] = {
     "help": _instant,
@@ -85,6 +89,8 @@ COMMAND_KINDS: dict[str, Callable[[str], str]] = {
     "model": _instant,
     "models": _instant,
     "vision": _instant,
+    # ``/search model`` (a probe, 10–60 s) and ``/search test`` call the web.
+    "search": _search_kind,
     "effort": _instant,
     "mode": _instant,
     "plan": _mode_switch,
@@ -125,6 +131,8 @@ APPLIES_FROM: dict[str, str] = {
     "allow": NEXT_TOOL_CALL,
     "allowlist": NEXT_TOOL_CALL,
     "vision": NEXT_TOOL_CALL,
+    # web_search / web_extract read the engines at every call.
+    "search": NEXT_TOOL_CALL,
     # A server's tools are synced at every round boundary.
     "mcp": NEXT_REQUEST,
     # The model and its effort are fixed when a turn starts; busy handling and

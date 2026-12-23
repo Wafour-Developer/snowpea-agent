@@ -1623,37 +1623,6 @@ async def search_test(query: str, home: Path | str | None = None, *, as_json: bo
     return EXIT_OK
 
 
-#: ``--secondary`` values that clear the secondary engine.
-_NO_SECONDARY = ("", "none", "off")
-
-
-def _search_payload(settings: Any) -> dict[str, Any]:
-    from snowpea_core.tools import web
-
-    chosen = settings.search.model
-    return {
-        "primary": web.configured_provider(settings),
-        "secondary": web.secondary_provider(settings) or None,
-        "model": chosen.model_dump() if chosen is not None else None,
-    }
-
-
-def _print_search_payload(payload: dict[str, Any]) -> None:
-    print(f"primary:   {payload['primary']}")
-    print(f"secondary: {payload['secondary'] or '(none)'}")
-    chosen = payload.get("model")
-    if chosen:
-        search = "yes" if chosen.get("search") else "no"
-        extract = "yes" if chosen.get("extract") else "no"
-        print(
-            f"model:     {chosen.get('provider')}/{chosen.get('model')}"
-            f"  (web search: {search}, page extract: {extract}, checked {chosen.get('checkedAt')})"
-        )
-        if chosen.get("detail"):
-            print(f"           {chosen['detail']}")
-    print("then the built-in fallback chain (ddgs, exa_free, …)")
-
-
 async def search_set(
     home: Path | str | None,
     *,
@@ -1663,32 +1632,19 @@ async def search_set(
 ) -> int:
     """``snowpea search set [--primary ID] [--secondary ID|none]``, or show the order."""
     from snowpea_core.config.settings import Settings
-    from snowpea_core.tools import search_providers
+    from snowpea_core.tools import search_config
 
     paths = Paths.create(home)
     settings = Settings.load(paths)
-    changed = False
-    if primary is not None:
-        if search_providers.get(primary) is None:
-            return _fail(f"unknown search provider: {primary}", EXIT_USAGE)
-        settings.search.provider = primary
-        changed = True
-    if secondary is not None:
-        value = secondary.strip()
-        if value.lower() in _NO_SECONDARY:
-            settings.search.secondary = None
-        elif search_providers.get(value) is None:
-            return _fail(f"unknown search provider: {value}", EXIT_USAGE)
-        else:
-            settings.search.secondary = value
-        changed = True
-    if changed:
+    if primary is not None or secondary is not None:
+        error = search_config.set_order(settings, primary=primary, secondary=secondary)
+        if error:
+            return _fail(error, EXIT_USAGE)
         settings.save(paths)
-    payload = _search_payload(settings)
     if as_json:
-        _print_json(payload)
+        _print_json(search_config.order_payload(settings))
     else:
-        _print_search_payload(payload)
+        print("\n".join(search_config.describe(settings)))
     return EXIT_OK
 
 
@@ -1706,46 +1662,34 @@ async def search_model(
     what it saw under ``search.model``.  ``--as`` also puts ``provider_model``
     in that slot, but only when the search check passed.
     """
-    from snowpea_core.config.settings import SearchModelSettings, Settings
-    from snowpea_core.tools.search_providers import model_search
+    from snowpea_core.config.settings import Settings
+    from snowpea_core.tools import search_config
 
-    provider, sep, model = target.partition("/")
-    if not sep or not provider.strip() or not model.strip():
+    parts = search_config.split_target(target)
+    if parts is None:
         return _fail(
             "usage: snowpea search model <provider>/<model> [--as primary|secondary]", EXIT_USAGE
         )
-    provider, model = provider.strip(), model.strip()
+    provider, model = parts
     paths = Paths.create(home)
     settings = Settings.load(paths)
     if not as_json:
         print(f"checking {provider}/{model}: one web search and one page read …")
-    result = await model_search.probe(settings, provider, model, check_extract=check_extract)
-    settings.search.model = SearchModelSettings(**result.as_settings())
-    if result.search and slot == "primary":
-        settings.search.provider = model_search.PROVIDER_ID
-    elif result.search and slot == "secondary":
-        settings.search.secondary = model_search.PROVIDER_ID
+    result = await search_config.probe_and_apply(
+        settings, provider, model, slot=slot, check_extract=check_extract
+    )
     settings.save(paths)
-    payload = {
-        "search": result.search,
-        "extract": result.extract,
-        "detail": result.detail or None,
-        "results": result.hits,
-        **_search_payload(settings),
-    }
     if as_json:
-        _print_json(payload)
-        return EXIT_OK if result.search else EXIT_USAGE
-    if result.search:
-        print(f"web search:   ok ({result.hits} result(s))")
-        print(f"page extract: {'ok' if result.extract else 'no — pages are fetched directly'}")
+        _print_json({
+            "search": result.search,
+            "extract": result.extract,
+            "detail": result.detail or None,
+            "results": result.hits,
+            **search_config.order_payload(settings),
+        })
     else:
-        print(f"web search:   not supported — {result.detail}")
-        if slot:
-            print(f"not set as {slot}")
-    if result.detail and result.search:
-        print(f"note: {result.detail}")
-    _print_search_payload(payload)
+        print("\n".join(search_config.describe_probe(result, slot)))
+        print("\n".join(search_config.describe(settings)))
     return EXIT_OK if result.search else EXIT_USAGE
 
 

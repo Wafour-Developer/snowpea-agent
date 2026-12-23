@@ -326,3 +326,68 @@ async def test_cli_search_set_primary_and_clear_secondary(tmp_path) -> None:
     assert (
         await commands.search_set(tmp_path, primary="nope", secondary=None) == commands.EXIT_USAGE
     )
+
+
+# -- /search (TUI, desktop IDE and web all run it in core) ---------------------
+
+
+def _slash_ctx(tmp_path):
+    paths = Paths.create(tmp_path)
+    settings = Settings.load(paths)
+    settings.providers = _settings().providers
+    said: list[str] = []
+    saved: list[bool] = []
+
+    async def say(text):
+        said.append(text)
+
+    core = SimpleNamespace(
+        settings=settings, paths=paths, mark_settings_saved=lambda: saved.append(True)
+    )
+    return SimpleNamespace(core=core, session=SimpleNamespace(id="s"), say=say), said, saved
+
+
+async def test_slash_search_sets_primary_and_secondary_and_saves(tmp_path) -> None:
+    from snowpea_core.commands.search_cmd import cmd_search
+
+    ctx, said, saved = _slash_ctx(tmp_path)
+    await cmd_search(ctx, "primary exa_free")
+    await cmd_search(ctx, "secondary provider_model")
+    on_disk = Settings.load(ctx.core.paths).search
+    assert (on_disk.provider, on_disk.secondary) == ("exa_free", "provider_model")
+    assert saved == [True, True]
+    await cmd_search(ctx, "secondary none")
+    assert Settings.load(ctx.core.paths).search.secondary is None
+    await cmd_search(ctx, "primary nope")
+    assert "unknown search provider: nope" in said[-1] and "provider_model" in said[-1]
+    await cmd_search(ctx, "")
+    assert "primary:   exa_free" in said[-1] and "usage: /search" in said[-1]
+
+
+async def test_slash_search_model_probes_and_takes_the_slot(tmp_path, monkeypatch) -> None:
+    from snowpea_core.commands.search_cmd import cmd_search
+
+    async def fake_probe(settings, provider, model, *, check_extract=True):
+        return model_search.ProbeResult(
+            provider, model, search=True, extract=True, hits=5, checked_at="t"
+        )
+
+    monkeypatch.setattr(model_search, "probe", fake_probe)
+    ctx, said, _saved = _slash_ctx(tmp_path)
+    await cmd_search(ctx, f"model alibaba/{MODEL} secondary")
+    saved = Settings.load(ctx.core.paths).search
+    assert saved.secondary == model_search.PROVIDER_ID and saved.model.model == MODEL
+    assert "web search ok" in said[-1] and "set as secondary" in said[-1]
+    await cmd_search(ctx, "model alibaba-only")
+    assert said[-1].startswith("usage: /search")
+
+
+def test_slash_search_kind_and_what_it_persists() -> None:
+    from snowpea_core.commands import kinds, persists
+
+    assert kinds.command_kind("search", "") == kinds.INSTANT
+    assert kinds.command_kind("search", "primary exa_free") == kinds.INSTANT
+    assert kinds.command_kind("search", "model a/b") == kinds.TURN
+    assert persists.persists("search", "").level == "session"
+    assert persists.persists("search", "test q").level == "session"
+    assert persists.persists("search", "secondary provider_model").level == "person"

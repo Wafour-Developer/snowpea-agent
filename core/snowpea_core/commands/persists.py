@@ -138,6 +138,8 @@ COMMAND_PERSISTS: dict[str, Callable[[str], Persists]] = {
     "ralph": lambda _a: SESSION,
     "review": lambda _a: SESSION,
     "schedule": lambda _a: HOST,  # like job.* (a jarvis-task job is a person's anyway)
+    # Writes search.provider/secondary/model; showing and testing write nothing.
+    "search": lambda a: SESSION if _first(a) in ("", "show", "list", "test") else PERSON,
     "setup": lambda _a: PERSON,
     "skill": _skill,
     "team": lambda _a: PERSON,  # project roster and team files
