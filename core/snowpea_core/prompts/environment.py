@@ -712,13 +712,16 @@ def _date_line(now: datetime) -> str:
 def shell_name(platform: str | None = None, environ: Mapping[str, str] | None = None) -> str:
     """The shell the ``shell`` tool really runs commands in, for the prompt.
 
-    POSIX: ``$SHELL``'s name, as before.  Windows has no ``$SHELL``; the tool
+    POSIX: bash when there is one, else ``sh`` — not ``$SHELL``, which is the
+    person's login shell and not what the tool starts.  On Windows the tool
     runs ``%COMSPEC% /c <command>`` (``cmd.exe``), so that is named, with the
     consequence the model needs: cmd syntax, PowerShell only when called.
     """
+    from snowpea_core.exec.local import bash_program
+
     env = os.environ if environ is None else environ
     if (platform or sys.platform) != "win32":
-        return Path(env.get("SHELL", "")).name
+        return "bash" if bash_program() else "sh"
     comspec = PureWindowsPath(env.get("COMSPEC") or "cmd.exe").name or "cmd.exe"
     return (
         f"{comspec} (commands run as `{comspec} /c …`; use cmd syntax, or call "

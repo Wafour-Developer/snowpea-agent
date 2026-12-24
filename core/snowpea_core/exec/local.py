@@ -104,6 +104,31 @@ def child_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     return merged
 
 
+def _home_dir() -> Path | None:
+    try:
+        return Path.home().resolve()
+    except (OSError, RuntimeError):
+        return None
+
+
+#: Where bash is looked for: fixed places only, never ``PATH``.
+_BASH_PLACES: tuple[str, ...] = (
+    "/bin/bash", "/usr/bin/bash", "/usr/local/bin/bash", "/run/current-system/sw/bin/bash",
+)
+
+
+def bash_program() -> str | None:
+    """The bash the ``shell`` tool runs lines in, or ``None`` (then ``/bin/sh``).
+
+    Models write bash, and ``/bin/sh`` is dash on Debian and Ubuntu, where
+    ``time (…)``, ``[[ … ]]`` or an array is a syntax error.  ``None`` on
+    Windows, where the tool runs ``cmd.exe``.
+    """
+    if winproc.enabled():
+        return None
+    return next((p for p in _BASH_PLACES if os.access(p, os.X_OK)), None)
+
+
 def sanitized_path(value: str, workdir: Path | str | None) -> str:
     """``PATH`` without empty or relative entries and without entries inside a project.
 
@@ -111,8 +136,15 @@ def sanitized_path(value: str, workdir: Path | str | None) -> str:
     in: a file the project (or the model) put there would run in place of the
     program the line names (security review 4, M3).  Entries inside ``workdir``
     or any other known project (:func:`project_roots`) are dropped too.
+
+    The home folder (or a folder above it) opened as a project is the
+    exception: only the folder itself is dropped, not what is below it.
+    ``~/.local/bin``, nvm and conda live there, and dropping them ran every
+    command in every session on the system's old ``node`` and ``python3``.
     """
+    home = _home_dir()
     roots = project_roots(workdir)
+    wide = {root for root in roots if home is not None and (root == home or root in home.parents)}
     kept: list[str] = []
     for entry in value.split(os.pathsep):
         if not entry or not os.path.isabs(entry):
@@ -122,7 +154,9 @@ def sanitized_path(value: str, workdir: Path | str | None) -> str:
                 real = Path(entry).resolve()
             except (OSError, RuntimeError, ValueError):
                 real = Path(entry)
-            if any(real == root or root in real.parents for root in roots):
+            if any(
+                real == root or (root not in wide and root in real.parents) for root in roots
+            ):
                 continue
         if entry not in kept:
             kept.append(entry)
@@ -246,6 +280,13 @@ class LocalBackend:
         # Security review 4, M3: no relative PATH entry and none inside the folder
         # the line runs in, so a planted ``./ls`` never stands for ``ls``.
         merged["PATH"] = sanitized_path(merged.get("PATH", ""), workdir)
+        spawn: dict[str, Any] = dict(winproc.spawn_kwargs())
+        bash = bash_program()
+        if bash is not None:
+            spawn["executable"] = bash
+            # bash sources this file before every line; /bin/sh never did.
+            if "BASH_ENV" not in (env or {}):
+                merged.pop("BASH_ENV", None)
         process = await asyncio.create_subprocess_shell(
             command,
             cwd=str(workdir),
@@ -253,7 +294,7 @@ class LocalBackend:
             stderr=asyncio.subprocess.PIPE,
             env=merged,
             start_new_session=True,
-            **winproc.spawn_kwargs(),
+            **spawn,
         )
         winproc.attach(process)
         captured: dict[str, list[str]] = {"stdout": [], "stderr": []}

@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from snowpea_core.exec import winproc
+from snowpea_core.exec.local import bash_program
 from snowpea_core.tools.registry import Tool, ToolContext, ToolResult
 
 log = logging.getLogger("snowpea.tools.process")
@@ -191,9 +192,12 @@ async def launch(ctx: ToolContext, command: str) -> ToolResult:
     log_path = f"{LOG_DIR}/bg-{int(datetime.now(UTC).timestamp() * 1000)}.log"
     if _windows_local(ctx):
         return await _launch_windows(ctx, command, log_path)
+    # The same shell a foreground line gets; a container or host may have no bash.
+    local = str(getattr(ctx.backend, "kind", "local")) == "local"
+    program = (bash_program() if local else None) or "sh"
     script = (
         f"mkdir -p {shlex.quote(LOG_DIR)} && "
-        f"nohup sh -c {shlex.quote(command)} > {shlex.quote(log_path)} 2>&1 & echo $!"
+        f"nohup {program} -c {shlex.quote(command)} > {shlex.quote(log_path)} 2>&1 & echo $!"
     )
     try:
         result = await ctx.backend.run(script, cwd=None, timeout=30.0)

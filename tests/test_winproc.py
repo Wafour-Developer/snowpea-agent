@@ -537,4 +537,5 @@ def test_environment_names_cmd_on_windows() -> None:
     env = {"COMSPEC": r"C:\WINDOWS\system32\cmd.exe"}
     assert environment.shell_name("win32", env).startswith("cmd.exe (commands run as `cmd.exe /c")
     assert environment.shell_name("win32", {}).startswith("cmd.exe")
-    assert environment.shell_name("linux", {"SHELL": "/bin/zsh"}) == "zsh"
+    # The shell the tool starts, not the login shell.
+    assert environment.shell_name("linux", {"SHELL": "/bin/zsh"}) in ("bash", "sh")
